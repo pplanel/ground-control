@@ -18,6 +18,7 @@ use std::time::Duration;
 
 use claude_codes::io::{ClaudeOutput, ContentBlock, ControlRequestPayload, SystemSubtype};
 use gc_domain::event::DomainEvent;
+use gc_domain::form::Answers;
 use gc_domain::id::{HostId, MemberId, PermissionId, ProjectId};
 use gc_domain::member::{Agent, AgentRole, Member, MemberKind, Presence, Provider};
 use gc_domain::message::{
@@ -43,8 +44,44 @@ pub const GREETING: &str = r#"{"type":"control_request","request_id":"ground-con
 /// Permission ids held sessions hand out, apart from the hook's.
 static NEXT: AtomicU64 = AtomicU64::new(1 << 41);
 
-/// The command a held session runs.
-pub fn command() -> Vec<String> {
+/// The permission modes a session can start in, the first by default.
+/// `bypassPermissions` is never one: anything that can write in a room
+/// could then turn approvals off.
+pub const MODES: &[&str] = &["manual", "acceptEdits", "plan", "dontAsk", "auto"];
+
+/// The models to start a session with; `default` leaves it to the config.
+pub const MODELS: &[&str] = &["default", "opus", "sonnet", "fable", "haiku"];
+
+/// The effort levels to start a session with; `default` leaves it to the
+/// config.
+pub const EFFORTS: &[&str] = &["default", "low", "medium", "high", "xhigh", "max"];
+
+/// The command a held session runs, as `answers` (from `/claude new`'s
+/// form: `mode`, `model`, `effort`) choose. Only listed values pass: an
+/// unknown mode starts in `manual`, an unknown model or effort is left to
+/// the config.
+pub fn command(answers: &Answers) -> Vec<String> {
+    let pick = |name: &str, allowed: &[&str]| {
+        answers
+            .get(name)
+            .map(String::as_str)
+            .filter(|value| allowed.contains(value) && *value != "default")
+            .map(str::to_string)
+    };
+    let mut command = base_command();
+    command.push("--permission-mode".into());
+    command.push(pick("mode", MODES).unwrap_or_else(|| MODES[0].into()));
+    if let Some(model) = pick("model", MODELS) {
+        command.extend(["--model".into(), model]);
+    }
+    if let Some(effort) = pick("effort", EFFORTS) {
+        command.extend(["--effort".into(), effort]);
+    }
+    command
+}
+
+/// What every held session runs with.
+fn base_command() -> Vec<String> {
     [
         "claude",
         "-p",
@@ -57,10 +94,6 @@ pub fn command() -> Vec<String> {
         "--include-partial-messages",
         "--permission-prompt-tool",
         "stdio",
-        // Whatever the config's default, you decide: nothing runs that
-        // would ask without asking here.
-        "--permission-mode",
-        "default",
     ]
     .map(str::to_string)
     .to_vec()
@@ -468,8 +501,13 @@ impl Held {
     }
 
     /// Starts a session in `project`, through `binary` (Ground Control's
-    /// own); its name.
-    pub fn start(&self, binary: &Path, project: &ProjectId) -> Result<String, holder::Error> {
+    /// own), as `answers` choose (see [`command`]); its name.
+    pub fn start(
+        &self,
+        binary: &Path,
+        project: &ProjectId,
+        answers: &Answers,
+    ) -> Result<String, holder::Error> {
         let cwd = self
             .projects
             .iter()
@@ -490,7 +528,7 @@ impl Held {
             .unwrap_or_default();
         let spec = Spec {
             name: name.clone(),
-            command: command(),
+            command: command(answers),
             cwd,
             cols: 80,
             rows: 24,
@@ -988,6 +1026,56 @@ mod tests {
         );
         assert!(held.post(&room, "@claude:claude-ground-control-1 e agora?"));
         assert!(lines.try_recv().is_ok() && lines.try_recv().is_ok());
+    }
+
+    /// The flags after the ones every session has.
+    fn chosen(answers: &[(&str, &str)]) -> Vec<String> {
+        let answers: Answers = answers
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        command(&answers)[base_command().len()..].to_vec()
+    }
+
+    #[test]
+    fn a_session_starts_as_its_form_chose() {
+        assert_eq!(chosen(&[]), ["--permission-mode", "manual"]);
+        assert_eq!(
+            chosen(&[
+                ("mode", "acceptEdits"),
+                ("model", "sonnet"),
+                ("effort", "high")
+            ]),
+            [
+                "--permission-mode",
+                "acceptEdits",
+                "--model",
+                "sonnet",
+                "--effort",
+                "high"
+            ]
+        );
+        assert_eq!(
+            chosen(&[
+                ("mode", "plan"),
+                ("model", "default"),
+                ("effort", "default")
+            ]),
+            ["--permission-mode", "plan"],
+            "default leaves it to the config"
+        );
+    }
+
+    #[test]
+    fn only_listed_choices_reach_the_command() {
+        assert_eq!(
+            chosen(&[
+                ("mode", "bypassPermissions"),
+                ("model", "--dangerously-skip-permissions"),
+                ("effort", "ultra")
+            ]),
+            ["--permission-mode", "manual"]
+        );
     }
 
     #[test]

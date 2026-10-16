@@ -25,6 +25,7 @@ use std::future::Future;
 use std::path::PathBuf;
 
 use gc_domain::action::{Context, Scope};
+use gc_domain::form::Field;
 use gc_domain::id::PermissionId;
 use gc_domain::message::{self, About, Content, Decision, Event, Level, Source, mentions};
 use strum::{Display, EnumString, VariantArray};
@@ -53,7 +54,16 @@ impl Actions for ClaudeAction {
         match self {
             Self::New => Spec::new("start a Claude session here", Scope::Project)
                 .command("claude new")
-                .keys("g a c"),
+                .keys("g a c")
+                .form(vec![
+                    Field::choice(
+                        "mode",
+                        "Mode (dontAsk, auto: it won't ask you)",
+                        held::MODES,
+                    ),
+                    Field::choice("model", "Model", held::MODELS),
+                    Field::choice("effort", "Effort", held::EFFORTS),
+                ]),
             Self::End => Spec::new("end a Claude session here", Scope::Project)
                 .command("claude end")
                 .keys("g a shift-c"),
@@ -129,8 +139,10 @@ impl Connector for Claude {
                 };
                 let about = About::Project(project.clone());
                 let (held, binary) = (self.held.clone(), self.binary.clone());
+                let answers = context.answers.clone();
                 let started =
-                    tokio::task::spawn_blocking(move || held.start(&binary, &project)).await;
+                    tokio::task::spawn_blocking(move || held.start(&binary, &project, &answers))
+                        .await;
                 match started {
                     Ok(Ok(name)) => note(out, about, format!("started {name}"), Level::Info).await,
                     Ok(Err(e)) => {
