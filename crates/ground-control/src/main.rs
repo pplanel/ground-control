@@ -154,6 +154,10 @@ fn record_step(agent: &str, event: Option<&str>) {
             std::os::unix::process::parent_id(),
         );
     }
+    // Antigravity's CLI wants a JSON object back; empty changes nothing.
+    if agent == "agy" {
+        println!("{{}}");
+    }
 }
 
 /// Where projects are by default: `~/src/pplanel` on the machine where
@@ -207,7 +211,7 @@ enum Sub {
     /// reads it. Never fails and prints nothing, so it can't get in the
     /// agent's way.
     Hook {
-        /// Which agent: `claude`, `gemini` or `pi`.
+        /// Which agent: `claude`, `gemini`, `pi` or `agy`.
         agent: String,
         /// The step, for agents that don't put it in the input (pi).
         event: Option<String>,

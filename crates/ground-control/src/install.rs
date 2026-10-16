@@ -3,7 +3,8 @@
 //! For each agent found on this machine, it adds Ground Control's hook
 //! next to whatever hooks are already there (workmux's, rtk's…), never
 //! replacing one: Claude Code and Gemini CLI get entries in their
-//! `settings.json`, pi gets an extension file. Running it again changes
+//! `settings.json`, Antigravity's CLI a named hook in its `hooks.json`,
+//! pi an extension file. Running it again changes
 //! nothing; a settings file is backed up before its first change.
 
 use std::path::{Path, PathBuf};
@@ -66,6 +67,12 @@ pub fn install(binary: &Path, claude_config: Option<PathBuf>) -> Vec<String> {
         ));
     }
 
+    // Antigravity's CLI: a named hook in its global customization root.
+    let agy = home.join(".gemini/config");
+    if agy.is_dir() {
+        said.extend(hook_agy(&agy.join("hooks.json"), &bin));
+    }
+
     let pi = std::env::var_os("PI_CODING_AGENT_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| home.join(".pi/agent"));
@@ -85,6 +92,49 @@ pub fn install(binary: &Path, claude_config: Option<PathBuf>) -> Vec<String> {
         }
     }
     said
+}
+
+/// Antigravity's steps: flat lists of handlers, but tool steps grouped
+/// under a matcher. `PreToolUse` is left out on purpose: there a hook
+/// decides whether the tool may run, which reporting must never do.
+const AGY_FLAT: &[&str] = &["SessionStart", "PreInvocation", "PostInvocation", "Stop"];
+
+/// Sets the `ground-control` named hook in Antigravity's `hooks.json` at
+/// `path`, keeping every other named hook.
+fn hook_agy(path: &Path, bin: &str) -> Vec<String> {
+    let mut hooks: Value = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_else(|| json!({}));
+    let Some(named) = hooks.as_object_mut() else {
+        return vec![format!("agy: {} isn't a JSON object", path.display())];
+    };
+    let handler = |event: &str| json!({ "type": "command", "command": format!("{bin} hook agy {event}"), "timeout": 5 });
+    let mut ours = serde_json::Map::new();
+    for event in AGY_FLAT {
+        ours.insert((*event).into(), json!([handler(event)]));
+    }
+    ours.insert(
+        "PostToolUse".into(),
+        json!([{ "matcher": "*", "hooks": [handler("PostToolUse")] }]),
+    );
+    let ours = Value::Object(ours);
+    if named.get("ground-control") == Some(&ours) {
+        return Vec::new();
+    }
+    named.insert("ground-control".into(), ours);
+    if path.exists() {
+        let stamp = jiff::Timestamp::now().strftime("%Y%m%d-%H%M%S");
+        let backup = path.with_extension(format!("json.bak-{stamp}-ground-control"));
+        let _ = std::fs::copy(path, backup);
+    }
+    let text = serde_json::to_string_pretty(&hooks).unwrap_or_default() + "\n";
+    let partial = path.with_extension("json.ground-control");
+    let written = std::fs::write(&partial, text).and_then(|()| std::fs::rename(&partial, path));
+    vec![match written {
+        Ok(()) => format!("agy: hooked its steps in {}", path.display()),
+        Err(err) => format!("agy: couldn't write {}: {err}", path.display()),
+    }]
 }
 
 /// Adds a hook for each of `events` to the settings file at `path`, its

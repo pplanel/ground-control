@@ -15,8 +15,11 @@
 //! | claude | `UserPromptSubmit`, `PreToolUse`, `PostToolUse` | `Notification` | `Stop` | `SessionEnd` |
 //! | gemini | `BeforeAgent`, `BeforeTool`, `AfterTool` | `Notification` | `AfterAgent` | `SessionEnd` |
 //! | pi | `agent_start`, `input` | | `agent_settled` | `session_shutdown` |
+//! | agy | `PreInvocation`, `PostInvocation`, `PostToolUse` | | `Stop` | |
 //!
 //! `SessionStart` (`session_start` for pi) only says the session is there.
+//! Antigravity's CLI (`agy`) sends its fields in camelCase and has no
+//! step for the end of a session; its process going away says it.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -72,12 +75,24 @@ pub struct Session {
 /// passes it as the hook's argument.
 #[derive(Debug, Default, Deserialize)]
 struct Input {
+    #[serde(alias = "conversationId")]
     session_id: Option<String>,
     hook_event_name: Option<String>,
     cwd: Option<PathBuf>,
+    #[serde(rename = "workspacePaths")]
+    workspace_paths: Option<Vec<PathBuf>>,
+    #[serde(alias = "transcriptPath")]
     transcript_path: Option<PathBuf>,
     tool_name: Option<String>,
+    #[serde(rename = "toolCall")]
+    tool_call: Option<ToolCall>,
     message: Option<String>,
+}
+
+/// The tool call in an `agy` hook's input.
+#[derive(Debug, Default, Deserialize)]
+struct ToolCall {
+    name: Option<String>,
 }
 
 /// What a step does to a session.
@@ -97,8 +112,11 @@ fn step(agent: &str, event: &str) -> Option<Step> {
         ("claude", "UserPromptSubmit" | "PreToolUse" | "PostToolUse") => Step::Working,
         ("gemini", "BeforeAgent" | "BeforeTool" | "AfterTool") => Step::Working,
         ("pi", "agent_start" | "input") => Step::Working,
+        ("agy", "PreInvocation" | "PostInvocation" | "PostToolUse") => Step::Working,
         ("claude" | "gemini", "Notification") => Step::Waiting,
-        ("claude", "Stop") | ("gemini", "AfterAgent") | ("pi", "agent_settled") => Step::Done,
+        ("claude" | "agy", "Stop") | ("gemini", "AfterAgent") | ("pi", "agent_settled") => {
+            Step::Done
+        }
         (_, "SessionEnd" | "session_shutdown") => Step::Gone,
         _ => return None,
     })
@@ -148,11 +166,15 @@ pub fn record(
         pid,
         at: now,
     });
-    if let Some(cwd) = input.cwd {
+    let workspace = input
+        .workspace_paths
+        .and_then(|paths| paths.into_iter().next());
+    if let Some(cwd) = input.cwd.or(workspace) {
         session.cwd = cwd;
     }
     session.transcript = input.transcript_path.or(session.transcript);
-    session.tool = input.tool_name.or(session.tool);
+    let tool = input.tool_call.and_then(|call| call.name);
+    session.tool = input.tool_name.or(tool).or(session.tool);
     session.pid = pid;
     session.at = now;
     session.waiting_for = None;
@@ -425,6 +447,19 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn agy_sends_camel_case_and_names_its_step_as_an_argument() {
+        let input = r#"{"conversationId":"c1","workspacePaths":["/src/airshell"],"transcriptPath":"/t.jsonl","toolCall":{"name":"run_command"}}"#;
+        let (session, file) = record("agy", Some("PostToolUse"), input, None, 3, at()).unwrap();
+        let session = session.unwrap();
+        assert_eq!(file, "agy-c1.json");
+        assert_eq!(session.status, "working");
+        assert_eq!(session.cwd, PathBuf::from("/src/airshell"));
+        assert_eq!(session.tool.as_deref(), Some("run_command"));
+        let (done, _) = record("agy", Some("Stop"), input, Some(session), 3, at()).unwrap();
+        assert_eq!(done.unwrap().status, "done");
     }
 
     #[test]
