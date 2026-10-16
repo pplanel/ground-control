@@ -2,7 +2,7 @@
 
 use crokey::KeyCombination;
 use gc_domain::World;
-use gc_domain::action::ActionSpec;
+use gc_domain::action::{ActionSpec, Capabilities};
 use gc_domain::id::{MemberId, MessageId, ProjectId};
 use gc_domain::room::Room;
 use gc_ui::Theme;
@@ -56,6 +56,8 @@ pub struct Model {
     pub(crate) status: Option<Status>,
     /// Every action, its commands and its keys.
     pub(crate) registry: Registry,
+    /// What the plugged connectors can do, together.
+    pub(crate) capabilities: Capabilities,
     /// The command bar's input.
     pub(crate) bar: TextArea<'static>,
     /// A round of Tab completion under way in the bar.
@@ -87,6 +89,7 @@ impl Model {
             mode: Mode::default(),
             status: None,
             registry: Registry::core(),
+            capabilities: Capabilities::default(),
             bar: TextArea::default(),
             completion: None,
             pending: Vec::new(),
@@ -101,9 +104,11 @@ impl Model {
     }
 
     /// Registers a connector's actions, so their commands and keys work
-    /// and help lists them. Whatever clashes with what is already there
-    /// is left out and reported on the bottom line.
-    pub fn plug(&mut self, connector: &str, actions: Vec<ActionSpec>) {
+    /// and help lists them, and what it can do beyond them. Whatever
+    /// clashes with what is already there is left out and reported on the
+    /// bottom line.
+    pub fn plug(&mut self, connector: &str, actions: Vec<ActionSpec>, capabilities: Capabilities) {
+        self.capabilities.chat |= capabilities.chat;
         let problems = self.registry.plug(actions);
         if !problems.is_empty() {
             self.status = Some(Status::Error(format!(

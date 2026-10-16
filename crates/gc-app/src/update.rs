@@ -294,13 +294,26 @@ fn submit(model: &mut Model) -> Vec<Effect> {
             }
         };
     }
-    post(model, text).map(Effect::Send).into_iter().collect()
+    match post(model, &text) {
+        Some(command) => vec![Effect::Send(command)],
+        None => {
+            // Nothing took it, so it stays to be sent from somewhere else.
+            model.bar.insert_str(&text);
+            vec![]
+        }
+    }
 }
 
 /// The command that posts `text` in the open room, or `None`, with a
-/// status saying why, where nothing can be written. The message shows up
-/// once the backend reports it.
-fn post(model: &mut Model, text: String) -> Option<Command> {
+/// status saying why, where nothing can be written or no chat is plugged
+/// to carry it. The message shows up once the backend reports it.
+fn post(model: &mut Model, text: &str) -> Option<Command> {
+    if !model.capabilities.chat {
+        model.status = Some(Status::Info(
+            "no chat connected: nothing carries what you write".into(),
+        ));
+        return None;
+    }
     let about = match &model.screen {
         Screen::Room(room) => room.about(),
         Screen::Lobby => {
@@ -314,5 +327,8 @@ fn post(model: &mut Model, text: String) -> Option<Command> {
         ));
         return None;
     };
-    Some(Command::Post { about, text })
+    Some(Command::Post {
+        about,
+        text: text.to_string(),
+    })
 }

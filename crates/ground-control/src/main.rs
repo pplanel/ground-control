@@ -125,8 +125,9 @@ async fn run(terminal: &mut DefaultTerminal, theme: Theme) -> Result<()> {
         &mut model,
         Msg::Domain(DomainEvent::Snapshot(Box::new(world))),
     );
-    for connector in &connectors {
-        model.plug(connector.name(), connector.actions());
+    for connector in &mut connectors {
+        let capabilities = connector.capabilities();
+        model.plug(connector.name(), connector.actions(), capabilities);
     }
     let (tx, mut rx) = mpsc::channel(BACKLOG);
     let mut stamper = Stamper::after(last);

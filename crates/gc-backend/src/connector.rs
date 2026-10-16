@@ -69,7 +69,7 @@
 use std::fmt::Display;
 use std::str::FromStr;
 
-use gc_domain::action::{ActionSpec, Context, Scope};
+use gc_domain::action::{ActionSpec, Capabilities, Context, Scope};
 use gc_domain::command::Command;
 use gc_domain::event::DomainEvent;
 use gc_domain::id::{ActionId, MessageId};
@@ -182,6 +182,10 @@ pub trait AnyConnector {
     /// when it is plugged.
     fn actions(&self) -> Vec<ActionSpec>;
 
+    /// What it can do beyond its actions, from its capability accessors.
+    /// Read once, when it is plugged.
+    fn capabilities(&mut self) -> Capabilities;
+
     /// What follows `command`, in the order it happens; nothing for a
     /// command that isn't this connector's.
     fn handle(&mut self, command: &Command) -> Vec<Timed>;
@@ -211,6 +215,12 @@ impl<C: Connector> AnyConnector for C {
                 }
             })
             .collect()
+    }
+
+    fn capabilities(&mut self) -> Capabilities {
+        Capabilities {
+            chat: self.chat().is_some(),
+        }
     }
 
     fn handle(&mut self, command: &Command) -> Vec<Timed> {

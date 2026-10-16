@@ -47,3 +47,12 @@ pub struct Context {
     /// The rest of the command line, trimmed; empty from a key.
     pub args: String,
 }
+
+/// What a plugged connector can do beyond its actions, for the app to
+/// know what is possible: with no chat plugged, nothing carries what is
+/// written in the bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Capabilities {
+    /// It carries what is written in the bar.
+    pub chat: bool,
+}

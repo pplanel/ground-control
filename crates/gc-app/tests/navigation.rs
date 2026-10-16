@@ -28,7 +28,17 @@ fn lobby(width: u16, height: u16) -> Model {
         &mut model,
         Msg::Domain(DomainEvent::Snapshot(Box::new(fixtures::world(now())))),
     );
+    plug(
+        &mut model,
+        Responder::new(fixtures::me(), &fixtures::events(now())),
+    );
     model
+}
+
+/// Plugs `connector` in, as the runtime does.
+fn plug(model: &mut Model, mut connector: impl AnyConnector) {
+    let capabilities = connector.capabilities();
+    model.plug(connector.name(), connector.actions(), capabilities);
 }
 
 fn press(model: &mut Model, keys: &str) -> Vec<Effect> {
@@ -517,7 +527,7 @@ fn deliver(model: &mut Model, connector: &mut dyn AnyConnector, effects: Vec<Eff
 /// The fixture lobby with the mock GitHub plugged in.
 fn with_github(width: u16, height: u16) -> Model {
     let mut m = lobby(width, height);
-    m.plug("github", MockGithub::default().actions());
+    plug(&mut m, MockGithub::default());
     m
 }
 
@@ -721,4 +731,37 @@ fn esc_puts_back_what_was_typed_and_stays_in_the_bar() {
     assert_eq!(m.mode(), &gc_app::Mode::Insert);
     esc(&mut m);
     assert_eq!(m.mode(), &gc_app::Mode::Normal, "a second Esc leaves");
+}
+
+#[test]
+fn with_no_chat_plugged_writing_says_so_and_keeps_the_text() {
+    let mut m = Model::new(Theme::default(), "0.1.0", fixtures::me(), now());
+    update(
+        &mut m,
+        Msg::Resize {
+            width: 120,
+            height: 36,
+        },
+    );
+    update(
+        &mut m,
+        Msg::Domain(DomainEvent::Snapshot(Box::new(fixtures::world(now())))),
+    );
+    plug(&mut m, MockGithub::default());
+    select(&mut m, &project("ground-control"));
+    enter(&mut m);
+    assert_eq!(
+        send(&mut m, "/gh rerun"),
+        rerun_on("ground-control"),
+        "commands need no chat"
+    );
+    press(&mut m, "anyone?"); // still in the bar after sending
+    assert_eq!(enter(&mut m), vec![], "nothing sent");
+    assert_eq!(
+        m.status(),
+        Some(&gc_app::Status::Info(
+            "no chat connected: nothing carries what you write".into()
+        ))
+    );
+    assert_eq!(m.draft(), "anyone?", "the text stays in the bar");
 }
