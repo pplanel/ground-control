@@ -1,0 +1,578 @@
+//! Matrix: project rooms that also live on a homeserver.
+//!
+//! Each project room has a Matrix room, `#gc-<project>:<server>`, which
+//! the connector finds or creates (as the appservice's own user,
+//! `@ground-control`) and invites you to. Then, both ways:
+//!
+//! - Out: what an agent says in a project room is said in the Matrix
+//!   room by the agent's own Matrix user: `@liet`, `@duncan`, `@thufir`
+//!   for the machines' agents, `@gc_<id>` for the rest. Ground Control is
+//!   the appservice that owns those names, so it registers them as
+//!   needed and speaks for them by identity assertion; no agent has a
+//!   password.
+//! - In: the connector syncs as `@ground-control`, and what *you*
+//!   (`@pplanel`) write in a mapped room becomes your chat line in the
+//!   project room. Only your Matrix user counts: the server vouches for
+//!   the sender, and agents can only send as their own users, so nobody
+//!   speaks for you.
+//!
+//! Connectors only hear commands, not what other connectors post, so what
+//! agents say reaches this one through a [`Relay`]: the app hands it
+//! every event it stamps, and the relay passes on the agents' lines.
+//!
+//! The appservice's token is a secret: it is read from a file
+//! ([`Config::load`]), never logged, and never printed by `Debug`.
+
+pub mod api;
+
+use std::collections::{HashMap, HashSet};
+use std::future::Future;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use gc_domain::action::Context;
+use gc_domain::event::DomainEvent;
+use gc_domain::id::{MemberId, ProjectId};
+use gc_domain::member::MemberKind;
+use gc_domain::message::{About, Chat, Content, mentions};
+use jiff::Timestamp;
+use ruma::api::client::sync::sync_events::v3 as sync_events;
+use ruma::{OwnedRoomAliasId, OwnedRoomId, OwnedServerName, OwnedTransactionId, OwnedUserId};
+use serde::Deserialize;
+use tokio::sync::mpsc;
+
+use crate::connector::{Connector, Emit, NoActions, NoSignals, NoTabs, Outbox};
+pub use api::Api;
+
+/// The machines' own agents, whose Matrix users are their plain names.
+pub const HOST_AGENTS: [&str; 3] = ["liet", "duncan", "thufir"];
+
+/// The appservice's own user, as in its registration.
+pub const SENDER: &str = "ground-control";
+
+/// The longest wait between failed syncs.
+const MOST_BACKOFF: Duration = Duration::from_secs(60);
+
+/// Where Ground Control's Matrix is, and who you are there.
+#[derive(Clone)]
+pub struct Config {
+    homeserver: String,
+    server: OwnedServerName,
+    token: String,
+    you: OwnedUserId,
+}
+
+impl std::fmt::Debug for Config {
+    /// Without the token.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Config")
+            .field("homeserver", &self.homeserver)
+            .field("server", &self.server)
+            .field("you", &self.you)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Config {
+    /// The homeserver at `homeserver` (`https://…`), whose users end in
+    /// `:server`, reached with the appservice's `token`; `you` is the
+    /// person whose lines come in, such as `@pplanel:pplanel.dev`.
+    pub fn new(homeserver: &str, server: &str, token: String, you: &str) -> Result<Self, String> {
+        let server = OwnedServerName::try_from(server)
+            .map_err(|e| format!("{server:?} isn't a server name: {e}"))?;
+        let you = OwnedUserId::try_from(you).map_err(|e| format!("{you:?} isn't a user: {e}"))?;
+        let token = token.trim().to_string();
+        if token.is_empty() {
+            return Err("the appservice token is empty".into());
+        }
+        Ok(Self {
+            homeserver: homeserver.trim_end_matches('/').to_string(),
+            server,
+            token,
+            you,
+        })
+    }
+
+    /// As [`Config::new`], with the token read from `token_file`. No file
+    /// there means Matrix isn't set up: `Ok(None)`.
+    pub fn load(
+        homeserver: &str,
+        server: &str,
+        token_file: &Path,
+        you: &str,
+    ) -> Result<Option<Self>, String> {
+        match std::fs::read_to_string(token_file) {
+            Ok(token) => Self::new(homeserver, server, token, you).map(Some),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("couldn't read {}: {e}", token_file.display())),
+        }
+    }
+
+    /// The appservice's own user, `@ground-control:<server>`.
+    pub fn sender(&self) -> OwnedUserId {
+        user(SENDER, &self.server)
+    }
+}
+
+/// `text` as a Matrix localpart: lowercase, with what Matrix doesn't take
+/// in one turned to `_`.
+fn localpart(text: &str) -> String {
+    let part: String = text
+        .chars()
+        .flat_map(char::to_lowercase)
+        .map(|c| match c {
+            'a'..='z' | '0'..='9' | '.' | '_' | '=' | '-' => c,
+            _ => '_',
+        })
+        .collect();
+    if part.is_empty() { "_".into() } else { part }
+}
+
+/// The user `localpart` on `server`.
+fn user(localpart: &str, server: &OwnedServerName) -> OwnedUserId {
+    OwnedUserId::try_from(format!("@{localpart}:{server}"))
+        .expect("a sanitized localpart makes a valid user id")
+}
+
+/// The local part of a project room's alias: `gc-<project>`.
+///
+/// ```
+/// use gc_backend::matrix::alias_name;
+/// use gc_domain::id::ProjectId;
+///
+/// assert_eq!(alias_name(&ProjectId::new("ground-control")), "gc-ground-control");
+/// ```
+pub fn alias_name(project: &ProjectId) -> String {
+    format!("gc-{}", localpart(&project.to_string()))
+}
+
+/// A project room's alias, `#gc-<project>:<server>`.
+pub fn alias(project: &ProjectId, server: &OwnedServerName) -> OwnedRoomAliasId {
+    OwnedRoomAliasId::try_from(format!("#{}:{server}", alias_name(project)))
+        .expect("a sanitized alias is valid")
+}
+
+/// The local part of an agent's Matrix user: a machine's agent by its
+/// name, anyone else under `gc_`, in the appservice's namespace.
+///
+/// ```
+/// use gc_backend::matrix::agent_localpart;
+/// use gc_domain::id::MemberId;
+///
+/// assert_eq!(agent_localpart(&MemberId::new("liet")), "liet");
+/// assert_eq!(agent_localpart(&MemberId::new("claude-1")), "gc_claude-1");
+/// ```
+pub fn agent_localpart(member: &MemberId) -> String {
+    let part = localpart(&member.to_string());
+    if HOST_AGENTS.contains(&part.as_str()) {
+        part
+    } else {
+        format!("gc_{part}")
+    }
+}
+
+/// An agent's line, on its way out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Said {
+    /// The project room it was said in.
+    pub project: ProjectId,
+    /// The agent.
+    pub from: MemberId,
+    /// What it said.
+    pub text: String,
+}
+
+/// Hands the Matrix connector what agents say. The app gives it every
+/// event it stamps, with [`Relay::observe`].
+///
+/// Agents are the members connectors report live: the mock's snapshot
+/// isn't anyone's agent. Lines from before the relay started (a
+/// transcript read from the start) stay home.
+#[derive(Debug)]
+pub struct Relay {
+    tx: mpsc::UnboundedSender<Said>,
+    agents: HashSet<MemberId>,
+    since: Timestamp,
+}
+
+impl Relay {
+    /// Passes on `event` if it is an agent's line in a project room.
+    pub fn observe(&mut self, event: &DomainEvent) {
+        match event {
+            DomainEvent::MemberUpserted { member, .. } => {
+                if matches!(member.kind, MemberKind::Agent(_)) {
+                    self.agents.insert(member.id.clone());
+                } else {
+                    self.agents.remove(&member.id);
+                }
+            }
+            DomainEvent::Posted(message) => {
+                let (About::Project(project), Content::Chat(chat)) =
+                    (&message.about, &message.content)
+                else {
+                    return;
+                };
+                if message.at < self.since || !self.agents.contains(&chat.from) {
+                    return;
+                }
+                let _ = self.tx.send(Said {
+                    project: project.clone(),
+                    from: chat.from.clone(),
+                    text: chat.text.clone(),
+                });
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Project rooms on Matrix.
+#[derive(Debug)]
+pub struct Matrix {
+    api: Api,
+    config: Config,
+    projects: Vec<ProjectId>,
+    me: MemberId,
+    said: Option<mpsc::UnboundedReceiver<Said>>,
+}
+
+impl Matrix {
+    /// Matrix rooms for `projects`, as set up in `config`; your lines
+    /// there come in as `me`'s. The relay hands it what agents say.
+    pub fn new(config: Config, projects: Vec<ProjectId>, me: MemberId) -> (Self, Relay) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let api = Api::new(&config.homeserver, config.token.clone());
+        let matrix = Self {
+            api,
+            config,
+            projects,
+            me,
+            said: Some(rx),
+        };
+        let relay = Relay {
+            tx,
+            agents: HashSet::new(),
+            since: Timestamp::now(),
+        };
+        (matrix, relay)
+    }
+}
+
+impl Connector for Matrix {
+    type Action = NoActions;
+    type Signal = NoSignals;
+    type Tab = NoTabs;
+
+    fn name(&self) -> &str {
+        "matrix"
+    }
+
+    async fn invoke(&mut self, action: NoActions, _context: Context, _out: &Outbox) {
+        match action {}
+    }
+
+    fn watch(&mut self, out: Outbox) -> impl Future<Output = ()> + Send + 'static {
+        let mut bridge = Bridge {
+            api: self.api.clone(),
+            config: self.config.clone(),
+            rooms: HashMap::new(),
+            projects: Arc::default(),
+            registered: HashSet::new(),
+            joined: HashSet::new(),
+            txn: (Timestamp::now().as_millisecond(), 0),
+        };
+        let projects = self.projects.clone();
+        let me = self.me.clone();
+        let said = self.said.take();
+        async move {
+            for project in &projects {
+                if let Err(e) = bridge.room(project).await {
+                    tracing::warn!(%project, error = %e, "matrix: couldn't map the room");
+                }
+            }
+            tokio::spawn(listen(
+                bridge.api.clone(),
+                bridge.config.you.clone(),
+                bridge.projects.clone(),
+                me,
+                out,
+            ));
+            let Some(mut said) = said else { return };
+            while let Some(line) = said.recv().await {
+                if let Err(e) = bridge.say(&line).await {
+                    tracing::warn!(project = %line.project, from = %line.from, error = %e, "matrix: couldn't send");
+                }
+            }
+        }
+    }
+}
+
+/// What the connector keeps while it runs: which room is whose, and
+/// which agents are already set up where.
+struct Bridge {
+    api: Api,
+    config: Config,
+    rooms: HashMap<ProjectId, OwnedRoomId>,
+    /// The other way round, shared with the sync.
+    projects: Arc<Mutex<HashMap<OwnedRoomId, ProjectId>>>,
+    registered: HashSet<OwnedUserId>,
+    joined: HashSet<(OwnedUserId, OwnedRoomId)>,
+    /// Transaction ids: this run's start, then a count.
+    txn: (i64, u64),
+}
+
+impl Bridge {
+    /// `project`'s Matrix room: found by its alias and joined, or created
+    /// with you invited.
+    async fn room(&mut self, project: &ProjectId) -> Result<OwnedRoomId, api::Error> {
+        if let Some(room) = self.rooms.get(project) {
+            return Ok(room.clone());
+        }
+        let alias = alias(project, &self.config.server);
+        let room = match self.api.resolve(alias.clone()).await? {
+            Some(room) => {
+                self.api.join(room.clone(), None).await?;
+                room
+            }
+            None => {
+                let created = self
+                    .api
+                    .create_room(
+                        &alias_name(project),
+                        &project.to_string(),
+                        vec![self.config.you.clone()],
+                    )
+                    .await;
+                match created {
+                    Ok(room) => {
+                        tracing::info!(%project, %alias, "matrix: created the room");
+                        room
+                    }
+                    // Made in the meantime: use it.
+                    Err(e) if e.code() == Some("M_ROOM_IN_USE") => {
+                        let room = self.api.resolve(alias).await?.ok_or(e)?;
+                        self.api.join(room.clone(), None).await?;
+                        room
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+        };
+        self.rooms.insert(project.clone(), room.clone());
+        self.projects
+            .lock()
+            .unwrap()
+            .insert(room.clone(), project.clone());
+        Ok(room)
+    }
+
+    /// Says `line` in its project's Matrix room, as its agent, setting
+    /// the agent up first if needed.
+    async fn say(&mut self, line: &Said) -> Result<(), api::Error> {
+        let room = self.room(&line.project).await?;
+        let localpart = agent_localpart(&line.from);
+        let agent = user(&localpart, &self.config.server);
+        if !self.registered.contains(&agent) {
+            self.api.register(&localpart).await?;
+            self.registered.insert(agent.clone());
+        }
+        let membership = (agent.clone(), room.clone());
+        if !self.joined.contains(&membership) {
+            // Already in the room, the invite fails, and that's fine: the
+            // join says whether it is in.
+            if let Err(e) = self.api.invite(room.clone(), agent.clone()).await {
+                tracing::debug!(%agent, error = %e, "matrix: invite");
+            }
+            self.api.join(room.clone(), Some(&agent)).await?;
+            self.joined.insert(membership.clone());
+        }
+        self.txn.1 += 1;
+        let txn = OwnedTransactionId::from(format!("gc{}-{}", self.txn.0, self.txn.1));
+        let said = self.api.say(room, &agent, txn, &line.text).await;
+        if said.is_err() {
+            // Maybe it was kicked: set it up again next time.
+            self.joined.remove(&membership);
+        }
+        said
+    }
+}
+
+/// Syncs as the appservice's own user and posts what `you` write in the
+/// mapped rooms, as `me`. The first sync only finds where to start:
+/// what was said before Ground Control started stays on Matrix.
+async fn listen(
+    api: Api,
+    you: OwnedUserId,
+    rooms: Arc<Mutex<HashMap<OwnedRoomId, ProjectId>>>,
+    me: MemberId,
+    out: Outbox,
+) {
+    let mut since = None;
+    let mut backoff = Duration::from_secs(2);
+    loop {
+        match api.sync(since.clone()).await {
+            Ok(response) => {
+                backoff = Duration::from_secs(2);
+                if since.is_some() {
+                    let lines = yours(&response, &you, &rooms.lock().unwrap());
+                    for (project, text, at) in lines {
+                        out.emit(Emit::PostAt {
+                            about: About::Project(project),
+                            content: Content::Chat(Chat {
+                                from: me.clone(),
+                                mentions: mentions(&text),
+                                text,
+                            }),
+                            at,
+                        })
+                        .await;
+                    }
+                }
+                since = Some(response.next_batch);
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "matrix: sync failed");
+                tokio::time::sleep(backoff).await;
+                backoff = (backoff * 2).min(MOST_BACKOFF);
+            }
+        }
+    }
+}
+
+/// A timeline event, as much as the connector reads of it.
+#[derive(Deserialize)]
+struct Line {
+    #[serde(rename = "type")]
+    kind: String,
+    sender: String,
+    #[serde(default)]
+    origin_server_ts: i64,
+    #[serde(default)]
+    content: LineContent,
+}
+
+#[derive(Deserialize, Default)]
+struct LineContent {
+    #[serde(default)]
+    msgtype: String,
+    #[serde(default)]
+    body: String,
+    #[serde(rename = "m.relates_to")]
+    relates_to: Option<Relation>,
+}
+
+#[derive(Deserialize)]
+struct Relation {
+    rel_type: Option<String>,
+}
+
+/// What `you` wrote in the rooms of `rooms`, in `response`: each line's
+/// project, text and time. Edits are left out: they'd come in as new
+/// lines.
+pub fn yours(
+    response: &sync_events::Response,
+    you: &OwnedUserId,
+    rooms: &HashMap<OwnedRoomId, ProjectId>,
+) -> Vec<(ProjectId, String, Timestamp)> {
+    let mut lines = Vec::new();
+    for (room, joined) in &response.rooms.join {
+        let Some(project) = rooms.get(room) else {
+            continue;
+        };
+        for raw in &joined.timeline.events {
+            let Ok(line) = serde_json::from_str::<Line>(raw.json().get()) else {
+                continue;
+            };
+            let edit = line
+                .content
+                .relates_to
+                .as_ref()
+                .and_then(|r| r.rel_type.as_deref())
+                == Some("m.replace");
+            if line.kind != "m.room.message"
+                || line.sender != you.as_str()
+                || line.content.msgtype != "m.text"
+                || line.content.body.is_empty()
+                || edit
+            {
+                continue;
+            }
+            let at = Timestamp::from_millisecond(line.origin_server_ts)
+                .unwrap_or_else(|_| Timestamp::now());
+            lines.push((project.clone(), line.content.body, at));
+        }
+    }
+    lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn server() -> OwnedServerName {
+        OwnedServerName::try_from("pplanel.dev").unwrap()
+    }
+
+    #[test]
+    fn a_project_room_is_gc_and_the_project() {
+        assert_eq!(
+            alias(&ProjectId::new("airshell"), &server()).as_str(),
+            "#gc-airshell:pplanel.dev"
+        );
+        assert_eq!(alias_name(&ProjectId::new("My Proj")), "gc-my_proj");
+    }
+
+    #[test]
+    fn machines_agents_keep_their_names_and_the_rest_go_under_gc() {
+        for name in HOST_AGENTS {
+            assert_eq!(agent_localpart(&MemberId::new(name)), name);
+        }
+        assert_eq!(agent_localpart(&MemberId::new("Liet")), "liet");
+        assert_eq!(agent_localpart(&MemberId::new("pedro")), "gc_pedro");
+        assert_eq!(
+            agent_localpart(&MemberId::new("claude-ec6b/1 x")),
+            "gc_claude-ec6b_1_x"
+        );
+        assert_eq!(
+            user(&agent_localpart(&MemberId::new("tail-fix")), &server()).as_str(),
+            "@gc_tail-fix:pplanel.dev"
+        );
+    }
+
+    #[test]
+    fn the_token_never_shows() {
+        let config = Config::new(
+            "https://matrix.example/",
+            "pplanel.dev",
+            " not-a-real-token\n".into(),
+            "@pplanel:pplanel.dev",
+        )
+        .unwrap();
+        assert_eq!(config.token, "not-a-real-token");
+        assert_eq!(config.homeserver, "https://matrix.example");
+        assert!(!format!("{config:?}").contains("not-a-real-token"));
+        let api = Api::new(&config.homeserver, config.token.clone());
+        assert!(!format!("{api:?}").contains("not-a-real-token"));
+        assert_eq!(config.sender().as_str(), "@ground-control:pplanel.dev");
+    }
+
+    #[test]
+    fn an_empty_token_or_a_bad_user_is_refused() {
+        assert!(Config::new("https://m", "pplanel.dev", " \n".into(), "@p:pplanel.dev").is_err());
+        assert!(Config::new("https://m", "pplanel.dev", "t".into(), "pplanel").is_err());
+    }
+
+    #[test]
+    fn no_token_file_means_no_matrix() {
+        let dir = std::env::temp_dir().join(format!("gc-matrix-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("token");
+        let _ = std::fs::remove_file(&file);
+        let load = || Config::load("https://m", "pplanel.dev", &file, "@pplanel:pplanel.dev");
+        assert!(load().unwrap().is_none());
+        std::fs::write(&file, "not-a-real-token\n").unwrap();
+        assert_eq!(load().unwrap().unwrap().token, "not-a-real-token");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

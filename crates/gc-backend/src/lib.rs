@@ -19,5 +19,6 @@ pub mod claude;
 pub mod connector;
 pub mod github;
 pub mod hooks;
+pub mod matrix;
 pub mod mock;
 pub mod permissions;

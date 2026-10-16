@@ -18,9 +18,13 @@ claude-codes.workspace = true
 textwrap.workspace = true
 strum.workspace = true
 tokio.workspace = true
+ruma.workspace = true
+reqwest.workspace = true
+http.workspace = true
 
 [dev-dependencies]
 pretty_assertions.workspace = true
+wiremock.workspace = true
 # Paused time, so tests skip the waits and stay exact.
 tokio = { workspace = true, features = ["test-util"] }
 

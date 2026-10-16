@@ -32,12 +32,19 @@ tokio-util = { version = "0.7", features = ["codec"] }
 postcard = { version = "1", features = ["use-std"] }
 # Claude Code's stream-json protocol, types only: holders run the process.
 claude-codes = { version = "2.1", default-features = false, features = ["types"] }
-clap = { version = "4", features = ["derive"] }
+clap = { version = "4", features = ["derive", "env"] }
 color-eyre = "0.6"
 thiserror = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tracing = "0.1"
+# Matrix: typed client-server requests (with the appservice's identity
+# assertion), sent with reqwest. No SDK: no store, no crypto, no sync loop
+# of its own; Ground Control speaks for agents as an appservice.
+ruma = { version = "0.17", features = ["client-api-c"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+# The request and response types ruma and reqwest meet at.
+http = "1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 jiff = { version = "0.2", features = ["serde"] }
 derive_more = { version = "2", features = ["display", "from"] }
@@ -59,6 +66,7 @@ unicode-truncate = "2"
 insta = "1.49"
 proptest = "1.12"
 pretty_assertions = "1"
+wiremock = "0.6"
 
 [workspace.lints.rust]
 missing_docs = "deny"

@@ -1,0 +1,278 @@
+//! The few client-server calls the Matrix connector makes, as the
+//! appservice.
+//!
+//! Requests are ruma's types, so paths, bodies and responses come from
+//! the spec; reqwest carries them. Every request has the appservice's
+//! token, and those made for an agent assert who it is with `?user_id=`
+//! ([identity assertion]): agents have no passwords and no tokens of
+//! their own.
+//!
+//! [identity assertion]: https://spec.matrix.org/v1.15/application-service-api/#identity-assertion
+
+use std::borrow::Cow;
+use std::collections::BTreeSet;
+use std::time::Duration;
+
+use ruma::api::auth_scheme::{AuthScheme, SendAccessToken};
+use ruma::api::client::account::register::{LoginType, RegistrationKind, v3 as register};
+use ruma::api::client::alias::get_alias::v3 as get_alias;
+use ruma::api::client::filter::{FilterDefinition, RoomEventFilter, RoomFilter};
+use ruma::api::client::membership::invite_user::v3::{self as invite_user, InviteUserId};
+use ruma::api::client::membership::join_room_by_id::v3 as join_room;
+use ruma::api::client::message::send_message_event::v3 as send_message;
+use ruma::api::client::room::Visibility;
+use ruma::api::client::room::create_room::v3::{self as create_room, RoomPreset};
+use ruma::api::client::sync::sync_events::v3 as sync_events;
+use ruma::api::path_builder::VersionHistory;
+use ruma::api::{
+    AppserviceUserIdentity, IncomingResponse, MatrixVersion, OutgoingRequest, OutgoingRequestExt,
+    SupportedVersions,
+};
+use ruma::events::room::message::RoomMessageEventContent;
+use ruma::{OwnedRoomAliasId, OwnedRoomId, OwnedTransactionId, OwnedUserId, UserId};
+use serde::Deserialize;
+
+/// How long a request may take. The homeserver is across the tailnet,
+/// where a request can take a few seconds.
+const REQUEST: Duration = Duration::from_secs(30);
+/// How long the server holds a sync open when nothing happens.
+pub const SYNC_HOLD: Duration = Duration::from_secs(25);
+
+/// Why a call failed.
+#[derive(Debug)]
+pub enum Error {
+    /// The server said no, with Matrix's error code (`M_NOT_FOUND`).
+    Matrix {
+        /// The HTTP status.
+        status: u16,
+        /// The Matrix error code, such as `M_USER_IN_USE`.
+        code: String,
+        /// The server's explanation.
+        message: String,
+    },
+    /// The request couldn't be made or its answer read.
+    Http(String),
+}
+
+impl Error {
+    /// The Matrix error code, if the server gave one.
+    pub fn code(&self) -> Option<&str> {
+        match self {
+            Self::Matrix { code, .. } => Some(code),
+            Self::Http(_) => None,
+        }
+    }
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Matrix {
+                status,
+                code,
+                message,
+            } => write!(f, "{status} {code}: {message}"),
+            Self::Http(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// A Matrix error body.
+#[derive(Deserialize)]
+struct ErrorBody {
+    #[serde(default)]
+    errcode: String,
+    #[serde(default)]
+    error: String,
+}
+
+/// The homeserver, as the appservice reaches it.
+#[derive(Clone)]
+pub struct Api {
+    http: reqwest::Client,
+    homeserver: String,
+    token: String,
+    versions: SupportedVersions,
+}
+
+impl std::fmt::Debug for Api {
+    /// Without the token.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Api")
+            .field("homeserver", &self.homeserver)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Api {
+    /// The homeserver at `homeserver` (`https://…`), with the appservice's
+    /// `token`.
+    pub fn new(homeserver: &str, token: String) -> Self {
+        let http = reqwest::Client::builder()
+            .connect_timeout(REQUEST)
+            .build()
+            .unwrap_or_default();
+        Self {
+            http,
+            homeserver: homeserver.trim_end_matches('/').to_string(),
+            token,
+            // Every path the connector uses is stable since v1.1.
+            versions: SupportedVersions {
+                versions: BTreeSet::from([MatrixVersion::V1_1]),
+                features: BTreeSet::new(),
+            },
+        }
+    }
+
+    /// Sends `request` as the appservice's own user, or as `user` when
+    /// given, waiting up to `wait` for the answer.
+    async fn send<R>(
+        &self,
+        request: R,
+        user: Option<&UserId>,
+        wait: Duration,
+    ) -> Result<R::IncomingResponse, Error>
+    where
+        R: OutgoingRequest<PathBuilder = VersionHistory>,
+        for<'a> R::Authentication: AuthScheme<Input<'a> = SendAccessToken<'a>>,
+    {
+        let mut request: http::Request<Vec<u8>> = request
+            .try_into_http_request(
+                &self.homeserver,
+                SendAccessToken::Always(&self.token),
+                Cow::Borrowed(&self.versions),
+            )
+            .map_err(|e| Error::Http(e.to_string()))?;
+        if let Some(user) = user {
+            AppserviceUserIdentity::new(user)
+                .maybe_add_to_uri(request.uri_mut())
+                .map_err(|e| Error::Http(e.to_string()))?;
+        }
+        let mut request =
+            reqwest::Request::try_from(request).map_err(|e| Error::Http(e.to_string()))?;
+        *request.timeout_mut() = Some(wait);
+        let response = self
+            .http
+            .execute(request)
+            .await
+            .map_err(|e| Error::Http(e.without_url().to_string()))?;
+        let status = response.status();
+        let body = response
+            .bytes()
+            .await
+            .map_err(|e| Error::Http(e.without_url().to_string()))?;
+        if status.as_u16() >= 400 {
+            let parsed: Option<ErrorBody> = serde_json::from_slice(&body).ok();
+            let (code, message) = parsed
+                .map(|b| (b.errcode, b.error))
+                .unwrap_or_else(|| (String::new(), String::from_utf8_lossy(&body).into()));
+            return Err(Error::Matrix {
+                status: status.as_u16(),
+                code,
+                message,
+            });
+        }
+        let response = http::Response::builder()
+            .status(status)
+            .body(body.as_ref())
+            .map_err(|e| Error::Http(e.to_string()))?;
+        R::IncomingResponse::try_from_http_response_inner(response)
+            .map_err(|e| Error::Http(e.to_string()))
+    }
+
+    /// The room `alias` points to, or `None` if it points nowhere.
+    pub async fn resolve(&self, alias: OwnedRoomAliasId) -> Result<Option<OwnedRoomId>, Error> {
+        match self
+            .send(get_alias::Request::new(alias), None, REQUEST)
+            .await
+        {
+            Ok(found) => Ok(Some(found.room_id)),
+            Err(e) if e.code() == Some("M_NOT_FOUND") => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Creates a private room named `name` with alias `#<alias>:server`,
+    /// inviting `invite`, as the appservice's own user.
+    pub async fn create_room(
+        &self,
+        alias: &str,
+        name: &str,
+        invite: Vec<OwnedUserId>,
+    ) -> Result<OwnedRoomId, Error> {
+        let mut request = create_room::Request::new();
+        request.room_alias_name = Some(alias.to_string());
+        request.name = Some(name.to_string());
+        request.topic = Some(format!("Ground Control: the {name} room"));
+        request.preset = Some(RoomPreset::PrivateChat);
+        request.visibility = Visibility::Private;
+        request.invite = invite;
+        Ok(self.send(request, None, REQUEST).await?.room_id)
+    }
+
+    /// Joins `room` as `user`, or as the appservice's own user.
+    pub async fn join(&self, room: OwnedRoomId, user: Option<&UserId>) -> Result<(), Error> {
+        self.send(join_room::Request::new(room), user, REQUEST)
+            .await
+            .map(drop)
+    }
+
+    /// Invites `user` to `room`, as the appservice's own user.
+    pub async fn invite(&self, room: OwnedRoomId, user: OwnedUserId) -> Result<(), Error> {
+        let request = invite_user::Request::new(room, InviteUserId::new(user).into());
+        self.send(request, None, REQUEST).await.map(drop)
+    }
+
+    /// Registers the agent `localpart` in the appservice's namespace. An
+    /// agent already registered is fine.
+    pub async fn register(&self, localpart: &str) -> Result<(), Error> {
+        let mut request = register::Request::new();
+        request.username = Some(localpart.to_string());
+        request.login_type = Some(LoginType::ApplicationService);
+        request.kind = RegistrationKind::User;
+        request.inhibit_login = true;
+        match self.send(request, None, REQUEST).await {
+            Ok(_) => Ok(()),
+            Err(e) if e.code() == Some("M_USER_IN_USE") => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Says `text` in `room` as `user`; `txn` makes a retry harmless.
+    pub async fn say(
+        &self,
+        room: OwnedRoomId,
+        user: &UserId,
+        txn: OwnedTransactionId,
+        text: &str,
+    ) -> Result<(), Error> {
+        let content = RoomMessageEventContent::text_plain(text);
+        let request = send_message::Request::new(room, txn, &content)
+            .map_err(|e| Error::Http(e.to_string()))?;
+        self.send(request, Some(user), REQUEST).await.map(drop)
+    }
+
+    /// What happened since `since` (everything, the first time), as the
+    /// appservice's own user: room messages only, held open up to
+    /// [`SYNC_HOLD`].
+    pub async fn sync(&self, since: Option<String>) -> Result<sync_events::Response, Error> {
+        let mut timeline = RoomEventFilter::empty();
+        timeline.types = Some(vec!["m.room.message".into()]);
+        let mut room = RoomFilter::empty();
+        room.timeline = timeline;
+        room.state = RoomEventFilter::ignore_all();
+        room.ephemeral = RoomEventFilter::ignore_all();
+        room.account_data = RoomEventFilter::ignore_all();
+        let mut filter = FilterDefinition::empty();
+        filter.room = room;
+        filter.presence = ruma::api::client::filter::Filter::ignore_all();
+        filter.account_data = ruma::api::client::filter::Filter::ignore_all();
+        let mut request = sync_events::Request::new();
+        request.filter = Some(sync_events::Filter::FilterDefinition(filter));
+        request.timeout = since.is_some().then_some(SYNC_HOLD);
+        request.since = since;
+        self.send(request, None, SYNC_HOLD + REQUEST).await
+    }
+}

@@ -45,6 +45,7 @@ use gc_backend::domain::id::HostId;
 use gc_backend::domain::message::About;
 use gc_backend::github::GhGithub;
 use gc_backend::hooks::{self, AgentHooks};
+use gc_backend::matrix::{Config as MatrixConfig, Matrix};
 use gc_backend::mock::{MockGithub, MockLinear, MockMesh, Responder, fixtures};
 use gc_backend::permissions::{self, AgentPermissions};
 use gc_ui::Theme;
@@ -111,6 +112,26 @@ struct Args {
     /// otherwise `~/src`.
     #[arg(long)]
     sources: Option<PathBuf>,
+
+    /// The Matrix homeserver where the project rooms also live, such as
+    /// `https://imperium.tail81576.ts.net`. Off unless given and the
+    /// appservice's token file exists.
+    #[arg(long, env = "GROUND_CONTROL_MATRIX")]
+    matrix: Option<String>,
+
+    /// Where the Matrix appservice's `as_token` is, alone in the file.
+    /// Default: `~/.config/ground-control/matrix-as-token`.
+    #[arg(long, env = "GROUND_CONTROL_MATRIX_TOKEN_FILE")]
+    matrix_token_file: Option<PathBuf>,
+
+    /// The Matrix server name the users and room aliases end in.
+    #[arg(long, default_value = "pplanel.dev")]
+    matrix_server: String,
+
+    /// You on Matrix: what this user writes in a project's Matrix room
+    /// comes in as your line.
+    #[arg(long, default_value = "@pplanel:pplanel.dev")]
+    matrix_user: String,
 
     /// Where to write the log; how much goes in it follows `RUST_LOG`
     /// (`info` by default, `debug` for every command a connector takes).
@@ -240,6 +261,32 @@ fn claude_config(args: &Args) -> Option<PathBuf> {
                 .join("src/pplanel/.claude");
             personal.is_dir().then_some(personal)
         })
+}
+
+/// Matrix, if set up: `--matrix` given and the token file there. What
+/// keeps it off goes to the log, never the token.
+fn matrix_config(args: &Args) -> Option<MatrixConfig> {
+    let homeserver = args.matrix.as_deref()?;
+    let token_file = args.matrix_token_file.clone().or_else(|| {
+        std::env::var_os("HOME")
+            .map(|home| PathBuf::from(home).join(".config/ground-control/matrix-as-token"))
+    })?;
+    match MatrixConfig::load(
+        homeserver,
+        &args.matrix_server,
+        &token_file,
+        &args.matrix_user,
+    ) {
+        Ok(Some(config)) => Some(config),
+        Ok(None) => {
+            tracing::warn!(file = %token_file.display(), "matrix: no token file, staying off");
+            None
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "matrix: staying off");
+            None
+        }
+    }
 }
 
 /// This machine's short name, such as `arrakis`.
@@ -519,6 +566,15 @@ async fn run(
         let agents = AgentHooks::new(dir, this_host(), projects.clone());
         connectors.push(spawn(agents, out.clone()));
     }
+    // Matrix hears what agents say through the relay, which sees every
+    // event as it is stamped.
+    let mut relay = None;
+    if let Some(config) = matrix_config(args) {
+        tracing::info!(?config, "matrix: on");
+        let (matrix, tap) = Matrix::new(config, projects.clone(), fixtures::me());
+        connectors.push(spawn(matrix, out.clone()));
+        relay = Some(tap);
+    }
     // Claude Code, one connector: sessions held here, terminal sessions'
     // permission requests, and (with --claude) their transcripts.
     let hook = permissions::default_socket()
@@ -581,9 +637,16 @@ async fn run(
             Some(emit) = emits.recv() => {
                 // Stamped as delivered, so ids follow arrival order.
                 let now = Timestamp::now();
-                let mut msgs = vec![Msg::Now(now), Msg::Domain(stamper.stamp(emit, now))];
+                let mut stamp = |emit| {
+                    let event = stamper.stamp(emit, now);
+                    if let Some(relay) = &mut relay {
+                        relay.observe(&event);
+                    }
+                    Msg::Domain(event)
+                };
+                let mut msgs = vec![Msg::Now(now), stamp(emit)];
                 while let Ok(emit) = emits.try_recv() {
-                    msgs.push(Msg::Domain(stamper.stamp(emit, now)));
+                    msgs.push(stamp(emit));
                 }
                 msgs
             }
