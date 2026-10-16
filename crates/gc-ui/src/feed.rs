@@ -261,6 +261,14 @@ impl<'a> Feed<'a> {
     }
 }
 
+/// The height a row is cut to in a feed `height` rows tall: a third of it.
+/// The list draws only whole rows, so a row nearly as tall as the feed
+/// leaves the space above it blank once the rows below take some: older
+/// messages seem gone. A cut row opens whole with Enter.
+fn tallest(height: u16) -> usize {
+    (usize::from(height) / 3).max(5)
+}
+
 impl Widget for Feed<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
         let width = area.width as usize;
@@ -270,7 +278,7 @@ impl Widget for Feed<'_> {
             .rows
             .iter()
             .rev()
-            .map(|row| self.item(row, width, room_column, area.height as usize))
+            .map(|row| self.item(row, width, room_column, tallest(area.height)))
             .collect();
         let selected = self.selected.map(|i| self.rows.len().saturating_sub(1 + i));
         let highlight = if self.focused {
@@ -354,5 +362,18 @@ mod tests {
                 "row {selected} ({want:?}) not shown:\n{screen}"
             );
         }
+    }
+    #[test]
+    fn older_rows_fill_the_feed_above_a_selected_row_near_the_end() {
+        let mut rows: Vec<FeedRow> = (0..30)
+            .map(|n| chat(&format!("old {n} {}", "long old reply ".repeat(200))))
+            .collect();
+        rows.push(chat("the edit"));
+        rows.push(chat("pedro's line"));
+        rows.push(chat(&"a long reply that wraps ".repeat(60)));
+        // Selected: the edit, third from the end.
+        let screen = shown(&rows, Some(30), 80, 30);
+        assert!(screen.contains("old 29"), "{screen}");
+        assert!(screen.contains("the edit"), "{screen}");
     }
 }
