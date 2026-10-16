@@ -1,14 +1,15 @@
 ---
 source: crates/gc-app/tests/navigation.rs
+assertion_line: 1379
 expression: "render(&m, 120, 36)"
 ---
 "                                                                                                                        "
 " Members ─╭ Liet · now ──────────────────────────────────────────────────────────────────────────────────────╮───────── "
-"  ○ coordi│  Here is the whole plan, since it doesn't fit the feed: every step, in order, with what each     │          "
+"  ○ ✻ coor│  Here is the whole plan, since it doesn't fit the feed: every step, in order, with what each     │          "
 "    coordi│  one checks before the next starts.                                                              │g         "
-"  ● Liet  │  step 1: check it                                                                                │          "
+"  ● ✻ Liet│  step 1: check it                                                                                │          "
 "    host a│  step 2: check it                                                                                │          "
-"  ● rooms │  step 3: check it                                                                                │          "
+"  ● ✻ room│  step 3: check it                                                                                │          "
 "    worker│  step 4: check it                                                                                │          "
 "  @ Pedro │  step 5: check it                                                                                │───────── "
 "    @pplan│  step 6: check it                                                                                │          "
