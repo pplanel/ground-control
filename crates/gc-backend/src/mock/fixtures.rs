@@ -26,7 +26,7 @@ use gc_domain::message::{
 use gc_domain::project::Project;
 use gc_domain::signal::Subject;
 
-use super::github::CiState;
+use crate::github::CiState;
 use gc_domain::room::{DirectId, Room};
 use gc_domain::world::World;
 use jiff::{SignedDuration, Timestamp};

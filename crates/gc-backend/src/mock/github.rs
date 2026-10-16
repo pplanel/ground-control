@@ -1,144 +1,20 @@
 //! The mock's GitHub: CI runs that can be started again.
 
-use gc_domain::action::{Context, Scope};
+use gc_domain::action::Context;
 use gc_domain::event::DomainEvent;
 use gc_domain::form::{Answers, Field, FormSpec, Question};
 use gc_domain::id::{ProjectId, QuestionId};
 use gc_domain::message::{About, Content, Event, Level, Source};
-use gc_domain::signal::{Subject, SubjectKind, Tone, Value};
+use gc_domain::signal::{Subject, Tone, Value};
 use gc_domain::tab::Row;
 use jiff::SignedDuration;
-use strum::{Display, EnumString, VariantArray};
+use strum::VariantArray;
 
-use crate::connector::{
-    Actions, Change, Connector, Emit, Outbox, Signal, Signals, Spec, Tab, Tabs, Timed, signal_id,
-    tab_id,
-};
+use crate::connector::{Change, Connector, Emit, Outbox, Timed, signal_id, tab_id};
+use crate::github::{CiState, Github, GithubSignal, GithubTab};
 
 /// How long a run takes.
 const RUN_TIME: SignedDuration = SignedDuration::from_secs(4);
-
-/// What the mock GitHub can do.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Display, EnumString, VariantArray)]
-pub enum Github {
-    /// Re-run the project's CI.
-    #[strum(serialize = "ci.rerun")]
-    RerunCi,
-    /// Run a workflow, asking which, on what branch, and whether for real.
-    #[strum(serialize = "workflow.run")]
-    RunWorkflow,
-}
-
-/// What the mock GitHub keeps about projects.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Display, VariantArray)]
-pub enum GithubSignal {
-    /// The latest CI run on the checked-out branch.
-    #[strum(serialize = "ci")]
-    Ci,
-}
-
-impl Signals for GithubSignal {
-    fn spec(self) -> Signal {
-        match self {
-            GithubSignal::Ci => Signal::new("ci", SubjectKind::Project).on_card(),
-        }
-    }
-}
-
-/// The tables the mock GitHub adds to project rooms.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Display, VariantArray)]
-pub enum GithubTab {
-    /// Open issues and pull requests.
-    #[strum(serialize = "issues")]
-    Issues,
-    /// Actions workflows and their latest runs.
-    #[strum(serialize = "workflows")]
-    Workflows,
-    /// Deployment environments.
-    #[strum(serialize = "environments")]
-    Environments,
-    /// Actions secrets: names and dates only, never values.
-    #[strum(serialize = "secrets")]
-    Secrets,
-}
-
-impl Tabs for GithubTab {
-    fn spec(self) -> Tab {
-        let project = SubjectKind::Project;
-        match self {
-            GithubTab::Issues => {
-                Tab::new("Issues", project, &["#", "title", "kind", "state"]).keys("g a i")
-            }
-            GithubTab::Workflows => Tab::new(
-                "Workflows",
-                project,
-                &["workflow", "last run", "branch", "when"],
-            )
-            .keys("g a w"),
-            GithubTab::Environments => Tab::new(
-                "Environments",
-                project,
-                &["environment", "url", "last deploy"],
-            )
-            .keys("g a e"),
-            GithubTab::Secrets => {
-                Tab::new("Secrets", project, &["secret", "scope", "updated"]).keys("g a s")
-            }
-        }
-    }
-}
-
-/// Where a project's latest CI run stands: GitHub's notion, reported as
-/// the `github.ci` signal.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CiState {
-    /// No run, or none known.
-    Unknown,
-    /// A run is in progress.
-    Running,
-    /// The latest run passed.
-    Passing,
-    /// The latest run failed.
-    Failing,
-}
-
-impl CiState {
-    /// The signal value it reports.
-    pub fn value(self) -> Value {
-        let (tone, text) = match self {
-            Self::Unknown => (Tone::Quiet, "unknown"),
-            Self::Running => (Tone::Busy, "running"),
-            Self::Passing => (Tone::Good, "passing"),
-            Self::Failing => (Tone::Bad, "failing"),
-        };
-        Value::Status {
-            tone,
-            text: text.into(),
-        }
-    }
-}
-
-impl Actions for Github {
-    fn spec(self) -> Spec {
-        match self {
-            Github::RerunCi => Spec::new("re-run CI", Scope::Project)
-                .command("gh rerun")
-                .keys("g a r"),
-            Github::RunWorkflow => Spec::new("run a workflow", Scope::Project)
-                .command("gh run")
-                .keys("g a shift-r")
-                .form(vec![
-                    Field::choice(
-                        "workflow",
-                        "Workflow",
-                        &["release.yml", "ci.yml", "nightly.yml"],
-                    ),
-                    Field::text("branch", "Branch", "main", true),
-                    Field::toggle("dry_run", "Dry run", true),
-                ]),
-        }
-    }
-}
 
 /// A pretend GitHub that re-runs CI on request: the run starts at once
 /// and passes a few seconds later, in the background. It owns only its

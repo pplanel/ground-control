@@ -15,7 +15,8 @@ mod linear;
 mod mesh;
 mod responder;
 
-pub use github::{CiState, Github, GithubSignal, GithubTab, MockGithub};
+pub use crate::github::{CiState, Github, GithubSignal, GithubTab};
+pub use github::MockGithub;
 pub use linear::{LinearTab, MockLinear};
 pub use mesh::{MockMesh, PACE};
 pub use responder::Responder;

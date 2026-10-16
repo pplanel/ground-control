@@ -1,0 +1,136 @@
+//! GitHub's vocabulary in Ground Control: its actions, signal and tabs,
+//! shared by the real connector ([`GhGithub`], through the `gh` command)
+//! and the mock one, so both offer exactly the same.
+
+mod gh;
+
+use gc_domain::action::Scope;
+use gc_domain::form::Field;
+use gc_domain::signal::{SubjectKind, Tone, Value};
+use strum::{Display, EnumString, VariantArray};
+
+use crate::connector::{Actions, Signal, Signals, Spec, Tab, Tabs};
+
+pub use gh::GhGithub;
+
+/// What GitHub lets you do from Ground Control.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Display, EnumString, VariantArray)]
+pub enum Github {
+    /// Re-run the project's CI.
+    #[strum(serialize = "ci.rerun")]
+    RerunCi,
+    /// Run a workflow, asking which, on what branch, and whether for real.
+    #[strum(serialize = "workflow.run")]
+    RunWorkflow,
+}
+
+/// What GitHub keeps about projects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Display, VariantArray)]
+pub enum GithubSignal {
+    /// The latest CI run on the checked-out branch.
+    #[strum(serialize = "ci")]
+    Ci,
+}
+
+impl Signals for GithubSignal {
+    fn spec(self) -> Signal {
+        match self {
+            GithubSignal::Ci => Signal::new("ci", SubjectKind::Project).on_card(),
+        }
+    }
+}
+
+/// The tables GitHub adds to project rooms.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Display, VariantArray)]
+pub enum GithubTab {
+    /// Open issues and pull requests.
+    #[strum(serialize = "issues")]
+    Issues,
+    /// Actions workflows and their latest runs.
+    #[strum(serialize = "workflows")]
+    Workflows,
+    /// Deployment environments.
+    #[strum(serialize = "environments")]
+    Environments,
+    /// Actions secrets: names and dates only, never values.
+    #[strum(serialize = "secrets")]
+    Secrets,
+}
+
+impl Tabs for GithubTab {
+    fn spec(self) -> Tab {
+        let project = SubjectKind::Project;
+        match self {
+            GithubTab::Issues => {
+                Tab::new("Issues", project, &["#", "title", "kind", "state"]).keys("g a i")
+            }
+            GithubTab::Workflows => Tab::new(
+                "Workflows",
+                project,
+                &["workflow", "last run", "branch", "when"],
+            )
+            .keys("g a w"),
+            GithubTab::Environments => Tab::new(
+                "Environments",
+                project,
+                &["environment", "url", "last deploy"],
+            )
+            .keys("g a e"),
+            GithubTab::Secrets => {
+                Tab::new("Secrets", project, &["secret", "scope", "updated"]).keys("g a s")
+            }
+        }
+    }
+}
+
+/// Where a project's latest CI run stands: GitHub's notion, reported as
+/// the `github.ci` signal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CiState {
+    /// No run, or none known.
+    Unknown,
+    /// A run is in progress.
+    Running,
+    /// The latest run passed.
+    Passing,
+    /// The latest run failed.
+    Failing,
+}
+
+impl CiState {
+    /// The signal value it reports.
+    pub fn value(self) -> Value {
+        let (tone, text) = match self {
+            Self::Unknown => (Tone::Quiet, "unknown"),
+            Self::Running => (Tone::Busy, "running"),
+            Self::Passing => (Tone::Good, "passing"),
+            Self::Failing => (Tone::Bad, "failing"),
+        };
+        Value::Status {
+            tone,
+            text: text.into(),
+        }
+    }
+}
+
+impl Actions for Github {
+    fn spec(self) -> Spec {
+        match self {
+            Github::RerunCi => Spec::new("re-run CI", Scope::Project)
+                .command("gh rerun")
+                .keys("g a r"),
+            Github::RunWorkflow => Spec::new("run a workflow", Scope::Project)
+                .command("gh run")
+                .keys("g a shift-r")
+                .form(vec![
+                    Field::choice(
+                        "workflow",
+                        "Workflow",
+                        &["release.yml", "ci.yml", "nightly.yml"],
+                    ),
+                    Field::text("branch", "Branch", "main", true),
+                    Field::toggle("dry_run", "Dry run", true),
+                ]),
+        }
+    }
+}

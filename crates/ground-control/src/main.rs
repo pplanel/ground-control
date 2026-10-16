@@ -35,6 +35,7 @@ use futures::StreamExt;
 use gc_app::nav::Direction;
 use gc_app::{Effect, Model, Msg, update, view};
 use gc_backend::connector::{Outbox, Plugged, Stamper, spawn, spawn_agents, spawn_chat};
+use gc_backend::github::GhGithub;
 use gc_backend::mock::{MockGithub, MockLinear, MockMesh, Responder, fixtures};
 use gc_ui::Theme;
 use gc_ui::icons::Icons;
@@ -70,6 +71,17 @@ struct Args {
     /// No transitions: screens change at once.
     #[arg(long)]
     reduced_motion: bool,
+
+    /// Which GitHub to plug: the scripted mock, or the real one through
+    /// the `gh` command (read when plugged and every two minutes; its
+    /// actions change things on GitHub).
+    #[arg(long, value_enum, default_value_t = GithubSource::Mock)]
+    github: GithubSource,
+
+    /// Whose repositories the real GitHub reads: each project is the
+    /// repository of the same name under this owner.
+    #[arg(long, default_value = "pplanel")]
+    github_owner: String,
 
     /// Where to write the log; how much goes in it follows `RUST_LOG`
     /// (`info` by default, `debug` for every command a connector takes).
@@ -108,6 +120,15 @@ fn positive(text: &str) -> Result<f64, String> {
         Ok(n) if n.is_finite() && n > 0.0 => Ok(n),
         _ => Err(format!("{text:?} isn't a positive number")),
     }
+}
+
+/// The choice behind `--github`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum GithubSource {
+    /// The scripted mock.
+    Mock,
+    /// GitHub through `gh`.
+    Real,
 }
 
 /// The choice behind `--icons`.
@@ -152,7 +173,7 @@ async fn main() -> Result<()> {
     };
     let mut terminal = ratatui::init();
     let motion = Motion::new(!args.reduced_motion);
-    let result = run(&mut terminal, theme, args.speed, motion).await;
+    let result = run(&mut terminal, theme, &args, motion).await;
     tracing::info!(ok = result.is_ok(), "leaving");
     ratatui::restore();
     result
@@ -167,7 +188,7 @@ async fn main() -> Result<()> {
 async fn run(
     terminal: &mut DefaultTerminal,
     theme: Theme,
-    speed: f64,
+    args: &Args,
     mut motion: Motion,
 ) -> Result<()> {
     let now = Timestamp::now();
@@ -184,14 +205,21 @@ async fn run(
         .map(|p| p.id.clone())
         .collect();
     let (out, mut emits) = Outbox::channel(BACKLOG);
-    let out = out.with_speed(speed);
+    let out = out.with_speed(args.speed);
+    let github = match args.github {
+        GithubSource::Mock => spawn(MockGithub::new(projects.clone()), out.clone()),
+        GithubSource::Real => spawn(
+            GhGithub::new(args.github_owner.clone(), projects.clone()),
+            out.clone(),
+        ),
+    };
     let connectors = [
         spawn_agents(MockMesh::new(fixtures::world(now)), out.clone()),
         spawn_chat(
             Responder::new(fixtures::me(), &fixtures::events(now)),
             out.clone(),
         ),
-        spawn(MockGithub::new(projects.clone()), out.clone()),
+        github,
         spawn(MockLinear::new(projects), out),
     ];
     for Plugged { plug, .. } in &connectors {
