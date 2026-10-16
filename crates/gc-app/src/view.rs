@@ -7,6 +7,7 @@ use ratatui::text::Line;
 use ratatui::widgets::Block;
 
 use gc_ui::command_bar::{self, CommandBar};
+use gc_ui::form::FormView;
 use gc_ui::help::KeyHelp;
 use gc_ui::hints::HintBar;
 use gc_ui::switcher::Switcher as SwitcherBox;
@@ -40,6 +41,13 @@ pub fn view(model: &Model, frame: &mut Frame) {
     }
     render_bar(model, frame, bar);
     bottom_line(model, frame, bottom);
+    if let Some(form) = &model.form {
+        let rows = form.rows();
+        frame.render_widget(
+            FormView::new(&form.summary, &rows, form.focus, theme).error(form.error.as_deref()),
+            frame.area(),
+        );
+    }
     if let Some(open) = &model.switcher {
         let rows: Vec<_> = switcher::matches(model, &open.query)
             .into_iter()

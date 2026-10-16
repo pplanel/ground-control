@@ -7,6 +7,7 @@
 //! exists, and a connector that isn't plugged leaves no trace.
 
 use gc_domain::action::{ActionSpec, Scope};
+use gc_domain::form::FormSpec;
 use gc_domain::id::{ActionId, TabId};
 use gc_domain::tab::TabSpec;
 use thiserror::Error;
@@ -18,8 +19,9 @@ use crate::nav::{Intent, Keymap};
 pub enum Run {
     /// The app itself.
     Core(Intent),
-    /// The connector that offered it, given what it needs.
-    Connector(Scope),
+    /// The connector that offered it, given what it needs, after asking
+    /// its form, if it has one.
+    Connector(Scope, Option<FormSpec>),
     /// Going to a connector's tab, in the room of the project in play.
     Tab(TabId),
 }
@@ -72,6 +74,7 @@ pub enum CommandError {
 ///     scope: Scope::Project,
 ///     command: Some("gh rerun".into()),
 ///     keys: Some("g a r".into()),
+///     form: None,
 /// }]);
 /// assert!(problems.is_empty());
 /// let (rerun, args) = registry.command("gh rerun --failed").unwrap();
@@ -146,7 +149,7 @@ impl Registry {
             self.entries.push(Entry {
                 id: spec.id,
                 summary: spec.summary,
-                run: Run::Connector(spec.scope),
+                run: Run::Connector(spec.scope, spec.form),
                 commands,
             });
         }
@@ -221,6 +224,7 @@ mod tests {
             scope: Scope::Anywhere,
             command: Some(command.into()),
             keys: Some(keys.into()),
+            form: None,
         }
     }
 

@@ -379,7 +379,7 @@ pub(crate) fn actions(registry: &Registry) -> Vec<Pair> {
     registry
         .entries()
         .iter()
-        .filter(|e| matches!(e.run, Run::Connector(_)))
+        .filter(|e| matches!(e.run, Run::Connector(..)))
         .filter_map(|e| {
             let key = registry
                 .keymap()

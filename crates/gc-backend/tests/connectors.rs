@@ -132,6 +132,7 @@ fn invoke(id: &str, project: Option<&str>) -> Command {
         context: Context {
             project: project.map(ProjectId::new),
             args: String::new(),
+            answers: Default::default(),
         },
     }
 }
@@ -314,9 +315,12 @@ async fn the_mesh_reports_the_world_then_agents_come_and_go_on_their_own() {
 fn a_plug_describes_actions_signals_and_capabilities() {
     let github = describe(&MockGithub::default());
     let ids: Vec<String> = github.actions.iter().map(|s| s.id.to_string()).collect();
-    assert_eq!(ids, ["github.ci.rerun"]);
+    assert_eq!(ids, ["github.ci.rerun", "github.workflow.run"]);
     assert_eq!(github.actions[0].command.as_deref(), Some("gh rerun"));
     assert_eq!(github.actions[0].keys.as_deref(), Some("g a r"));
+    let form = github.actions[1].form.as_ref().expect("run asks first");
+    let fields: Vec<&str> = form.fields.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(fields, ["workflow", "branch", "dry_run"]);
     assert!(!github.capabilities.chat);
     let signals: Vec<_> = github
         .signals
@@ -491,4 +495,33 @@ fn secrets_show_names_and_dates_never_values() {
         .expect("a secrets tab");
     assert_eq!(secrets.columns, ["secret", "scope", "updated"]);
     assert_eq!(secrets.keys.as_deref(), Some("g a s"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_workflow_runs_with_the_forms_answers() {
+    let (github, mut seen) = github();
+    let start = Instant::now();
+    let answers = [
+        ("workflow", "release.yml"),
+        ("branch", "dev"),
+        ("dry_run", "true"),
+    ]
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .into_iter()
+    .collect();
+    github.send(Command::Invoke {
+        action: ActionId::new("github.workflow.run"),
+        context: Context {
+            project: Some(ProjectId::new("airshell")),
+            args: String::new(),
+            answers,
+        },
+    });
+    assert_eq!(
+        record(&mut seen, start).await,
+        [
+            "0ms event: #39 release.yml on dev started (dry run)",
+            "4000ms event: #39 release.yml on dev passed (dry run)",
+        ]
+    );
 }

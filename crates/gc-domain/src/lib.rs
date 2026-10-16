@@ -71,6 +71,7 @@
 pub mod action;
 pub mod command;
 pub mod event;
+pub mod form;
 pub mod host;
 pub mod id;
 pub mod member;

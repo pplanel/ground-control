@@ -1,6 +1,7 @@
 //! The mock's GitHub: CI runs that can be started again.
 
 use gc_domain::action::{Context, Scope};
+use gc_domain::form::Field;
 use gc_domain::id::ProjectId;
 use gc_domain::message::{About, Content, Event, Level, Source};
 use gc_domain::signal::{Subject, SubjectKind, Tone, Value};
@@ -22,6 +23,9 @@ pub enum Github {
     /// Re-run the project's CI.
     #[strum(serialize = "ci.rerun")]
     RerunCi,
+    /// Run a workflow, asking which, on what branch, and whether for real.
+    #[strum(serialize = "workflow.run")]
+    RunWorkflow,
 }
 
 /// What the mock GitHub keeps about projects.
@@ -119,6 +123,18 @@ impl Actions for Github {
             Github::RerunCi => Spec::new("re-run CI", Scope::Project)
                 .command("gh rerun")
                 .keys("g a r"),
+            Github::RunWorkflow => Spec::new("run a workflow", Scope::Project)
+                .command("gh run")
+                .keys("g a shift-r")
+                .form(vec![
+                    Field::choice(
+                        "workflow",
+                        "Workflow",
+                        &["release.yml", "ci.yml", "nightly.yml"],
+                    ),
+                    Field::text("branch", "Branch", "main", true),
+                    Field::toggle("dry_run", "Dry run", true),
+                ]),
         }
     }
 }
@@ -142,6 +158,45 @@ impl MockGithub {
             projects: projects.into_iter().collect(),
             runs: 0,
         }
+    }
+
+    /// A run of the workflow the form chose, on its branch, reported in
+    /// the project's room; a dry run says so.
+    fn run_workflow(&mut self, project: &ProjectId, context: &Context) -> Vec<Timed> {
+        let run = 39 + self.runs;
+        self.runs += 1;
+        let answer = |name: &str, or: &str| {
+            context
+                .answers
+                .get(name)
+                .cloned()
+                .unwrap_or_else(|| or.to_string())
+        };
+        let workflow = answer("workflow", "ci.yml");
+        let branch = answer("branch", "main");
+        let dry = if answer("dry_run", "false") == "true" {
+            " (dry run)"
+        } else {
+            ""
+        };
+        let event = |text: String| Emit::Post {
+            about: About::Project(project.clone()),
+            content: Content::Event(Event {
+                source: Source::Ci,
+                text,
+                level: Level::Info,
+            }),
+        };
+        vec![
+            Timed::new(
+                SignedDuration::ZERO,
+                event(format!("#{run} {workflow} on {branch} started{dry}")),
+            ),
+            Timed::new(
+                RUN_TIME,
+                event(format!("#{run} {workflow} on {branch} passed{dry}")),
+            ),
+        ]
     }
 
     /// A run of `project`'s CI, from start to finish.
@@ -212,6 +267,11 @@ impl Connector for MockGithub {
             Github::RerunCi => {
                 if let Some(project) = &context.project {
                     out.play(self.rerun(project));
+                }
+            }
+            Github::RunWorkflow => {
+                if let Some(project) = &context.project {
+                    out.play(self.run_workflow(project, &context));
                 }
             }
         }

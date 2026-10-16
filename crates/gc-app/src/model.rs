@@ -15,6 +15,7 @@ use ratatui::layout::Rect;
 use ratatui_textarea::TextArea;
 
 use crate::complete::Completion;
+use crate::form::OpenForm;
 use crate::metrics::Metrics;
 use crate::nav::{self, Panel};
 use crate::registry::Registry;
@@ -90,6 +91,8 @@ pub struct Model {
     pub(crate) help: bool,
     /// The room switcher, while it is open.
     pub(crate) switcher: Option<Switcher>,
+    /// A connector's form, while it is open.
+    pub(crate) form: Option<OpenForm>,
     /// What the app counts about itself.
     pub(crate) metrics: Metrics,
     /// Whether the metrics overlay is open.
@@ -129,6 +132,7 @@ impl Model {
             screen: Screen::default(),
             help: false,
             switcher: None,
+            form: None,
             metrics: Metrics::default(),
             metrics_open: false,
             started: now,
@@ -228,6 +232,11 @@ impl Model {
     /// What the app has counted about itself.
     pub fn metrics(&self) -> &Metrics {
         &self.metrics
+    }
+
+    /// Whether a connector's form is open.
+    pub fn form_open(&self) -> bool {
+        self.form.is_some()
     }
 
     /// Whether the room switcher is open.

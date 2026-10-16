@@ -87,6 +87,7 @@ use std::time::Duration;
 use gc_domain::action::{ActionSpec, Capabilities, Context, Scope};
 use gc_domain::command::Command;
 use gc_domain::event::DomainEvent;
+use gc_domain::form::{Field, FormSpec};
 use gc_domain::id::{ActionId, MemberId, MessageId, PermissionId, SignalId, TabId};
 use gc_domain::member::Presence;
 use gc_domain::message::{About, Content, Decision, Message};
@@ -235,6 +236,7 @@ pub struct Spec {
     scope: Scope,
     command: Option<String>,
     keys: Option<String>,
+    form: Option<FormSpec>,
 }
 
 impl Spec {
@@ -245,7 +247,15 @@ impl Spec {
             scope,
             command: None,
             keys: None,
+            form: None,
         }
+    }
+
+    /// Asks `fields` first, in the app's form; the answers come in the
+    /// [`Context`].
+    pub fn form(mut self, fields: Vec<Field>) -> Self {
+        self.form = Some(FormSpec { fields });
+        self
     }
 
     /// Reached by `/command`.
@@ -436,6 +446,7 @@ pub fn describe<C: Connector>(connector: &C) -> Plug {
                 scope,
                 command,
                 keys,
+                form,
             } = action.spec();
             ActionSpec {
                 id: ActionId::new(format!("{name}.{action}")),
@@ -443,6 +454,7 @@ pub fn describe<C: Connector>(connector: &C) -> Plug {
                 scope,
                 command,
                 keys,
+                form,
             }
         })
         .collect();

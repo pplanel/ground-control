@@ -13,6 +13,7 @@
 mod badges;
 pub mod command_bar;
 pub mod feed;
+pub mod form;
 pub mod gradient;
 pub mod help;
 pub mod hints;

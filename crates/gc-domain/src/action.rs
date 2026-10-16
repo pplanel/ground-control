@@ -7,6 +7,7 @@
 //! [`Command::Invoke`](crate::command::Command::Invoke) back to the
 //! connector with the [`Context`] it runs in.
 
+use crate::form::{Answers, FormSpec};
 use crate::id::{ActionId, ProjectId};
 
 /// An action as a connector offers it.
@@ -26,6 +27,9 @@ pub struct ActionSpec {
     /// crokey's syntax (`g a r`, `ctrl-w l`). Keys belong to the user, so
     /// a suggestion that clashes with a key already bound is left out.
     pub keys: Option<String>,
+    /// What it asks before it runs, if anything; the app shows the form
+    /// and sends the answers in the [`Context`].
+    pub form: Option<FormSpec>,
 }
 
 /// What an action needs before it can run.
@@ -46,6 +50,8 @@ pub struct Context {
     pub project: Option<ProjectId>,
     /// The rest of the command line, trimmed; empty from a key.
     pub args: String,
+    /// The answers to the action's form, if it has one.
+    pub answers: Answers,
 }
 
 /// What a plugged connector can do beyond its actions, for the app to

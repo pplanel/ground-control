@@ -4,6 +4,7 @@ use crokey::KeyCombination;
 use gc_domain::action::{Context, Scope};
 use std::collections::BTreeSet;
 
+use gc_domain::form::FormSpec;
 use gc_domain::id::{ActionId, MessageId, TabId};
 use gc_domain::message::{Content, Decision};
 use gc_domain::room::Room;
@@ -14,6 +15,7 @@ use ratatui::layout::Rect;
 use ratatui_textarea::TextArea;
 
 use crate::complete::{Step, accept, cancel, complete};
+use crate::form::{self, OpenForm};
 use crate::model::{Mode, Model, Screen, Status};
 use crate::nav::{Direction, Intent, Panel, Resolution, step};
 use crate::present;
@@ -82,6 +84,10 @@ pub fn update(model: &mut Model, msg: Msg) -> Vec<Effect> {
 fn step_model(model: &mut Model, msg: Msg) -> Vec<Effect> {
     match msg {
         Msg::Key(key) if is_interrupt(key) => vec![Effect::Quit],
+        Msg::Key(key) if model.form.is_some() => form::key(&mut model.form, key)
+            .map(Effect::Send)
+            .into_iter()
+            .collect(),
         Msg::Key(key) if model.switcher.is_some() => {
             if let Some(room) = switcher::key(model, key) {
                 open_room(model, room);
@@ -158,14 +164,20 @@ fn run(model: &mut Model, action: &ActionId, args: String, origin: Origin) -> Ve
     };
     match entry.run.clone() {
         Run::Core(intent) => act(model, intent, origin),
-        Run::Connector(scope) => invoke(model, action.clone(), scope, args),
+        Run::Connector(scope, form) => invoke(model, action.clone(), scope, form, args),
         Run::Tab(tab) => go_to_tab(model, tab),
     }
 }
 
 /// Sends a connector's action with the context it runs in, or says what
 /// it is missing.
-fn invoke(model: &mut Model, action: ActionId, scope: Scope, args: String) -> Vec<Effect> {
+fn invoke(
+    model: &mut Model,
+    action: ActionId,
+    scope: Scope,
+    form: Option<FormSpec>,
+    args: String,
+) -> Vec<Effect> {
     let project = model.project_in_play();
     if scope == Scope::Project && project.is_none() {
         model.status = Some(Status::Info(format!(
@@ -173,9 +185,24 @@ fn invoke(model: &mut Model, action: ActionId, scope: Scope, args: String) -> Ve
         )));
         return vec![];
     }
+    if let Some(form) = form {
+        // It asks first; Enter in the form sends it.
+        let summary = model
+            .registry
+            .entry(&action)
+            .map(|e| e.summary.clone())
+            .unwrap_or_default();
+        model.mode = Mode::Normal;
+        model.form = Some(OpenForm::new(action, summary, form, project, args));
+        return vec![];
+    }
     vec![Effect::Send(Command::Invoke {
         action,
-        context: Context { project, args },
+        context: Context {
+            project,
+            args,
+            ..Context::default()
+        },
     })]
 }
 

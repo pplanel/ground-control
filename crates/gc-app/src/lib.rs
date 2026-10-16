@@ -17,6 +17,7 @@
 
 mod columns;
 mod complete;
+mod form;
 mod fuzzy;
 mod lobby;
 mod metrics;

@@ -565,6 +565,7 @@ fn rerun_on(project: &str) -> Vec<Effect> {
         context: Context {
             project: Some(ProjectId::new(project)),
             args: String::new(),
+            answers: Default::default(),
         },
     })]
 }
@@ -1068,4 +1069,72 @@ fn metrics_count_commands_events_and_frames_and_show_on_slash_metrics() {
     esc(&mut m);
     let screen = format!("{:?}", render(&m, 120, 36).buffer());
     assert!(!screen.contains("uptime"), "Esc closes it");
+}
+
+#[test]
+fn an_action_with_a_form_asks_it_first() {
+    let mut m = in_ground_control();
+    let effects = send(&mut m, "/gh run");
+    assert_eq!(effects, vec![], "nothing sent yet");
+    assert!(m.form_open(), "status: {:?}", m.status());
+}
+
+#[test]
+fn the_form_sends_its_answers_with_the_action() {
+    let mut m = in_ground_control();
+    send(&mut m, "/gh run");
+    key_code(&mut m, KeyCode::Right);
+    key_code(&mut m, KeyCode::Tab);
+    for _ in 0..4 {
+        key_code(&mut m, KeyCode::Backspace);
+    }
+    press(&mut m, "dev");
+    key_code(&mut m, KeyCode::Tab);
+    press(&mut m, " ");
+    let effects = update(&mut m, Msg::Key(KeyEvent::from(KeyCode::Enter)));
+    let Some(Effect::Send(Command::Invoke { action, context })) = effects.first() else {
+        panic!("expected an invoke, got {effects:?}");
+    };
+    assert_eq!(action.to_string(), "github.workflow.run");
+    assert_eq!(context.project, Some(ProjectId::new("ground-control")));
+    let answers: Vec<(&str, &str)> = context
+        .answers
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    assert_eq!(
+        answers,
+        [
+            ("branch", "dev"),
+            ("dry_run", "false"),
+            ("workflow", "ci.yml")
+        ]
+    );
+    assert!(!m.form_open());
+}
+
+#[test]
+fn a_required_field_left_empty_keeps_the_form_open_and_esc_cancels() {
+    let mut m = in_ground_control();
+    send(&mut m, "/gh run");
+    key_code(&mut m, KeyCode::Tab);
+    for _ in 0..4 {
+        key_code(&mut m, KeyCode::Backspace);
+    }
+    assert_eq!(
+        update(&mut m, Msg::Key(KeyEvent::from(KeyCode::Enter))),
+        vec![]
+    );
+    assert!(m.form_open());
+    let screen = format!("{:?}", render(&m, 120, 36).buffer());
+    assert!(screen.contains("Branch can't be empty"));
+    key_code(&mut m, KeyCode::Esc);
+    assert!(!m.form_open(), "Esc cancels, nothing sent");
+}
+
+#[test]
+fn form_120x36() {
+    let mut m = in_ground_control();
+    send(&mut m, "/gh run");
+    insta::assert_snapshot!(render(&m, 120, 36));
 }
