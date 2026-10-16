@@ -141,8 +141,10 @@ pub enum PermissionState {
     Denied,
 }
 
-/// A person's answer to a permission request.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// A person's answer to a permission request. Ordered so that Deny is
+/// the greater: when two decisions on one request conflict, Deny wins,
+/// whatever order they arrive in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Decision {
     /// Allow it.
     Approve,

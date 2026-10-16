@@ -11,7 +11,9 @@ use gc_domain::message::{
 use gc_domain::project::{CiState, Project};
 use gc_domain::room::{DirectId, Room};
 use gc_domain::world::World;
+use jiff::Timestamp;
 use pretty_assertions::assert_eq;
+use proptest::prelude::*;
 
 fn pedro() -> MemberId {
     MemberId::new("pedro")
@@ -138,45 +140,152 @@ fn resolving_a_permission_leaves_pending_and_alerts() {
     );
 }
 
-#[test]
-fn presence_changes_only_touch_agents() {
-    let agent = Member {
+fn at(minute: u32) -> Timestamp {
+    format!("2026-10-16T12:{minute:02}:00Z").parse().unwrap()
+}
+
+fn agent(presence: Presence) -> Member {
+    Member {
         id: liet(),
         name: "Liet".into(),
         kind: MemberKind::Agent(Agent {
             host: HostId::new("arrakis"),
             role: AgentRole::HostAgent,
-            presence: Presence::Idle,
+            presence,
         }),
-    };
-    let human = Member {
+    }
+}
+
+fn human() -> Member {
+    Member {
         id: pedro(),
         name: "Pedro".into(),
         kind: MemberKind::Human {
             handle: "pplanel".into(),
         },
-    };
-    let mut w = world([
-        DomainEvent::MemberUpserted(agent),
-        DomainEvent::MemberUpserted(human.clone()),
+    }
+}
+
+fn upsert(member: Member, minute: u32) -> DomainEvent {
+    DomainEvent::MemberUpserted {
+        member,
+        at: at(minute),
+    }
+}
+
+fn presence(member: MemberId, presence: Presence, minute: u32) -> DomainEvent {
+    DomainEvent::PresenceChanged {
+        member,
+        presence,
+        at: at(minute),
+    }
+}
+
+fn presence_of(w: &World, member: &MemberId) -> Option<Presence> {
+    w.member(member).and_then(Member::agent).map(|a| a.presence)
+}
+
+#[test]
+fn presence_changes_only_touch_agents() {
+    let w = world([
+        upsert(agent(Presence::Idle), 0),
+        upsert(human(), 0),
+        presence(liet(), Presence::Waiting, 1),
+        presence(pedro(), Presence::Working, 1),
     ]);
+    assert_eq!(presence_of(&w, &liet()), Some(Presence::Waiting));
+    assert_eq!(w.member(&pedro()), Some(&human()));
+}
 
-    w.apply(DomainEvent::PresenceChanged {
-        member: liet(),
-        presence: Presence::Waiting,
-    });
-    w.apply(DomainEvent::PresenceChanged {
-        member: pedro(),
-        presence: Presence::Working,
-    });
+#[test]
+fn the_fact_true_latest_wins_whatever_arrives_last() {
+    let events = [
+        presence(liet(), Presence::Working, 5),
+        presence(liet(), Presence::Idle, 9),
+        upsert(agent(Presence::Done), 1),
+    ];
+    let forward = world(events.clone());
+    let backward = world(events.into_iter().rev());
+    assert_eq!(presence_of(&forward, &liet()), Some(Presence::Idle));
+    assert_eq!(forward, backward);
+}
 
+#[test]
+fn a_change_that_arrives_before_what_it_changes_is_kept() {
+    let w = world([
+        presence(liet(), Presence::Waiting, 5),
+        DomainEvent::CiChanged {
+            project: gc(),
+            ci: CiState::Failing,
+            at: at(5),
+        },
+        upsert(agent(Presence::Idle), 1),
+        DomainEvent::ProjectUpserted {
+            project: Project {
+                id: gc(),
+                branch: Some("main".into()),
+                ci: CiState::Passing,
+            },
+            at: at(1),
+        },
+    ]);
+    assert_eq!(presence_of(&w, &liet()), Some(Presence::Waiting));
+    assert_eq!(w.project(&gc()).map(|p| p.ci), Some(CiState::Failing));
+}
+
+#[test]
+fn a_tie_is_settled_by_the_value_not_by_arrival() {
+    let a = presence(liet(), Presence::Working, 5);
+    let b = presence(liet(), Presence::Idle, 5);
+    let base = upsert(agent(Presence::Done), 1);
     assert_eq!(
-        w.member(&liet())
-            .and_then(Member::agent)
-            .map(|a| a.presence),
-        Some(Presence::Waiting)
+        world([base.clone(), a.clone(), b.clone()]),
+        world([base, b, a])
     );
-    assert_eq!(w.member(&pedro()), Some(&human));
+}
+
+fn resolved(permission: u64, decision: Decision) -> DomainEvent {
+    DomainEvent::PermissionResolved {
+        permission: PermissionId::new(permission),
+        decision,
+    }
+}
+
+#[test]
+fn a_decision_that_arrives_before_its_request_applies() {
+    let w = world([resolved(7, Decision::Approve), permission(1, 7)]);
+    assert_eq!(w.pending(None).count(), 0);
+}
+
+#[test]
+fn of_two_conflicting_decisions_deny_wins_in_either_order() {
+    let state = |w: &World| match &w.all_messages().next().expect("posted").content {
+        Content::Permission(request) => request.state,
+        other => panic!("not a request: {other:?}"),
+    };
+    let one = world([
+        permission(1, 7),
+        resolved(7, Decision::Approve),
+        resolved(7, Decision::Deny),
+    ]);
+    let other = world([
+        resolved(7, Decision::Deny),
+        permission(1, 7),
+        resolved(7, Decision::Approve),
+    ]);
+    assert_eq!(state(&one), PermissionState::Denied);
+    assert_eq!(one, other);
+}
+
+#[test]
+fn a_message_delivered_twice_is_kept_once_and_listed_by_id() {
+    let w = world([
+        chat(3, liet(), "third"),
+        chat(1, liet(), "first"),
+        chat(3, liet(), "third"),
+    ]);
+    let ids: Vec<_> = w.all_messages().map(|m| m.id.clone()).collect();
+    assert_eq!(ids, [MessageId::new(1u64), MessageId::new(3u64)]);
 }
 
 #[test]
@@ -200,13 +309,7 @@ fn direct_conversations_are_found_from_either_side() {
 #[test]
 fn joining_a_project_lists_known_members() {
     let w = world([
-        DomainEvent::MemberUpserted(Member {
-            id: pedro(),
-            name: "Pedro".into(),
-            kind: MemberKind::Human {
-                handle: "pplanel".into(),
-            },
-        }),
+        upsert(human(), 0),
         DomainEvent::Joined {
             project: gc(),
             member: pedro(),
@@ -221,19 +324,112 @@ fn joining_a_project_lists_known_members() {
 }
 
 #[test]
-fn snapshot_replaces_the_world() {
-    let mut w = world([chat(1, liet(), "old")]);
-    let fresh = world([
-        DomainEvent::HostUpserted(Host {
+fn a_snapshot_merges_as_its_parts_would() {
+    let host = DomainEvent::HostUpserted {
+        host: Host {
             id: HostId::new("caladan"),
             online: true,
-        }),
-        DomainEvent::ProjectUpserted(Project {
+        },
+        at: at(0),
+    };
+    let project = DomainEvent::ProjectUpserted {
+        project: Project {
             id: ProjectId::new("claude-mesh"),
             branch: None,
             ci: CiState::Failing,
-        }),
+        },
+        at: at(0),
+    };
+    let mut w = world([chat(1, liet(), "old")]);
+    w.apply(DomainEvent::Snapshot(Box::new(world([
+        host.clone(),
+        project.clone(),
+    ]))));
+    assert_eq!(w, world([chat(1, liet(), "old"), host, project]));
+}
+
+/// A day's worth of events from several sources, with every kind of
+/// fact, late arrivals, ties, conflicts, a redelivery and a snapshot.
+fn many_events() -> Vec<DomainEvent> {
+    let mut events = vec![
+        DomainEvent::HostUpserted {
+            host: Host {
+                id: HostId::new("imperium"),
+                online: true,
+            },
+            at: at(0),
+        },
+        DomainEvent::HostUpserted {
+            host: Host {
+                id: HostId::new("imperium"),
+                online: false,
+            },
+            at: at(7),
+        },
+        DomainEvent::ProjectUpserted {
+            project: Project {
+                id: gc(),
+                branch: Some("main".into()),
+                ci: CiState::Passing,
+            },
+            at: at(0),
+        },
+        DomainEvent::CiChanged {
+            project: gc(),
+            ci: CiState::Running,
+            at: at(3),
+        },
+        DomainEvent::CiChanged {
+            project: gc(),
+            ci: CiState::Failing,
+            at: at(3),
+        },
+        upsert(agent(Presence::Idle), 0),
+        upsert(human(), 0),
+        presence(liet(), Presence::Working, 2),
+        presence(liet(), Presence::Waiting, 4),
+        presence(liet(), Presence::Done, 4),
+        DomainEvent::Joined {
+            project: gc(),
+            member: liet(),
+        },
+        DomainEvent::Joined {
+            project: gc(),
+            member: pedro(),
+        },
+        chat(1, pedro(), "@liet go"),
+        chat(2, liet(), "on it"),
+        chat(2, liet(), "on it"),
+        permission(3, 7),
+        permission(4, 8),
+        resolved(7, Decision::Approve),
+        resolved(8, Decision::Approve),
+        resolved(8, Decision::Deny),
+        DomainEvent::Read {
+            room: Room::Project(gc()),
+            member: pedro(),
+            up_to: MessageId::new(2u64),
+        },
+        DomainEvent::Read {
+            room: Room::Project(gc()),
+            member: pedro(),
+            up_to: MessageId::new(1u64),
+        },
+    ];
+    let snapshot = world([
+        presence(liet(), Presence::Idle, 1),
+        chat(5, liet(), "from the snapshot"),
+        upsert(human(), 6),
     ]);
-    w.apply(DomainEvent::Snapshot(Box::new(fresh.clone())));
-    assert_eq!(w, fresh);
+    events.push(DomainEvent::Snapshot(Box::new(snapshot)));
+    events
+}
+
+proptest! {
+    #[test]
+    fn any_order_of_the_same_events_folds_into_the_same_world(
+        shuffled in Just(many_events()).prop_shuffle()
+    ) {
+        prop_assert_eq!(world(shuffled), world(many_events()));
+    }
 }

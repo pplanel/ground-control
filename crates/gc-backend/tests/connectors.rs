@@ -7,7 +7,9 @@
 
 use std::time::Duration;
 
-use gc_backend::connector::{Emit, Outbox, Plug, Plugged, Stamper, Timed, spawn, spawn_chat};
+use gc_backend::connector::{
+    Change, Emit, Outbox, Plug, Plugged, Stamper, Timed, spawn, spawn_chat,
+};
 use gc_backend::domain::action::Context;
 use gc_backend::domain::command::Command;
 use gc_backend::domain::event::DomainEvent;
@@ -43,7 +45,7 @@ fn authors(timeline: &[Timed]) -> Vec<String> {
         .iter()
         .filter_map(|t| match &t.emit {
             Emit::Post { content, .. } => content.author().map(ToString::to_string),
-            Emit::Event(_) => None,
+            Emit::Event(_) | Emit::Change(_) => None,
         })
         .collect()
 }
@@ -56,10 +58,14 @@ fn describe(emit: Emit) -> String {
             Content::Event(event) => format!("event: {}", event.text),
             other => format!("{other:?}"),
         },
-        Emit::Event(DomainEvent::PresenceChanged { member, presence }) => {
-            format!("{member} {presence:?}")
+        Emit::Change(Change::Presence { member, presence })
+        | Emit::Event(DomainEvent::PresenceChanged {
+            member, presence, ..
+        }) => format!("{member} {presence:?}"),
+        Emit::Change(Change::Ci { project, ci })
+        | Emit::Event(DomainEvent::CiChanged { project, ci, .. }) => {
+            format!("{project} ci {ci:?}")
         }
-        Emit::Event(DomainEvent::CiChanged { project, ci }) => format!("{project} ci {ci:?}"),
         Emit::Event(DomainEvent::Snapshot(_)) => "snapshot".into(),
         Emit::Event(other) => format!("{other:?}"),
     }
@@ -326,4 +332,37 @@ async fn one_stamper_numbers_every_connectors_posts_in_delivery_order() {
         ids, expected,
         "after the snapshot's, no gaps, no collisions"
     );
+}
+
+#[test]
+fn the_stamper_times_changes_as_delivered() {
+    let mut stamper = Stamper::default();
+    let change = Emit::Change(Change::Presence {
+        member: MemberId::new("liet"),
+        presence: Presence::Working,
+    });
+    assert_eq!(
+        stamper.stamp(change, now()),
+        DomainEvent::PresenceChanged {
+            member: MemberId::new("liet"),
+            presence: Presence::Working,
+            at: now(),
+        }
+    );
+}
+
+#[test]
+fn the_fixtures_fold_into_the_same_world_in_any_order() {
+    let events = fixtures::events(now());
+    let forward: gc_backend::domain::world::World = events.iter().cloned().collect();
+    let backward: gc_backend::domain::world::World = events.iter().rev().cloned().collect();
+    let (evens, odds): (Vec<_>, Vec<_>) = events
+        .iter()
+        .cloned()
+        .enumerate()
+        .partition(|(i, _)| i % 2 == 0);
+    let interleaved: gc_backend::domain::world::World =
+        odds.into_iter().chain(evens).map(|(_, e)| e).collect();
+    assert_eq!(forward, backward);
+    assert_eq!(forward, interleaved);
 }

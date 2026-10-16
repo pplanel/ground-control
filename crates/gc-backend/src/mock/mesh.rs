@@ -9,7 +9,7 @@ use gc_domain::id::MemberId;
 use gc_domain::member::Presence;
 use gc_domain::world::World;
 
-use crate::connector::{Connector, Emit, NoActions, Outbox};
+use crate::connector::{Change, Connector, Emit, NoActions, Outbox};
 
 /// How long between two steps of the presence script.
 pub const PACE: Duration = Duration::from_secs(8);
@@ -75,7 +75,7 @@ impl Connector for MockMesh {
             }
             for (member, presence) in SCRIPT.into_iter().cycle() {
                 tokio::time::sleep(PACE).await;
-                out.emit(Emit::Event(DomainEvent::PresenceChanged {
+                out.emit(Emit::Change(Change::Presence {
                     member: MemberId::new(member),
                     presence,
                 }))

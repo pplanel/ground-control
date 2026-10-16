@@ -10,7 +10,7 @@ use gc_domain::message::{self, About, Content, mentions};
 use jiff::SignedDuration;
 use textwrap::{Options, WordSplitter};
 
-use crate::connector::{Chat, Connector, Emit, NoActions, Outbox, Timed};
+use crate::connector::{Change, Chat, Connector, Emit, NoActions, Outbox, Timed};
 
 /// When an agent starts working on a message, after it is posted.
 const PICKUP: SignedDuration = SignedDuration::from_millis(300);
@@ -55,7 +55,7 @@ impl Responder {
         let mut joined: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
         for event in events {
             match event {
-                DomainEvent::MemberUpserted(member) => {
+                DomainEvent::MemberUpserted { member, .. } => {
                     members.insert(member.id.clone(), member.clone());
                 }
                 DomainEvent::Joined { project, member } => {
@@ -187,7 +187,7 @@ impl Responder {
         if let Some(a) = self.members.get_mut(agent).and_then(Member::agent_mut) {
             a.presence = presence;
         }
-        Emit::Event(DomainEvent::PresenceChanged {
+        Emit::Change(Change::Presence {
             member: agent.clone(),
             presence,
         })

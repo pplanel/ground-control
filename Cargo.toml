@@ -39,6 +39,7 @@ unicode-width = "0.2"
 unicode-truncate = "2"
 
 insta = "1.49"
+proptest = "1.12"
 pretty_assertions = "1"
 
 [workspace.lints.rust]

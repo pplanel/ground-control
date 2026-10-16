@@ -42,10 +42,13 @@ pub fn events(now: Timestamp) -> Vec<DomainEvent> {
     let mut b = Builder::new(now);
 
     for (host, online) in [("arrakis", true), ("caladan", true), ("imperium", false)] {
-        b.push(DomainEvent::HostUpserted(Host {
-            id: HostId::new(host),
-            online,
-        }));
+        b.push(DomainEvent::HostUpserted {
+            host: Host {
+                id: HostId::new(host),
+                online,
+            },
+            at: b.since,
+        });
     }
 
     b.human("pedro", "Pedro", "pplanel");
@@ -94,11 +97,14 @@ pub fn events(now: Timestamp) -> Vec<DomainEvent> {
         ("crush_ui", "main", CiState::Unknown),
         ("groundcontrol.nvim", "main", CiState::Passing),
     ] {
-        b.push(DomainEvent::ProjectUpserted(Project {
-            id: ProjectId::new(project),
-            branch: Some(branch.into()),
-            ci,
-        }));
+        b.push(DomainEvent::ProjectUpserted {
+            project: Project {
+                id: ProjectId::new(project),
+                branch: Some(branch.into()),
+                ci,
+            },
+            at: b.since,
+        });
         let coordinator = format!("coord-{project}");
         b.agent(
             &coordinator,
@@ -235,6 +241,9 @@ fn direct(with: &str) -> About {
 /// Accumulates events, handing out increasing message and permission ids.
 struct Builder {
     now: Timestamp,
+    /// When the machines, projects and members were last reported: an
+    /// hour before `now`, before every message.
+    since: Timestamp,
     events: Vec<DomainEvent>,
     next_id: u64,
 }
@@ -243,6 +252,7 @@ impl Builder {
     fn new(now: Timestamp) -> Self {
         Self {
             now,
+            since: now - SignedDuration::from_hours(1),
             events: Vec::new(),
             next_id: 1,
         }
@@ -259,25 +269,33 @@ impl Builder {
     }
 
     fn human(&mut self, id: &str, name: &str, handle: &str) {
-        self.push(DomainEvent::MemberUpserted(Member {
-            id: MemberId::new(id),
-            name: name.into(),
-            kind: MemberKind::Human {
-                handle: handle.into(),
+        let at = self.since;
+        self.push(DomainEvent::MemberUpserted {
+            member: Member {
+                id: MemberId::new(id),
+                name: name.into(),
+                kind: MemberKind::Human {
+                    handle: handle.into(),
+                },
             },
-        }));
+            at,
+        });
     }
 
     fn agent(&mut self, id: &str, name: &str, host: &str, role: AgentRole, presence: Presence) {
-        self.push(DomainEvent::MemberUpserted(Member {
-            id: MemberId::new(id),
-            name: name.into(),
-            kind: MemberKind::Agent(Agent {
-                host: HostId::new(host),
-                role,
-                presence,
-            }),
-        }));
+        let at = self.since;
+        self.push(DomainEvent::MemberUpserted {
+            member: Member {
+                id: MemberId::new(id),
+                name: name.into(),
+                kind: MemberKind::Agent(Agent {
+                    host: HostId::new(host),
+                    role,
+                    presence,
+                }),
+            },
+            at,
+        });
     }
 
     fn join(&mut self, project: &str, member: &str) {

@@ -35,6 +35,9 @@
 //! Likely to hold:
 //! - the world changes only by folding events, so several backends,
 //!   replays and syncing between machines fit;
+//! - the fold doesn't depend on the order events arrive in: state keeps
+//!   the fact true latest, messages are kept by id, decisions and changes
+//!   wait for what they apply to (see [`world`]);
 //! - rooms as queries over one log of messages; the permission request
 //!   lifecycle; read markers per member and room;
 //! - typed identifiers, and no I/O or clock in this crate.
@@ -48,7 +51,9 @@
 //!   which the domain doesn't have yet; queries that combine others may
 //!   follow.
 //! - [`project::Project`] only knows a branch and CI state: no repository
-//!   path, no projects spanning several repositories, no hosts.
+//!   path, no projects spanning several repositories, no hosts. CI is
+//!   GitHub's, not the project's: it should become a facet a connector
+//!   attaches, as branch is git's.
 //! - Long-running processes aren't a concept yet; they only appear as
 //!   [`message::Source::Process`] events.
 //! - The variants of [`member::Presence`], [`project::CiState`],

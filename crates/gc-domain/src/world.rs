@@ -1,13 +1,36 @@
 //! Everything known, as a fold over [`DomainEvent`]s.
+//!
+//! Events come from several sources, and not in the order things
+//! happened, so the world is a function of the set of events it has
+//! seen, not of their order: any order of the same events folds into the
+//! same world. Each kind of fact merges in a way that doesn't care about
+//! order:
+//!
+//! - state (a machine, a project, a member, a presence, CI) keeps the
+//!   fact that was true latest; at the same moment, the greater value,
+//!   so a tie is settled the same way everywhere;
+//! - presence and CI are kept apart from the member and the project they
+//!   belong to, so a change that arrives before what it changes isn't
+//!   lost;
+//! - messages are kept by id, so they are listed in id order and a
+//!   message delivered twice is kept once;
+//! - permission decisions are kept by request, so a decision that
+//!   arrives before its request still applies; of two conflicting
+//!   decisions, Deny wins;
+//! - memberships only grow, and read markers only move forward.
+//!
+//! Nothing is ever removed: there are no deletions yet.
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use jiff::Timestamp;
+
 use crate::event::DomainEvent;
 use crate::host::Host;
-use crate::id::{HostId, MemberId, MessageId, ProjectId};
-use crate::member::Member;
-use crate::message::{About, Content, Message, PermissionRequest, PermissionState};
-use crate::project::Project;
+use crate::id::{HostId, MemberId, MessageId, PermissionId, ProjectId};
+use crate::member::{Member, Presence};
+use crate::message::{About, Content, Decision, Message, PermissionRequest, PermissionState};
+use crate::project::{CiState, Project};
 use crate::room::{DirectId, Room};
 
 /// Hosts, projects, members, and every message in one log.
@@ -38,97 +61,228 @@ use crate::room::{DirectId, Room};
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct World {
-    hosts: BTreeMap<HostId, Host>,
-    projects: BTreeMap<ProjectId, Project>,
-    members: BTreeMap<MemberId, Member>,
+    hosts: BTreeMap<HostId, Latest<Host>>,
+    projects: BTreeMap<ProjectId, Latest<Project>>,
+    ci: BTreeMap<ProjectId, Latest<CiState>>,
+    members: BTreeMap<MemberId, Latest<Member>>,
+    presence: BTreeMap<MemberId, Latest<Presence>>,
     joined: BTreeMap<ProjectId, BTreeSet<MemberId>>,
-    messages: Vec<Message>,
+    messages: BTreeMap<MessageId, Message>,
+    decisions: BTreeMap<PermissionId, Decision>,
     read: BTreeMap<(MemberId, Room), MessageId>,
+    /// Projects and members as shown: with their latest CI and presence.
+    shown_projects: BTreeMap<ProjectId, Project>,
+    shown_members: BTreeMap<MemberId, Member>,
+}
+
+/// A fact and when it was true.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Latest<T> {
+    at: Timestamp,
+    value: T,
+}
+
+/// Keeps under `key` whichever of what is there and `value` was true
+/// latest, or at the same moment, the greater one.
+fn keep_latest<K: Ord, T: Ord>(map: &mut BTreeMap<K, Latest<T>>, key: K, at: Timestamp, value: T) {
+    let new = Latest { at, value };
+    match map.get_mut(&key) {
+        Some(old) if (&old.at, &old.value) >= (&new.at, &new.value) => {}
+        Some(old) => *old = new,
+        None => {
+            map.insert(key, new);
+        }
+    }
 }
 
 impl World {
     /// Folds one event into the world.
     ///
-    /// Events may arrive in any order from several sources, so `apply`
-    /// never fails: an event about an unknown agent or request changes
-    /// nothing, and a read marker never moves back.
+    /// `apply` never fails: an event about something unknown is kept for
+    /// when it shows up, or changes nothing, and the order events arrive
+    /// in doesn't matter (see the module docs).
     pub fn apply(&mut self, event: DomainEvent) {
         match event {
-            DomainEvent::Snapshot(world) => *self = *world,
-            DomainEvent::HostUpserted(host) => {
-                self.hosts.insert(host.id.clone(), host);
+            DomainEvent::Snapshot(world) => self.merge(*world),
+            DomainEvent::HostUpserted { host, at } => {
+                keep_latest(&mut self.hosts, host.id.clone(), at, host);
             }
-            DomainEvent::ProjectUpserted(project) => {
-                self.projects.insert(project.id.clone(), project);
+            DomainEvent::ProjectUpserted { project, at } => {
+                let id = project.id.clone();
+                keep_latest(&mut self.ci, id.clone(), at, project.ci);
+                keep_latest(&mut self.projects, id.clone(), at, project);
+                self.show_project(&id);
             }
-            DomainEvent::CiChanged { project, ci } => {
-                if let Some(project) = self.projects.get_mut(&project) {
-                    project.ci = ci;
+            DomainEvent::CiChanged { project, ci, at } => {
+                keep_latest(&mut self.ci, project.clone(), at, ci);
+                self.show_project(&project);
+            }
+            DomainEvent::MemberUpserted { member, at } => {
+                let id = member.id.clone();
+                if let Some(agent) = member.agent() {
+                    keep_latest(&mut self.presence, id.clone(), at, agent.presence);
                 }
+                keep_latest(&mut self.members, id.clone(), at, member);
+                self.show_member(&id);
             }
-            DomainEvent::MemberUpserted(member) => {
-                self.members.insert(member.id.clone(), member);
+            DomainEvent::PresenceChanged {
+                member,
+                presence,
+                at,
+            } => {
+                keep_latest(&mut self.presence, member.clone(), at, presence);
+                self.show_member(&member);
             }
             DomainEvent::Joined { project, member } => {
                 self.joined.entry(project).or_default().insert(member);
             }
-            DomainEvent::PresenceChanged { member, presence } => {
-                if let Some(agent) = self.members.get_mut(&member).and_then(Member::agent_mut) {
-                    agent.presence = presence;
-                }
-            }
-            DomainEvent::Posted(message) => self.messages.push(message),
+            DomainEvent::Posted(message) => self.post(message),
             DomainEvent::PermissionResolved {
                 permission,
                 decision,
-            } => {
-                let request = self.messages.iter_mut().find_map(|m| match &mut m.content {
-                    Content::Permission(request) if request.id == permission => Some(request),
-                    _ => None,
-                });
-                if let Some(request) = request {
-                    request.state = decision.outcome();
-                }
-            }
+            } => self.decide(permission, decision),
             DomainEvent::Read {
                 room,
                 member,
                 up_to,
-            } => {
-                let marker = self
-                    .read
-                    .entry((member, room))
-                    .or_insert_with(|| up_to.clone());
-                if up_to > *marker {
-                    *marker = up_to;
-                }
-            }
+            } => self.read(room, member, up_to),
         }
+    }
+
+    /// Folds in everything `other` knows, as if its facts arrived one by
+    /// one.
+    fn merge(&mut self, other: World) {
+        for (id, Latest { at, value }) in other.hosts {
+            keep_latest(&mut self.hosts, id, at, value);
+        }
+        for (id, Latest { at, value }) in other.projects {
+            keep_latest(&mut self.projects, id, at, value);
+        }
+        for (id, Latest { at, value }) in other.ci {
+            keep_latest(&mut self.ci, id, at, value);
+        }
+        for (id, Latest { at, value }) in other.members {
+            keep_latest(&mut self.members, id, at, value);
+        }
+        for (id, Latest { at, value }) in other.presence {
+            keep_latest(&mut self.presence, id, at, value);
+        }
+        for (project, members) in other.joined {
+            self.joined.entry(project).or_default().extend(members);
+        }
+        for message in other.messages.into_values() {
+            self.post(message);
+        }
+        for (permission, decision) in other.decisions {
+            self.decide(permission, decision);
+        }
+        for ((member, room), up_to) in other.read {
+            self.read(room, member, up_to);
+        }
+        let projects: Vec<_> = self
+            .projects
+            .keys()
+            .chain(self.ci.keys())
+            .cloned()
+            .collect();
+        projects.iter().for_each(|id| self.show_project(id));
+        let members: Vec<_> = self.members.keys().cloned().collect();
+        members.iter().for_each(|id| self.show_member(id));
+    }
+
+    /// Keeps `message`, once, with its request decided if a decision
+    /// came first.
+    fn post(&mut self, mut message: Message) {
+        if let Content::Permission(request) = &mut message.content
+            && let Some(decision) = self.decisions.get(&request.id)
+        {
+            request.state = decision.outcome();
+        }
+        self.messages.entry(message.id.clone()).or_insert(message);
+    }
+
+    /// Keeps `decision` on `permission`, Deny over Approve, and applies
+    /// it to the request if it is known.
+    fn decide(&mut self, permission: PermissionId, decision: Decision) {
+        let kept = self
+            .decisions
+            .entry(permission.clone())
+            .and_modify(|d| *d = (*d).max(decision))
+            .or_insert(decision);
+        let state = kept.outcome();
+        let request = self
+            .messages
+            .values_mut()
+            .find_map(|m| match &mut m.content {
+                Content::Permission(request) if request.id == permission => Some(request),
+                _ => None,
+            });
+        if let Some(request) = request {
+            request.state = state;
+        }
+    }
+
+    /// Moves `member`'s marker in `room` up to `up_to`, never back.
+    fn read(&mut self, room: Room, member: MemberId, up_to: MessageId) {
+        let marker = self
+            .read
+            .entry((member, room))
+            .or_insert_with(|| up_to.clone());
+        if up_to > *marker {
+            *marker = up_to;
+        }
+    }
+
+    /// Recomputes how project `id` shows: the latest project, with the
+    /// latest CI. A CI state for a project not known yet waits for it.
+    fn show_project(&mut self, id: &ProjectId) {
+        let Some(project) = self.projects.get(id) else {
+            return;
+        };
+        let mut shown = project.value.clone();
+        if let Some(ci) = self.ci.get(id) {
+            shown.ci = ci.value;
+        }
+        self.shown_projects.insert(id.clone(), shown);
+    }
+
+    /// Recomputes how member `id` shows: the latest member, and if it is
+    /// an agent, its latest presence. A presence for a member not known
+    /// yet waits for it; a person's presence is kept but never shown.
+    fn show_member(&mut self, id: &MemberId) {
+        let Some(member) = self.members.get(id) else {
+            return;
+        };
+        let mut shown = member.value.clone();
+        if let (Some(agent), Some(presence)) = (shown.agent_mut(), self.presence.get(id)) {
+            agent.presence = presence.value;
+        }
+        self.shown_members.insert(id.clone(), shown);
     }
 
     /// All machines, by id.
     pub fn hosts(&self) -> impl Iterator<Item = &Host> {
-        self.hosts.values()
+        self.hosts.values().map(|latest| &latest.value)
     }
 
     /// All projects, by id.
     pub fn projects(&self) -> impl Iterator<Item = &Project> {
-        self.projects.values()
+        self.shown_projects.values()
     }
 
     /// One project.
     pub fn project(&self, id: &ProjectId) -> Option<&Project> {
-        self.projects.get(id)
+        self.shown_projects.get(id)
     }
 
     /// All members, by id.
     pub fn members(&self) -> impl Iterator<Item = &Member> {
-        self.members.values()
+        self.shown_members.values()
     }
 
     /// One member.
     pub fn member(&self, id: &MemberId) -> Option<&Member> {
-        self.members.get(id)
+        self.shown_members.get(id)
     }
 
     /// The members who joined `project`, known ones only.
@@ -137,18 +291,18 @@ impl World {
             .get(project)
             .into_iter()
             .flatten()
-            .filter_map(|id| self.members.get(id))
+            .filter_map(|id| self.shown_members.get(id))
     }
 
-    /// Every message, in arrival order; `rev` walks back from the newest.
+    /// Every message, in id order; `rev` walks back from the newest.
     pub fn all_messages(&self) -> impl DoubleEndedIterator<Item = &Message> {
-        self.messages.iter()
+        self.messages.values()
     }
 
-    /// The messages `room` shows, in arrival order; `rev` walks back from
-    /// the newest.
+    /// The messages `room` shows, in id order; `rev` walks back from the
+    /// newest.
     pub fn messages<'a>(&'a self, room: &'a Room) -> impl DoubleEndedIterator<Item = &'a Message> {
-        self.messages.iter().filter(move |m| room.matches(m))
+        self.messages.values().filter(move |m| room.matches(m))
     }
 
     /// Messages in `room` that `member` hasn't seen, leaving out what they
@@ -171,7 +325,7 @@ impl World {
         room: Option<&'a Room>,
     ) -> impl Iterator<Item = (&'a Message, &'a PermissionRequest)> {
         self.messages
-            .iter()
+            .values()
             .filter(move |m| room.is_none_or(|room| room.matches(m)))
             .filter_map(|m| match &m.content {
                 Content::Permission(request) if request.state == PermissionState::Pending => {
@@ -185,7 +339,7 @@ impl World {
     pub fn directs<'a>(&'a self, member: &'a MemberId) -> impl Iterator<Item = &'a DirectId> {
         let ids: BTreeSet<&DirectId> = self
             .messages
-            .iter()
+            .values()
             .filter_map(|m| match &m.about {
                 About::Direct(direct) if direct.other(member).is_some() => Some(direct),
                 _ => None,

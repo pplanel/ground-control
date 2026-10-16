@@ -3,7 +3,7 @@
 use crate::id::{HostId, MemberId};
 
 /// Someone who can be in a room: a person or an agent.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Member {
     /// Its identifier.
     pub id: MemberId,
@@ -14,7 +14,7 @@ pub struct Member {
 }
 
 /// What kind of member, with the data that only that kind has.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum MemberKind {
     /// A person.
     Human {
@@ -26,7 +26,7 @@ pub enum MemberKind {
 }
 
 /// An agent: where it runs, what it is for, and what it is doing.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Agent {
     /// The machine it runs on.
     pub host: HostId,
@@ -37,7 +37,7 @@ pub struct Agent {
 }
 
 /// What an agent is for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum AgentRole {
     /// Coordinates a project's room: takes requests, dispatches workers,
     /// reports back.
@@ -50,7 +50,7 @@ pub enum AgentRole {
 }
 
 /// What an agent is doing. Matches workmux's statuses, plus idle.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub enum Presence {
     /// Running: thinking, editing, calling tools.
     Working,

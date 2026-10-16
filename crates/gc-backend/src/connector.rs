@@ -79,8 +79,10 @@ use std::str::FromStr;
 use gc_domain::action::{ActionSpec, Capabilities, Context, Scope};
 use gc_domain::command::Command;
 use gc_domain::event::DomainEvent;
-use gc_domain::id::{ActionId, MessageId};
+use gc_domain::id::{ActionId, MemberId, MessageId, ProjectId};
+use gc_domain::member::Presence;
 use gc_domain::message::{About, Content, Message};
+use gc_domain::project::CiState;
 use jiff::{SignedDuration, Timestamp};
 use strum::VariantArray;
 use tokio::sync::mpsc;
@@ -363,7 +365,7 @@ fn run<A: Actor>(mut actor: A, plug: Plug, out: Outbox) -> Plugged {
 /// Something a connector makes happen.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Emit {
-    /// A fact, as is.
+    /// A fact, as is, with the time it was true.
     Event(DomainEvent),
     /// A message, which the [`Stamper`] gives an id and a time.
     Post {
@@ -371,6 +373,29 @@ pub enum Emit {
         about: About,
         /// What it says.
         content: Content,
+    },
+    /// A change of state happening now, which the [`Stamper`] gives the
+    /// time it is delivered. For connectors that don't know better, such
+    /// as scripted ones.
+    Change(Change),
+}
+
+/// A change of state without its time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Change {
+    /// An agent's presence.
+    Presence {
+        /// The agent.
+        member: MemberId,
+        /// What it is doing now.
+        presence: Presence,
+    },
+    /// A project's CI.
+    Ci {
+        /// The project.
+        project: ProjectId,
+        /// Its latest run's state.
+        ci: CiState,
     },
 }
 
@@ -391,8 +416,8 @@ impl Timed {
     }
 }
 
-/// Gives messages their ids and times as they are delivered, one sequence
-/// for every connector. Messages that arrive with ids (a snapshot, a
+/// Gives messages their ids and times, and changes their times, as they
+/// are delivered, one sequence for every connector. Messages that arrive with ids (a snapshot, a
 /// posted message) move the sequence past theirs.
 ///
 /// Provisional: one machine, one sequence. A hybrid logical clock takes
@@ -435,6 +460,12 @@ impl Stamper {
                 self.observe(&event);
                 event
             }
+            Emit::Change(Change::Presence { member, presence }) => DomainEvent::PresenceChanged {
+                member,
+                presence,
+                at,
+            },
+            Emit::Change(Change::Ci { project, ci }) => DomainEvent::CiChanged { project, ci, at },
             Emit::Post { about, content } => {
                 let id = self.next.clone();
                 self.next = id.next();

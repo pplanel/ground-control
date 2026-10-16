@@ -1,6 +1,12 @@
 //! Facts that change the world. Backends produce them; [`World`] folds them.
 //!
+//! Facts about state (a machine, a project, a member, a presence, CI) say
+//! when they were true, so the world keeps the latest whatever order they
+//! arrive in.
+//!
 //! [`World`]: crate::world::World
+
+use jiff::Timestamp;
 
 use crate::host::Host;
 use crate::id::{MemberId, MessageId, PermissionId, ProjectId};
@@ -13,12 +19,23 @@ use crate::world::World;
 /// Something that happened.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DomainEvent {
-    /// The whole world, replacing what was known; sent first by a backend.
+    /// Everything a source knows, all at once, usually its first report;
+    /// it merges with what is known, as its parts would one by one.
     Snapshot(Box<World>),
     /// A machine appeared or changed.
-    HostUpserted(Host),
+    HostUpserted {
+        /// The machine.
+        host: Host,
+        /// When this was true.
+        at: Timestamp,
+    },
     /// A project appeared or changed.
-    ProjectUpserted(Project),
+    ProjectUpserted {
+        /// The project.
+        project: Project,
+        /// When this was true.
+        at: Timestamp,
+    },
     /// A project's CI moved on. Separate from [`DomainEvent::ProjectUpserted`]
     /// so that CI's source changes only what it owns.
     CiChanged {
@@ -26,9 +43,16 @@ pub enum DomainEvent {
         project: ProjectId,
         /// Its latest run's state.
         ci: CiState,
+        /// When this was true.
+        at: Timestamp,
     },
     /// A member appeared or changed.
-    MemberUpserted(Member),
+    MemberUpserted {
+        /// The member.
+        member: Member,
+        /// When this was true.
+        at: Timestamp,
+    },
     /// A member joined a project.
     Joined {
         /// The project.
@@ -42,6 +66,8 @@ pub enum DomainEvent {
         member: MemberId,
         /// What it is doing now.
         presence: Presence,
+        /// When this was true.
+        at: Timestamp,
     },
     /// A message arrived.
     Posted(Message),

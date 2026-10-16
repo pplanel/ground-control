@@ -1,14 +1,13 @@
 //! The mock's GitHub: CI runs that can be started again.
 
 use gc_domain::action::{Context, Scope};
-use gc_domain::event::DomainEvent;
 use gc_domain::id::ProjectId;
 use gc_domain::message::{About, Content, Event, Level, Source};
 use gc_domain::project::CiState;
 use jiff::SignedDuration;
 use strum::{Display, EnumString, VariantArray};
 
-use crate::connector::{Actions, Connector, Emit, Outbox, Spec, Timed};
+use crate::connector::{Actions, Change, Connector, Emit, Outbox, Spec, Timed};
 
 /// How long a run takes.
 const RUN_TIME: SignedDuration = SignedDuration::from_secs(4);
@@ -53,7 +52,7 @@ impl MockGithub {
         let run = self.next_run;
         self.next_run += 1;
         let ci = |ci| {
-            Emit::Event(DomainEvent::CiChanged {
+            Emit::Change(Change::Ci {
                 project: project.clone(),
                 ci,
             })

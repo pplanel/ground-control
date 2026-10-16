@@ -3,7 +3,7 @@
 use crate::id::ProjectId;
 
 /// A project. Each one has a room keyed by its id.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Project {
     /// Its identifier.
     pub id: ProjectId,
@@ -14,7 +14,7 @@ pub struct Project {
 }
 
 /// The latest CI run's outcome.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub enum CiState {
     /// No run, or none known.
     #[default]
