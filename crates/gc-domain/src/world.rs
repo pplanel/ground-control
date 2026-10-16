@@ -77,6 +77,7 @@ pub struct World {
     joined: BTreeMap<ProjectId, BTreeSet<MemberId>>,
     messages: BTreeMap<MessageId, Message>,
     decisions: BTreeMap<PermissionId, Decision>,
+    withdrawn: BTreeSet<PermissionId>,
     questions: BTreeMap<QuestionId, Question>,
     answered: BTreeSet<QuestionId>,
     read: BTreeMap<(MemberId, Room), MessageId>,
@@ -160,6 +161,10 @@ impl World {
                 member,
                 up_to,
             } => self.read(room, member, up_to),
+            DomainEvent::PermissionWithdrawn { permission } => {
+                self.withdrawn.insert(permission.clone());
+                self.settle(&permission);
+            }
             DomainEvent::Asked(question) => {
                 self.questions
                     .entry(question.id.clone())
@@ -201,6 +206,10 @@ impl World {
         for (permission, decision) in other.decisions {
             self.decide(permission, decision);
         }
+        for permission in other.withdrawn {
+            self.withdrawn.insert(permission.clone());
+            self.settle(&permission);
+        }
         for (id, question) in other.questions {
             self.questions.entry(id).or_insert(question);
         }
@@ -212,15 +221,42 @@ impl World {
         members.iter().for_each(|id| self.show_member(id));
     }
 
-    /// Keeps `message`, once, with its request decided if a decision
-    /// came first.
-    fn post(&mut self, mut message: Message) {
-        if let Content::Permission(request) = &mut message.content
-            && let Some(decision) = self.decisions.get(&request.id)
-        {
-            request.state = decision.outcome();
-        }
+    /// Keeps `message`, once, with its request settled if a decision or
+    /// a withdrawal came first.
+    fn post(&mut self, message: Message) {
+        let request = match &message.content {
+            Content::Permission(request) => Some(request.id.clone()),
+            _ => None,
+        };
         self.messages.entry(message.id.clone()).or_insert(message);
+        if let Some(request) = request {
+            self.settle(&request);
+        }
+    }
+
+    /// Sets `permission`'s request to what is known of it: its decision,
+    /// else withdrawn, else as it was posted.
+    fn settle(&mut self, permission: &PermissionId) {
+        let state = match self.decisions.get(permission) {
+            Some(decision) => Some(decision.outcome()),
+            None => self
+                .withdrawn
+                .contains(permission)
+                .then_some(PermissionState::Withdrawn),
+        };
+        let Some(state) = state else {
+            return;
+        };
+        let request = self
+            .messages
+            .values_mut()
+            .find_map(|m| match &mut m.content {
+                Content::Permission(request) if request.id == *permission => Some(request),
+                _ => None,
+            });
+        if let Some(request) = request {
+            request.state = state;
+        }
     }
 
     /// Keeps `decision` on `permission`, Deny over Approve, and applies
@@ -231,17 +267,8 @@ impl World {
             .entry(permission.clone())
             .and_modify(|d| *d = (*d).max(decision))
             .or_insert(decision);
-        let state = kept.outcome();
-        let request = self
-            .messages
-            .values_mut()
-            .find_map(|m| match &mut m.content {
-                Content::Permission(request) if request.id == permission => Some(request),
-                _ => None,
-            });
-        if let Some(request) = request {
-            request.state = state;
-        }
+        let _ = kept;
+        self.settle(&permission);
     }
 
     /// Moves `member`'s marker in `room` up to `up_to`, never back.

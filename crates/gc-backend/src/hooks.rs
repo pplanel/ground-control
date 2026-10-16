@@ -113,7 +113,7 @@ fn step(agent: &str, event: &str) -> Option<Step> {
         ("gemini", "BeforeAgent" | "BeforeTool" | "AfterTool") => Step::Working,
         ("pi", "agent_start" | "input") => Step::Working,
         ("agy", "PreInvocation" | "PostInvocation" | "PostToolUse") => Step::Working,
-        ("claude" | "gemini", "Notification") => Step::Waiting,
+        ("claude" | "gemini", "Notification") | ("claude", "PermissionRequest") => Step::Waiting,
         ("claude" | "agy", "Stop") | ("gemini", "AfterAgent") | ("pi", "agent_settled") => {
             Step::Done
         }
@@ -250,7 +250,7 @@ fn presence(status: &str) -> Presence {
 
 /// The repository `cwd` belongs to, by its main checkout's name: a
 /// worktree counts as its repository.
-fn repository(cwd: &Path) -> Option<String> {
+pub(crate) fn repository(cwd: &Path) -> Option<String> {
     let out = std::process::Command::new("git")
         .arg("-C")
         .arg(cwd)
@@ -275,20 +275,25 @@ fn alive(pid: u32) -> bool {
         .is_ok_and(|o| o.status.success())
 }
 
-/// A session as a member: `claude-1a2b3c4d`, shown as `claude · airshell`.
-fn member(session: &Session, host: &HostId) -> Member {
+/// The member id of `agent`'s session `session`: `claude-1a2b3c4d`. The
+/// session's agent and its permission requests share it.
+pub(crate) fn member_id(agent: &str, session: &str) -> String {
     let short: String = session
-        .id
         .chars()
         .filter(|c| c.is_alphanumeric())
         .take(8)
         .collect();
+    format!("{agent}-{short}")
+}
+
+/// A session as a member: `claude-1a2b3c4d`, shown as `claude · airshell`.
+fn member(session: &Session, host: &HostId) -> Member {
     let place = session
         .cwd
         .file_name()
         .map_or_else(|| "?".into(), |n| n.to_string_lossy().into_owned());
     Member {
-        id: MemberId::new(format!("{}-{short}", session.agent)),
+        id: MemberId::new(member_id(&session.agent, &session.id)),
         name: format!("{} · {place}", session.agent),
         kind: MemberKind::Agent(Agent {
             host: host.clone(),

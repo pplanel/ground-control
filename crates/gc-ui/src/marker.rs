@@ -73,6 +73,7 @@ impl Marker for PermissionState {
             Self::Pending => icons.pending,
             Self::Approved => icons.approved,
             Self::Denied => icons.denied,
+            Self::Withdrawn => icons.idle,
         }
     }
 
@@ -83,6 +84,7 @@ impl Marker for PermissionState {
                 .add_modifier(Modifier::BOLD),
             Self::Approved => Style::new().fg(theme.success),
             Self::Denied => Style::new().fg(theme.deletion),
+            Self::Withdrawn => Style::new().fg(theme.offline),
         }
     }
 }

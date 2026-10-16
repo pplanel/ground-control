@@ -42,6 +42,7 @@ use gc_backend::domain::id::HostId;
 use gc_backend::github::GhGithub;
 use gc_backend::hooks::{self, AgentHooks};
 use gc_backend::mock::{MockGithub, MockLinear, MockMesh, Responder, fixtures};
+use gc_backend::permissions::{self, AgentPermissions};
 use gc_ui::Theme;
 use gc_ui::icons::Icons;
 use gc_ui::motion::Motion;
@@ -152,7 +153,24 @@ fn record_step(agent: &str, event: Option<&str>) {
     if agent == "agy" {
         println!("{{}}");
     }
+    // Claude Code is about to ask whether a tool may run: ask the app
+    // first. No app, or no answer in time: say nothing, and Claude Code
+    // asks in its terminal as always.
+    let asking = serde_json::from_str::<serde_json::Value>(&stdin)
+        .is_ok_and(|v| v["hook_event_name"] == "PermissionRequest");
+    if agent == "claude" && asking {
+        let decided = permissions::default_socket()
+            .zip(permissions::request_from_hook(agent, &stdin))
+            .and_then(|(socket, request)| permissions::ask(&socket, &request, PERMISSION_WAIT));
+        if let Some(reply) = decided {
+            println!("{}", permissions::claude_output(reply));
+        }
+    }
 }
+
+/// How long the hook waits for a decision before Claude Code asks in its
+/// own terminal instead.
+const PERMISSION_WAIT: Duration = Duration::from_secs(45);
 
 /// The agent's process: the hook's parent, or past the shells in
 /// between when the agent runs hooks through `sh -c` (agy does), so the
@@ -384,6 +402,10 @@ async fn run(
     if let Some(dir) = hooks::default_dir() {
         let agents = AgentHooks::new(dir, this_host(), projects.clone());
         connectors.push(spawn(agents, out.clone()));
+    }
+    if let Some(socket) = permissions::default_socket() {
+        let requests = AgentPermissions::new(socket, this_host(), projects.clone());
+        connectors.push(spawn_agents(requests, out.clone()));
     }
     if let Some(config) = &args.claude {
         let sources = args.sources.clone().unwrap_or_else(default_sources);

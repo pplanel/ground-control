@@ -62,6 +62,7 @@ fn kind(event: &DomainEvent) -> &'static str {
         DomainEvent::PresenceChanged { .. } => "presence",
         DomainEvent::Posted(_) => "posted",
         DomainEvent::PermissionResolved { .. } => "decided",
+        DomainEvent::PermissionWithdrawn { .. } => "withdrawn",
         DomainEvent::Read { .. } => "read",
         DomainEvent::Asked(_) => "asked",
         DomainEvent::Answered { .. } => "answered",

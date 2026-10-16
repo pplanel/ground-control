@@ -20,3 +20,4 @@ pub mod connector;
 pub mod github;
 pub mod hooks;
 pub mod mock;
+pub mod permissions;

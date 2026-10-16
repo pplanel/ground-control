@@ -20,6 +20,7 @@ const CLAUDE: &[(&str, Option<&str>)] = &[
     ("Notification", Some("permission_prompt|elicitation_dialog")),
     ("Stop", None),
     ("SessionEnd", None),
+    ("PermissionRequest", None),
 ];
 
 /// Gemini CLI's steps, as workmux hooks them.
@@ -174,7 +175,12 @@ fn hook_settings(
         if present {
             continue;
         }
-        let mut group = json!({ "hooks": [{ "type": "command", "command": command }] });
+        let mut hook = json!({ "type": "command", "command": command });
+        // Asking the app may wait for you; past this, Claude Code asks.
+        if *event == "PermissionRequest" {
+            hook["timeout"] = json!(60);
+        }
+        let mut group = json!({ "hooks": [hook] });
         if let Some(matcher) = matcher {
             group["matcher"] = json!(matcher);
         }

@@ -681,3 +681,110 @@ async fn hook_sessions_appear_while_alive_and_leave_when_they_end() {
     assert!(after[0].ends_with("agy-live Gone"), "{after:?}");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[tokio::test]
+async fn a_hook_asks_over_the_socket_and_gets_the_decision() {
+    use gc_backend::connector::spawn_agents;
+    use gc_backend::permissions::{AgentPermissions, Reply, ask, request_from_hook};
+
+    let socket = std::env::temp_dir().join(format!("gc-perm-{}.sock", std::process::id()));
+    let (out, mut seen) = Outbox::channel(64);
+    let permissions = spawn_agents(
+        AgentPermissions::new(
+            &socket,
+            gc_backend::domain::id::HostId::new("arrakis"),
+            Vec::<ProjectId>::new(),
+        ),
+        out,
+    );
+    // Give the listener a moment to bind.
+    for _ in 0..50 {
+        if socket.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let request = request_from_hook(
+        "claude",
+        r#"{"session_id":"abc","cwd":"/tmp","tool_name":"Bash","tool_input":{"command":"cargo test"}}"#,
+    )
+    .unwrap();
+    let path = socket.clone();
+    let hook = tokio::task::spawn_blocking(move || ask(&path, &request, Duration::from_secs(5)));
+
+    let posted = seen.recv().await.expect("the request is posted");
+    let Emit::Post {
+        content: Content::Permission(card),
+        ..
+    } = posted
+    else {
+        panic!("expected a permission card, got {posted:?}");
+    };
+    assert_eq!(
+        (card.tool.as_str(), card.summary.as_str()),
+        ("Bash", "cargo test")
+    );
+    assert_eq!(card.from, MemberId::new("claude-abc"));
+
+    permissions.send(Command::Resolve {
+        permission: card.id.clone(),
+        decision: Decision::Approve,
+    });
+    assert_eq!(
+        hook.await.unwrap(),
+        Some(Reply::Allow),
+        "the hook hears the decision"
+    );
+    let resolved = seen.recv().await.expect("and the world hears it");
+    assert!(matches!(
+        resolved,
+        Emit::Event(DomainEvent::PermissionResolved { .. })
+    ));
+    std::fs::remove_file(&socket).ok();
+}
+
+#[tokio::test]
+async fn a_hook_that_gives_up_withdraws_its_request() {
+    use gc_backend::connector::spawn_agents;
+    use gc_backend::permissions::{AgentPermissions, ask, request_from_hook};
+
+    let socket = std::env::temp_dir().join(format!("gc-perm2-{}.sock", std::process::id()));
+    let (out, mut seen) = Outbox::channel(64);
+    let _permissions = spawn_agents(
+        AgentPermissions::new(
+            &socket,
+            gc_backend::domain::id::HostId::new("arrakis"),
+            Vec::<ProjectId>::new(),
+        ),
+        out,
+    );
+    for _ in 0..50 {
+        if socket.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let request = request_from_hook(
+        "claude",
+        r#"{"session_id":"abc","cwd":"/tmp","tool_name":"Bash","tool_input":{"command":"ls"}}"#,
+    )
+    .unwrap();
+    let path = socket.clone();
+    let hook =
+        tokio::task::spawn_blocking(move || ask(&path, &request, Duration::from_millis(300)));
+    let _posted = seen.recv().await.expect("posted");
+    assert_eq!(
+        hook.await.unwrap(),
+        None,
+        "no answer in time: the agent asks elsewhere"
+    );
+    let withdrawn = seen.recv().await.expect("withdrawn");
+    assert!(
+        matches!(
+            withdrawn,
+            Emit::Event(DomainEvent::PermissionWithdrawn { .. })
+        ),
+        "{withdrawn:?}"
+    );
+    std::fs::remove_file(&socket).ok();
+}

@@ -139,6 +139,9 @@ pub enum PermissionState {
     Approved,
     /// Refused.
     Denied,
+    /// Taken back undecided: the agent asked elsewhere instead, such as in
+    /// its own terminal after nobody answered here.
+    Withdrawn,
 }
 
 /// A person's answer to a permission request. Ordered so that Deny is
@@ -230,6 +233,9 @@ impl Message {
                 }
                 PermissionState::Denied => {
                     format!("{}: {} (denied)", request.tool, request.summary)
+                }
+                PermissionState::Withdrawn => {
+                    format!("{}: {} (answered elsewhere)", request.tool, request.summary)
                 }
             },
         }

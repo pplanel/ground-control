@@ -100,6 +100,12 @@ pub enum DomainEvent {
         /// The question.
         question: QuestionId,
     },
+    /// A permission request was taken back undecided; a decision, if one
+    /// comes anyway, still wins.
+    PermissionWithdrawn {
+        /// The request.
+        permission: PermissionId,
+    },
     /// A member has seen a room up to a message.
     Read {
         /// The room.
