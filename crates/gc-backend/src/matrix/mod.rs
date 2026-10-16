@@ -24,10 +24,11 @@
 //! ([`Config::load`]), never logged, and never printed by `Debug`.
 
 pub mod api;
+pub mod dm;
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -65,6 +66,10 @@ pub struct Config {
     server: OwnedServerName,
     token: String,
     you: OwnedUserId,
+    /// This machine's agents, who take direct messages here.
+    direct: Vec<String>,
+    /// Claude Code's config directory, where their sessions are listed.
+    claude: Option<PathBuf>,
 }
 
 impl std::fmt::Debug for Config {
@@ -74,6 +79,7 @@ impl std::fmt::Debug for Config {
             .field("homeserver", &self.homeserver)
             .field("server", &self.server)
             .field("you", &self.you)
+            .field("direct", &self.direct)
             .finish_non_exhaustive()
     }
 }
@@ -95,7 +101,19 @@ impl Config {
             server,
             token,
             you,
+            direct: Vec::new(),
+            claude: None,
         })
+    }
+
+    /// The same, with `agents` (Matrix localparts, such as `liet`) taking
+    /// direct messages here: their terminal sessions, listed under
+    /// Claude Code's `claude` config directory, get what you write them.
+    #[must_use]
+    pub fn with_direct(mut self, agents: Vec<String>, claude: Option<PathBuf>) -> Self {
+        self.direct = agents.iter().map(|a| localpart(a)).collect();
+        self.claude = claude;
+        self
     }
 
     /// As [`Config::new`], with the token read from `token_file`. No file
@@ -181,6 +199,15 @@ pub fn agent_localpart(member: &MemberId, name: &str) -> String {
     } else {
         format!("gc_{part}")
     }
+}
+
+/// How an agent is shown on Matrix: its name, capitalized (`liet` is
+/// Liet).
+fn shown(name: &str) -> String {
+    let mut chars = name.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(chars).collect()
+    })
 }
 
 /// An agent's line, on its way out.
@@ -299,6 +326,7 @@ impl Connector for Matrix {
             registered: HashSet::new(),
             joined: HashSet::new(),
             txn: (Timestamp::now().as_millisecond(), 0),
+            replies: dm::Replies::default(),
         };
         let projects = self.projects.clone();
         let me = self.me.clone();
@@ -308,6 +336,18 @@ impl Connector for Matrix {
                 if let Err(e) = bridge.room(project).await {
                     tracing::warn!(%project, error = %e, "matrix: couldn't map the room");
                 }
+            }
+            for localpart in bridge.config.direct.clone() {
+                tokio::spawn(dm::direct(
+                    bridge.api.clone(),
+                    user(&localpart, &bridge.config.server),
+                    localpart,
+                    bridge.config.you.clone(),
+                    me.clone(),
+                    bridge.projects.clone(),
+                    bridge.config.claude.clone(),
+                    bridge.replies.clone(),
+                ));
             }
             tokio::spawn(listen(
                 bridge.api.clone(),
@@ -338,6 +378,8 @@ struct Bridge {
     joined: HashSet<(OwnedUserId, OwnedRoomId)>,
     /// Transaction ids: this run's start, then a count.
     txn: (i64, u64),
+    /// Where agents are being talked to directly, shared with their syncs.
+    replies: dm::Replies,
 }
 
 impl Bridge {
@@ -393,6 +435,11 @@ impl Bridge {
         let agent = user(&localpart, &self.config.server);
         if !self.registered.contains(&agent) {
             self.api.register(&localpart).await?;
+            // Only the user itself can name itself, and the appservice is
+            // who speaks for it: Liet, not @liet:pplanel.dev.
+            if let Err(e) = self.api.display_name(&agent, &shown(&line.name)).await {
+                tracing::warn!(%agent, error = %e, "matrix: couldn't set the display name");
+            }
             self.registered.insert(agent.clone());
         }
         let membership = (agent.clone(), room.clone());
@@ -411,6 +458,14 @@ impl Bridge {
         if said.is_err() {
             // Maybe it was kicked: set it up again next time.
             self.joined.remove(&membership);
+        }
+        // Talked to directly a moment ago: answer there too.
+        if let Some(direct) = dm::reply_room(&self.replies, &localpart, Timestamp::now()) {
+            self.txn.1 += 1;
+            let txn = OwnedTransactionId::from(format!("gc{}-{}", self.txn.0, self.txn.1));
+            if let Err(e) = self.api.say(direct, &agent, txn, &line.text).await {
+                tracing::warn!(%agent, error = %e, "matrix: couldn't answer directly");
+            }
         }
         said
     }
@@ -493,6 +548,24 @@ struct Relation {
     rel_type: Option<String>,
 }
 
+impl Line {
+    /// Whether this is a new text line by `you`: no edits, which would
+    /// come in again as new lines.
+    fn is_new_text_from(&self, you: &OwnedUserId) -> bool {
+        let edit = self
+            .content
+            .relates_to
+            .as_ref()
+            .and_then(|r| r.rel_type.as_deref())
+            == Some("m.replace");
+        self.kind == "m.room.message"
+            && self.sender == you.as_str()
+            && self.content.msgtype == "m.text"
+            && !self.content.body.is_empty()
+            && !edit
+    }
+}
+
 /// What `you` wrote in the rooms of `rooms`, in `response`: each line's
 /// project, text and time. Edits are left out: they'd come in as new
 /// lines.
@@ -510,18 +583,7 @@ pub fn yours(
             let Ok(line) = serde_json::from_str::<Line>(raw.json().get()) else {
                 continue;
             };
-            let edit = line
-                .content
-                .relates_to
-                .as_ref()
-                .and_then(|r| r.rel_type.as_deref())
-                == Some("m.replace");
-            if line.kind != "m.room.message"
-                || line.sender != you.as_str()
-                || line.content.msgtype != "m.text"
-                || line.content.body.is_empty()
-                || edit
-            {
+            if !line.is_new_text_from(you) {
                 continue;
             }
             let at = Timestamp::from_millisecond(line.origin_server_ts)

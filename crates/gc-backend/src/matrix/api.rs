@@ -20,6 +20,7 @@ use ruma::api::client::filter::{FilterDefinition, RoomEventFilter, RoomFilter};
 use ruma::api::client::membership::invite_user::v3::{self as invite_user, InviteUserId};
 use ruma::api::client::membership::join_room_by_id::v3 as join_room;
 use ruma::api::client::message::send_message_event::v3 as send_message;
+use ruma::api::client::profile::set_display_name::v3 as set_display_name;
 use ruma::api::client::room::Visibility;
 use ruma::api::client::room::create_room::v3::{self as create_room, RoomPreset};
 use ruma::api::client::session::login::v3 as login;
@@ -263,6 +264,16 @@ impl Api {
         }
     }
 
+    /// Names `user`, an agent: only the user itself may, so the
+    /// appservice asks as it.
+    pub async fn display_name(&self, user: &UserId, name: &str) -> Result<(), Error> {
+        // Deprecated for set_profile_field, which is v1.16; this one works
+        // on every server, as the v1.1 this client speaks.
+        #[allow(deprecated)]
+        let request = set_display_name::Request::new(user.to_owned(), Some(name.to_string()));
+        self.send(request, Some(user), REQUEST).await.map(drop)
+    }
+
     /// Says `text` in `room` as `user`; `txn` makes a retry harmless.
     pub async fn say(
         &self,
@@ -285,6 +296,17 @@ impl Api {
         device: &DeviceId,
         since: Option<String>,
     ) -> Result<sync_events::Response, Error> {
+        self.sync_as(&self.sender.clone(), device, since).await
+    }
+
+    /// [`Api::sync`] as `user`, one of the appservice's, from its
+    /// `device`: also its invites.
+    pub async fn sync_as(
+        &self,
+        user: &UserId,
+        device: &DeviceId,
+        since: Option<String>,
+    ) -> Result<sync_events::Response, Error> {
         let mut timeline = RoomEventFilter::empty();
         timeline.types = Some(vec!["m.room.message".into()]);
         let mut room = RoomFilter::empty();
@@ -302,7 +324,7 @@ impl Api {
         request.since = since;
         // continuwuity syncs an appservice only from one of its devices
         // (MSC3202 device masquerading); see [`Api::device`].
-        self.send_from(request, None, Some(device), SYNC_HOLD + REQUEST)
+        self.send_from(request, Some(user), Some(device), SYNC_HOLD + REQUEST)
             .await
     }
 
@@ -310,10 +332,15 @@ impl Api {
     /// an appservice login with a new device id creates it, with a known
     /// one only renews its token, which nothing here uses.
     pub async fn device(&self, device: &DeviceId) -> Result<(), Error> {
-        let login = login::ApplicationService::new(UserIdentifier::from(self.sender.clone()));
+        self.device_for(&self.sender.clone(), device).await
+    }
+
+    /// [`Api::device`] for `user`, one of the appservice's.
+    pub async fn device_for(&self, user: &UserId, device: &DeviceId) -> Result<(), Error> {
+        let login = login::ApplicationService::new(UserIdentifier::from(user.to_owned()));
         let mut request = login::Request::new(login::LoginInfo::ApplicationService(login));
         request.device_id = Some(device.to_owned());
         request.initial_device_display_name = Some("Ground Control".into());
-        self.send(request, None, REQUEST).await.map(drop)
+        self.send(request, Some(user), REQUEST).await.map(drop)
     }
 }

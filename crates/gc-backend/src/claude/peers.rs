@@ -59,9 +59,28 @@ pub struct Session {
 /// let json = r#"[{"pid":90442,"cwd":"/src/gc","kind":"interactive","startedAt":1,"sessionId":"ec6ba17c-311e","name":"ground-control-chat-lobby","status":"busy"}]"#;
 /// let found = sessions(json);
 /// assert_eq!(found[0].name.as_deref(), Some("ground-control-chat-lobby"));
+///
+/// // A session without a process (a background job not running) is
+/// // skipped, not taken for a broken list.
+/// let json = r#"[{"id":"6de7","cwd":"/src","kind":"background","sessionId":"6de7","name":"helper"},
+///                {"pid":29226,"cwd":"/src/gc","kind":"background","sessionId":"b114","name":"liet"}]"#;
+/// let found = sessions(json);
+/// assert_eq!(found.len(), 1);
+/// assert_eq!(found[0].name.as_deref(), Some("liet"));
 /// ```
 pub fn sessions(json: &str) -> Vec<Session> {
-    serde_json::from_str(json).unwrap_or_default()
+    let entries: Vec<serde_json::Value> = serde_json::from_str(json).unwrap_or_default();
+    entries
+        .into_iter()
+        .filter_map(|entry| serde_json::from_value(entry).ok())
+        .collect()
+}
+
+/// `claude agents --json`: the sessions Claude Code lists.
+pub fn agents_command() -> tokio::process::Command {
+    let mut command = tokio::process::Command::new("claude");
+    command.args(["agents", "--json"]);
+    command
 }
 
 /// Where session `pid` takes messages: its inbox socket, in the shared
@@ -152,8 +171,7 @@ impl Peers {
 
     /// Lists the sessions now.
     async fn list(&self) -> Vec<Session> {
-        let mut command = tokio::process::Command::new("claude");
-        command.args(["agents", "--json"]);
+        let mut command = agents_command();
         if let Some(dir) = &self.config {
             command.env("CLAUDE_CONFIG_DIR", dir);
         }

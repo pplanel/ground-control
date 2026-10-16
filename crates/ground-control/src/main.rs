@@ -133,6 +133,12 @@ struct Args {
     #[arg(long, default_value = "@pplanel:pplanel.dev")]
     matrix_user: String,
 
+    /// This machine's agents (such as `liet`) who take direct messages on
+    /// Matrix: what you write them reaches their terminal session, the one
+    /// started with that name (`claude --name liet`). Repeat for each.
+    #[arg(long = "matrix-dm", value_name = "AGENT")]
+    matrix_dm: Vec<String>,
+
     /// Where to write the log; how much goes in it follows `RUST_LOG`
     /// (`info` by default, `debug` for every command a connector takes).
     /// Default: `~/Library/Logs/ground-control.log`.
@@ -277,7 +283,7 @@ fn matrix_config(args: &Args) -> Option<MatrixConfig> {
         &token_file,
         &args.matrix_user,
     ) {
-        Ok(Some(config)) => Some(config),
+        Ok(Some(config)) => Some(config.with_direct(args.matrix_dm.clone(), claude_config(args))),
         Ok(None) => {
             tracing::warn!(file = %token_file.display(), "matrix: no token file, staying off");
             None
