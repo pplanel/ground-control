@@ -162,7 +162,12 @@ impl Keymap {
                     "last item",
                     None,
                 ),
-                bind(vec![vec![key!(enter)]], Intent::Open, "open", Some("open")),
+                bind(
+                    vec![vec![key!(enter)]],
+                    Intent::Open,
+                    "open a room, read a message whole",
+                    Some("open"),
+                ),
                 bind(vec![vec![key!(esc)]], Intent::Back, "back, close", None),
                 bind(
                     vec![vec![key!(ctrl - h)], vec![key!(ctrl - w), key!(h)]],
