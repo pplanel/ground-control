@@ -88,6 +88,13 @@ pub fn peer_line(text: &str, from: &str) -> String {
         + "\n"
 }
 
+/// What a session hears of `text`, written by `author` in `project`'s
+/// room: the inbox marks every line as from a peer, so the line says who
+/// wrote it and where.
+pub fn heard(author: &MemberId, project: &ProjectId, text: &str) -> String {
+    format!("{author}, in the {project} room: {text}")
+}
+
 /// Writes `text` to the inbox at `socket`, as from `from`.
 pub fn deliver(socket: &Path, text: &str, from: &str) -> std::io::Result<()> {
     let mut stream = UnixStream::connect(socket)?;
@@ -156,9 +163,10 @@ impl Peers {
         }
     }
 
-    /// Delivers `text`, written in `about`, to every session here it
-    /// mentions (`@name`, or `@` and its member id). Whether any got it.
-    pub fn post(&self, about: &About, text: &str) -> bool {
+    /// Delivers `text`, written by `author` in `about`, to every session
+    /// here it mentions (`@name`, or `@` and its member id). Whether any
+    /// got it.
+    pub fn post(&self, about: &About, text: &str, author: &MemberId) -> bool {
         let About::Project(project) = about else {
             return false;
         };
@@ -173,9 +181,10 @@ impl Peers {
             })
             .map(|(_, k)| k.clone())
             .collect();
+        let heard = heard(author, project, text);
         let mut sent = false;
         for target in targets {
-            match inbox(target.pid).map(|socket| deliver(&socket, text, &self.from)) {
+            match inbox(target.pid).map(|socket| deliver(&socket, &heard, &self.from)) {
                 Some(Ok(())) => sent = true,
                 other => {
                     tracing::warn!(name = %target.name, ?other, "couldn't reach a session's inbox")
@@ -253,6 +262,18 @@ mod tests {
         assert_eq!(
             line["origin"],
             json!({"kind": "peer", "name": "ground-control"})
+        );
+    }
+
+    #[test]
+    fn a_session_hears_who_wrote_and_where() {
+        assert_eq!(
+            heard(
+                &MemberId::new("pedro"),
+                &ProjectId::new("ground-control"),
+                "@liet ta ai?"
+            ),
+            "pedro, in the ground-control room: @liet ta ai?"
         );
     }
 

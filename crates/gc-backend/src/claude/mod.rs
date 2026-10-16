@@ -26,7 +26,7 @@ use std::path::PathBuf;
 
 use gc_domain::action::{Context, Scope};
 use gc_domain::id::PermissionId;
-use gc_domain::message::{About, Content, Decision, Event, Level, Source};
+use gc_domain::message::{self, About, Content, Decision, Event, Level, Source, mentions};
 use strum::{Display, EnumString, VariantArray};
 
 pub use held::Held;
@@ -182,13 +182,29 @@ impl Connector for Claude {
 }
 
 impl Chat for Claude {
-    async fn post(&mut self, about: About, text: String, _out: &Outbox) {
+    async fn post(&mut self, about: About, text: String, out: &Outbox) {
         // A held session takes what is written to it; sessions in their
-        // own terminals hear only what mentions them.
-        if !self.held.post(&about, &text)
-            && let Some(peers) = &self.peers
+        // own terminals hear what mentions them, even when a held session
+        // is mentioned too.
+        self.held.post(&about, &text);
+        if let Some(peers) = &self.peers {
+            peers.post(&about, &text, self.held.me());
+        }
+        // The mock stays quiet where a session is held, so what you wrote
+        // is posted here, at once: a busy session would echo it only when
+        // it reads it.
+        if let About::Project(project) = &about
+            && self.held.has_session(project)
         {
-            peers.post(&about, &text);
+            out.emit(Emit::Post {
+                about: about.clone(),
+                content: Content::Chat(message::Chat {
+                    from: self.held.me().clone(),
+                    mentions: mentions(&text),
+                    text,
+                }),
+            })
+            .await;
         }
     }
 }

@@ -10,7 +10,7 @@
 //! The app is never their parent: it finds them by their holders' sockets,
 //! so they outlive it, and whoever attaches gets everything said so far.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -127,7 +127,13 @@ pub struct Reader {
     pub answered: HashSet<String>,
     /// The reply streaming in, so far.
     pub draft: String,
+    /// Your prompts already in the room, waiting for their echo.
+    pub posted: Posted,
 }
+
+/// Prompts posted in the room when written, before the session reads
+/// them: a busy session reads its input only when its turn ends.
+pub type Posted = Arc<Mutex<VecDeque<String>>>;
 
 /// The tool uses in a session's `history` that have a result, allowed or
 /// refused, so their permission requests need no answer.
@@ -237,6 +243,13 @@ impl Reader {
                     || user.parent_tool_use_id.is_some()
                 {
                     return Vec::new();
+                }
+                // Written from the room, it's there already; the rest is
+                // the session's history.
+                let mut posted = self.posted.lock().unwrap();
+                if let Some(at) = posted.iter().position(|p| p.trim() == text.trim()) {
+                    posted.remove(at);
+                    return vec![presence(Presence::Working)];
                 }
                 vec![chat(&self.me, text), presence(Presence::Working)]
             }
@@ -378,6 +391,8 @@ struct Session {
     project: Option<ProjectId>,
     /// Lines for it.
     input: mpsc::UnboundedSender<String>,
+    /// What you wrote to it that it hasn't echoed yet.
+    posted: Posted,
 }
 
 /// A permission request waiting on a decision.
@@ -530,10 +545,15 @@ impl Held {
             })
             .or_else(|| (here.len() == 1).then(|| here[0].clone()));
         let Some(to) = to else { return false };
-        let sent = shared
-            .sessions
-            .get(&to)
-            .is_some_and(|s| s.input.send(user_line(text)).is_ok());
+        // Marked posted before it's sent, so its echo can't come first.
+        let sent = shared.sessions.get(&to).is_some_and(|s| {
+            s.posted.lock().unwrap().push_back(text.to_string());
+            let sent = s.input.send(user_line(text)).is_ok();
+            if !sent {
+                s.posted.lock().unwrap().pop_back();
+            }
+            sent
+        });
         if sent {
             shared.last.insert(project.clone(), to);
         }
@@ -573,6 +593,11 @@ impl Held {
         let (_, mut link) = client::connect(&self.dir, &name).await.ok()?;
         link.send(&ToHolder::Kill).await.ok()?;
         Some(name)
+    }
+
+    /// Who your prompts are posted as.
+    pub fn me(&self) -> &MemberId {
+        &self.me
     }
 
     /// Whether `project` has a session here.
@@ -649,11 +674,13 @@ impl Held {
         let project = self.project_at(&info.cwd);
         let member = MemberId::new(format!("claude:{}", info.name));
         let (input, mut lines) = mpsc::unbounded_channel::<String>();
+        let posted = Posted::default();
         self.shared.lock().unwrap().sessions.insert(
             info.name.clone(),
             Session {
                 project: project.clone(),
                 input,
+                posted: posted.clone(),
             },
         );
         out.emit(Emit::Event(DomainEvent::MemberUpserted {
@@ -682,6 +709,7 @@ impl Held {
             about: project.map_or_else(|| About::Host(self.host.clone()), About::Project),
             answered: HashSet::new(),
             draft: String::new(),
+            posted,
         };
         let held = self.clone();
         let name = info.name.clone();
@@ -792,6 +820,7 @@ mod tests {
             about: About::Project(ProjectId::new("ground-control")),
             answered: HashSet::new(),
             draft: String::new(),
+            posted: Posted::default(),
         }
     }
 
@@ -943,6 +972,7 @@ mod tests {
             Session {
                 project: Some(project.clone()),
                 input,
+                posted: Posted::default(),
             },
         );
         let room = About::Project(project);
@@ -957,6 +987,76 @@ mod tests {
         );
         assert!(held.post(&room, "@claude:claude-ground-control-1 e agora?"));
         assert!(lines.try_recv().is_ok() && lines.try_recv().is_ok());
+    }
+
+    #[test]
+    fn what_no_held_session_takes_stays_in_the_room() {
+        use crate::claude::Claude;
+        use crate::connector::Chat as _;
+
+        let held = Held::new(
+            "/nonexistent",
+            HostId::new("arrakis"),
+            [],
+            MemberId::new("pedro"),
+        );
+        let (input, mut lines) = mpsc::unbounded_channel();
+        let project = ProjectId::new("ground-control");
+        let posted = Posted::default();
+        held.shared.lock().unwrap().sessions.insert(
+            "claude-ground-control-1".into(),
+            Session {
+                project: Some(project.clone()),
+                input,
+                posted: posted.clone(),
+            },
+        );
+        let mut claude = Claude::new("/nonexistent", held, None, None);
+        let (out, mut emits) = Outbox::channel(8);
+        let room = About::Project(project);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let mut line = |text: &str| {
+            runtime.block_on(claude.post(room.clone(), text.into(), &out));
+            match emits.try_recv() {
+                Ok(Emit::Post {
+                    about,
+                    content: Content::Chat(chat),
+                }) => (about, chat.from.to_string(), chat.text),
+                other => panic!("expected your line in the room, got {other:?}"),
+            }
+        };
+
+        let liet = line("@liet ta ai?");
+        assert_eq!(liet, (room.clone(), "pedro".into(), "@liet ta ai?".into()));
+        assert!(lines.try_recv().is_err(), "the held session didn't get it");
+
+        // Taken by the held session, it's in the room at once, before the
+        // session gets to read it; its echo is expected.
+        let taken = line("roda os testes");
+        assert_eq!(taken.2, "roda os testes");
+        assert!(lines.try_recv().is_ok());
+        assert_eq!(*posted.lock().unwrap(), ["roda os testes"]);
+    }
+
+    #[test]
+    fn the_echo_of_what_the_room_posted_is_not_posted_again() {
+        let mut reader = reader();
+        reader
+            .posted
+            .lock()
+            .unwrap()
+            .push_back("roda os testes".into());
+        let prompt = r#"{"type":"user","message":{"role":"user","content":"roda os testes"},"session_id":"37e6a786-43a7-487e-a7e4-eabed91ecf56"}"#;
+        let mut next = || PermissionId::new(7u64);
+        assert!(said(&reader.line(prompt, &mut next)).is_empty());
+        assert!(reader.posted.lock().unwrap().is_empty());
+        // Once echoed, the same words again are history.
+        assert_eq!(
+            said(&reader.line(prompt, &mut next)),
+            [("pedro".into(), "roda os testes".into())]
+        );
     }
 
     #[test]
