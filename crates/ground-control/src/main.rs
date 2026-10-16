@@ -30,6 +30,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 mod install;
+mod term;
 
 use clap::{Parser, ValueEnum};
 use color_eyre::Result;
@@ -258,6 +259,34 @@ enum Sub {
         /// The step, for agents that don't put it in the input (pi).
         event: Option<String>,
     },
+    /// Run a program kept by a holder of its own, outliving this command
+    /// and the app: `ground-control hold claude-1 -- claude`.
+    Hold {
+        /// The holder's name.
+        name: String,
+        /// Where the program runs. Default: here.
+        #[arg(long)]
+        cwd: Option<PathBuf>,
+        /// Columns, until someone attaches.
+        #[arg(long, default_value_t = 120)]
+        cols: u16,
+        /// Rows, until someone attaches.
+        #[arg(long, default_value_t = 40)]
+        rows: u16,
+        /// Be the holder, rather than start one (what `hold` runs).
+        #[arg(long, hide = true)]
+        inner: bool,
+        /// The program and its arguments.
+        #[arg(last = true, required = true)]
+        command: Vec<String>,
+    },
+    /// Show a held program in this terminal; `ctrl-\` detaches.
+    Attach {
+        /// The holder's name.
+        name: String,
+    },
+    /// List the held programs.
+    Terms,
     /// Hooks the agents on this machine into Ground Control.
     Hooks {
         /// What to do with them.
@@ -340,6 +369,22 @@ async fn main() -> Result<()> {
             }
             return Ok(());
         }
+        Some(Sub::Hold {
+            name,
+            cwd,
+            cols,
+            rows,
+            inner,
+            command,
+        }) => {
+            if *inner {
+                start_logging(args.log.clone());
+            }
+            let spec = term::spec(name.clone(), cwd.as_deref(), *cols, *rows, command.clone())?;
+            return term::hold(spec, *inner).await;
+        }
+        Some(Sub::Attach { name }) => return term::attach(name).await,
+        Some(Sub::Terms) => return term::list().await,
         None => {}
     }
     let log = start_logging(args.log.clone());

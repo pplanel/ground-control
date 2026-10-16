@@ -13,10 +13,11 @@ tracing-subscriber.workspace = true
 has-nerd-font.workspace = true
 gc-app.workspace = true
 gc-backend.workspace = true
+gc-term.workspace = true
 gc-ui.workspace = true
 ratatui.workspace = true
 crossterm.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["signal"] }
 futures.workspace = true
 clap.workspace = true
 color-eyre.workspace = true
