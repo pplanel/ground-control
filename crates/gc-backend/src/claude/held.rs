@@ -226,7 +226,12 @@ impl Reader {
             ClaudeOutput::User(user) => {
                 // Your prompts, echoed back; tool results stay out.
                 let text = texts(&user.message.content);
-                if text.is_empty() || user.is_meta == Some(true) {
+                // A subagent's prompt comes as a user message under the
+                // tool call that started it: Claude's words, not yours.
+                if text.is_empty()
+                    || user.is_meta == Some(true)
+                    || user.parent_tool_use_id.is_some()
+                {
                     return Vec::new();
                 }
                 vec![chat(&self.me, text), presence(Presence::Working)]
@@ -502,6 +507,14 @@ impl Held {
         let mentioned = here.iter().find(|name| {
             text.contains(&format!("@claude:{name}")) || text.contains(&format!("@{name}"))
         });
+        // A message that mentions someone else is theirs, not the room's
+        // default session's.
+        let names_someone = text
+            .split_whitespace()
+            .any(|word| word.starts_with('@') && word.len() > 1);
+        if mentioned.is_none() && names_someone {
+            return false;
+        }
         let to = mentioned
             .map(|name| (*name).clone())
             .or_else(|| {
@@ -909,5 +922,42 @@ mod tests {
             [("claude:c1".into(), "O crate é gc-term.".into())]
         );
         assert_eq!(typed(effects), [""], "the draft goes as the message lands");
+    }
+
+    #[test]
+    fn a_message_for_someone_else_is_not_the_default_sessions() {
+        let held = Held::new(
+            "/nonexistent",
+            HostId::new("arrakis"),
+            [],
+            MemberId::new("pedro"),
+        );
+        let (input, mut lines) = mpsc::unbounded_channel();
+        let project = ProjectId::new("ground-control");
+        held.shared.lock().unwrap().sessions.insert(
+            "claude-ground-control-1".into(),
+            Session {
+                project: Some(project.clone()),
+                input,
+            },
+        );
+        let room = About::Project(project);
+        assert!(
+            !held.post(&room, "@liet ta ai?"),
+            "liet isn't a held session"
+        );
+        assert!(lines.try_recv().is_err());
+        assert!(
+            held.post(&room, "roda os testes"),
+            "no mention: the only session takes it"
+        );
+        assert!(held.post(&room, "@claude:claude-ground-control-1 e agora?"));
+        assert!(lines.try_recv().is_ok() && lines.try_recv().is_ok());
+    }
+
+    #[test]
+    fn a_subagents_prompt_is_not_yours() {
+        let line = r#"{"type":"user","message":{"role":"user","content":"Você é o subagente de índice 2."},"parent_tool_use_id":"toolu_7","session_id":"37e6a786-43a7-487e-a7e4-eabed91ecf56"}"#;
+        assert!(said(&effects(line)).is_empty());
     }
 }
