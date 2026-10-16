@@ -30,6 +30,7 @@ strum = { version = "0.28", features = ["derive"] }
 textwrap = "0.16"
 nerdle = "1"
 crokey = "1.5"
+nucleo-matcher = "0.3"
 ratatui-textarea = "0.9"
 has-nerd-font = "0.20260228"
 palette = "0.7"

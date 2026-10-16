@@ -94,6 +94,7 @@ impl Registry {
                     Intent::Help => &["help"],
                     Intent::Approve => &["approve"],
                     Intent::Deny => &["deny"],
+                    Intent::Switch => &["rooms"],
                     _ => &[],
                 };
                 Entry {

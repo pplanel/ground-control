@@ -234,6 +234,12 @@ impl Keymap {
                     "previous tab",
                     None,
                 ),
+                bind(
+                    vec![vec![key!(space)]],
+                    Intent::Switch,
+                    "find a room",
+                    Some("rooms"),
+                ),
                 bind(vec![vec![key!('?')]], Intent::Help, "keys", Some("keys")),
             ],
         }

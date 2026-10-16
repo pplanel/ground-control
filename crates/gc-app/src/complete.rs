@@ -8,15 +8,15 @@
 //! the round.
 //!
 //! - A line starting with `/` completes to a command of the registry,
-//!   connectors' included (`/gh r` → `/gh rerun`).
+//!   connectors' included (`/gh r` → `/gh rerun`, or fuzzily, `/gr`).
 //! - A word starting with `@` completes to a member's id, the name
 //!   mentions use: the open room's members, or everyone in the lobby.
-//!   It matches the id or the shown name, ignoring case.
+//!   It matches the id or the shown name, fuzzily and ignoring case.
 
 use gc_domain::room::Room;
 
 use crate::model::{Model, Screen};
-use crate::present;
+use crate::{fuzzy, present};
 
 /// A round of completion: where the completed text starts, and what it
 /// can become.
@@ -134,15 +134,18 @@ fn candidates(model: &Model) -> Option<(usize, String, Vec<Candidate>)> {
     (!candidates.is_empty()).then_some((start, typed, candidates))
 }
 
-/// The registry's commands that start with `typed`, each by its first
-/// name, in registry order.
+/// The registry's commands that match `typed`, fuzzily, best first, each
+/// by its first name.
 fn commands(model: &Model, typed: &str) -> Vec<Candidate> {
-    model
+    let names = model
         .registry
         .entries()
         .iter()
         .filter_map(|e| e.commands.first())
-        .filter(|c| c.starts_with(typed))
+        .map(|c| (c.clone(), c.clone()))
+        .collect();
+    fuzzy::rank(typed, names)
+        .into_iter()
         .map(|c| Candidate {
             text: format!("{c} "),
             label: format!("/{c}"),
@@ -150,8 +153,9 @@ fn commands(model: &Model, typed: &str) -> Vec<Candidate> {
         .collect()
 }
 
-/// The members to mention that match `typed`: the open room's in the
-/// order the room lists them, or everyone's from the lobby; never me.
+/// The members to mention that match `typed` by id or shown name,
+/// fuzzily, best first: the open room's, or everyone's from the lobby;
+/// never me.
 fn mentions(model: &Model, typed: &str) -> Vec<Candidate> {
     let ids = match &model.screen {
         Screen::Room(room @ (Room::Project(_) | Room::Direct(_))) => {
@@ -161,14 +165,17 @@ fn mentions(model: &Model, typed: &str) -> Vec<Candidate> {
             model.world.members().map(|m| m.id.clone()).collect()
         }
     };
-    let typed = typed.to_lowercase();
-    ids.into_iter()
+    let named = ids
+        .into_iter()
         .filter(|id| *id != model.me)
-        .filter(|id| {
-            let name = model.world.member(id).map(|m| m.name.to_lowercase());
-            id.to_string().to_lowercase().starts_with(&typed)
-                || name.is_some_and(|n| n.starts_with(&typed))
+        .map(|id| {
+            let name = model.world.member(&id).map(|m| m.name.clone());
+            let text = format!("{id} {}", name.unwrap_or_default());
+            (id, text)
         })
+        .collect();
+    fuzzy::rank(typed, named)
+        .into_iter()
         .map(|id| Candidate {
             text: format!("{id} "),
             label: format!("@{id}"),

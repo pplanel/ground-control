@@ -9,6 +9,7 @@ repository.workspace = true
 [dependencies]
 ratatui-textarea.workspace = true
 crokey.workspace = true
+nucleo-matcher.workspace = true
 jiff.workspace = true
 gc-domain.workspace = true
 gc-ui.workspace = true

@@ -1000,3 +1000,54 @@ async fn each_tab_120x36() {
         insta::assert_snapshot!(format!("tab_{name}_120x36"), render(&m, 120, 36));
     }
 }
+
+fn key_code(model: &mut Model, code: KeyCode) {
+    update(model, Msg::Key(KeyEvent::from(code)));
+}
+
+#[test]
+fn space_opens_the_switcher_and_enter_goes_to_the_best_match() {
+    let mut m = lobby(120, 36);
+    press(&mut m, " ");
+    assert!(m.switcher_open());
+    press(&mut m, "cm");
+    key_code(&mut m, KeyCode::Enter);
+    assert!(!m.switcher_open());
+    assert_eq!(m.screen(), &Screen::Room(project("claude-mesh")));
+}
+
+#[test]
+fn the_switcher_offers_new_direct_conversations() {
+    let mut m = lobby(120, 36);
+    press(&mut m, " duncan");
+    key_code(&mut m, KeyCode::Enter);
+    let duncan =
+        gc_backend::domain::room::DirectId::between(fixtures::me(), MemberId::new("duncan"));
+    assert_eq!(m.screen(), &Screen::Room(Room::Direct(duncan)));
+}
+
+#[test]
+fn esc_closes_the_switcher_where_you_were_and_keys_move_the_selection() {
+    let mut m = lobby(120, 36);
+    press(&mut m, " ");
+    key_code(&mut m, KeyCode::Down);
+    key_code(&mut m, KeyCode::Down);
+    key_code(&mut m, KeyCode::Up);
+    key_code(&mut m, KeyCode::Enter);
+    assert_eq!(
+        m.screen(),
+        &Screen::Room(project("claude-mesh")),
+        "the second room in navigator order"
+    );
+    press(&mut m, " zzz");
+    key_code(&mut m, KeyCode::Esc);
+    assert!(!m.switcher_open());
+    assert_eq!(m.screen(), &Screen::Room(project("claude-mesh")));
+}
+
+#[test]
+fn switcher_120x36() {
+    let mut m = lobby(120, 36);
+    press(&mut m, " gro");
+    insta::assert_snapshot!(render(&m, 120, 36));
+}

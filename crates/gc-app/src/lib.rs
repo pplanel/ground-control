@@ -17,12 +17,14 @@
 
 mod columns;
 mod complete;
+mod fuzzy;
 mod lobby;
 mod model;
 pub mod nav;
 mod present;
 mod registry;
 mod room;
+mod switcher;
 mod update;
 mod view;
 

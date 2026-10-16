@@ -9,12 +9,13 @@ use ratatui::widgets::Block;
 use gc_ui::command_bar::{self, CommandBar};
 use gc_ui::help::KeyHelp;
 use gc_ui::hints::HintBar;
+use gc_ui::switcher::Switcher as SwitcherBox;
 use gc_ui::wildmenu::Wildmenu;
 
 use crate::model::{Mode, Model, Screen, Status};
 use crate::nav::sequence_label;
-use crate::present;
 use crate::{lobby, room};
+use crate::{present, switcher};
 
 /// Draws the whole screen for `model`.
 pub fn view(model: &Model, frame: &mut Frame) {
@@ -39,6 +40,16 @@ pub fn view(model: &Model, frame: &mut Frame) {
     }
     render_bar(model, frame, bar);
     bottom_line(model, frame, bottom);
+    if let Some(open) = &model.switcher {
+        let rows: Vec<_> = switcher::matches(model, &open.query)
+            .into_iter()
+            .map(|(_, row)| row)
+            .collect();
+        frame.render_widget(
+            SwitcherBox::new(&open.query, &rows, open.selected, theme),
+            frame.area(),
+        );
+    }
     if model.help {
         let rows = present::help(&model.registry);
         frame.render_widget(KeyHelp::new(&rows, theme), frame.area());

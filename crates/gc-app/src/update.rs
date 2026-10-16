@@ -18,6 +18,7 @@ use crate::model::{Mode, Model, Screen, Status};
 use crate::nav::{Direction, Intent, Panel, Resolution, step};
 use crate::present;
 use crate::registry::Run;
+use crate::switcher::{self, Switcher};
 
 /// Something that happened, for [`update`] to react to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,6 +70,12 @@ pub enum Effect {
 pub fn update(model: &mut Model, msg: Msg) -> Vec<Effect> {
     match msg {
         Msg::Key(key) if is_interrupt(key) => vec![Effect::Quit],
+        Msg::Key(key) if model.switcher.is_some() => {
+            if let Some(room) = switcher::key(model, key) {
+                open_room(model, room);
+            }
+            vec![]
+        }
         Msg::Key(key) => match model.mode {
             Mode::Normal => normal(model, key),
             Mode::Insert => insert(model, key),
@@ -267,6 +274,11 @@ fn act(model: &mut Model, intent: Intent, origin: Origin) -> Vec<Effect> {
         Intent::Quit => return vec![Effect::Quit],
         Intent::Approve => return decide(model, Decision::Approve, origin),
         Intent::Deny => return decide(model, Decision::Deny, origin),
+        Intent::Switch => {
+            model.status = None;
+            model.mode = Mode::Normal;
+            model.switcher = Some(Switcher::default());
+        }
         Intent::NextTab => step_tab(model, true),
         Intent::PreviousTab => step_tab(model, false),
         Intent::NextPending => jump_to_pending(model, true),

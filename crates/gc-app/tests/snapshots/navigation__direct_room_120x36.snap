@@ -1,6 +1,6 @@
 ---
 source: crates/gc-app/tests/navigation.rs
-assertion_line: 376
+assertion_line: 377
 expression: "render(&m, 120, 36)"
 ---
 "                                                                                                                        "
@@ -38,4 +38,4 @@ expression: "render(&m, 120, 36)"
 "╭ @Ana ────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮"
 "│ ❯  i to write · / for a command                                                                                      │"
 "╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
-"                                       j/down move · enter open · ctrl-h/ctrl-w h panes · i write · / : command · ? keys"
+"                         j/down move · enter open · ctrl-h/ctrl-w h panes · i write · / : command · space rooms · ? keys"

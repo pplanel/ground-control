@@ -17,6 +17,7 @@ use ratatui_textarea::TextArea;
 use crate::complete::Completion;
 use crate::nav::{self, Panel};
 use crate::registry::Registry;
+use crate::switcher::Switcher;
 
 /// Which vim mode the app is in.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -86,6 +87,8 @@ pub struct Model {
     pub(crate) screen: Screen,
     /// Whether the keys overlay is open.
     pub(crate) help: bool,
+    /// The room switcher, while it is open.
+    pub(crate) switcher: Option<Switcher>,
 }
 
 impl Model {
@@ -118,6 +121,7 @@ impl Model {
             selected_member: None,
             screen: Screen::default(),
             help: false,
+            switcher: None,
         }
     }
 
@@ -209,6 +213,11 @@ impl Model {
     /// Whether the keys overlay is open.
     pub fn help_open(&self) -> bool {
         self.help
+    }
+
+    /// Whether the room switcher is open.
+    pub fn switcher_open(&self) -> bool {
+        self.switcher.is_some()
     }
 
     /// The project an action runs on: the open project room's, or in the

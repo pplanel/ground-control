@@ -55,11 +55,13 @@ pub enum Intent {
     NextTab,
     /// Show the room's previous tab.
     PreviousTab,
+    /// Open the room switcher.
+    Switch,
 }
 
 impl Intent {
     /// Every intent, in the order help lists them.
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 21] = [
         Self::Down,
         Self::Up,
         Self::Top,
@@ -80,6 +82,7 @@ impl Intent {
         Self::PreviousPending,
         Self::NextTab,
         Self::PreviousTab,
+        Self::Switch,
     ];
 
     /// Its action's name, `core.` and what it does.
@@ -112,6 +115,7 @@ impl Intent {
             Self::PreviousPending => "pending.previous",
             Self::NextTab => "tab.next",
             Self::PreviousTab => "tab.previous",
+            Self::Switch => "switch",
         };
         ActionId::new(format!("core.{name}"))
     }
