@@ -1,7 +1,7 @@
 //! The mock's connectors: who replies in the chat and when, CI re-runs,
 //! and how what they emit is stamped.
 
-use gc_backend::connector::{AnyConnector, Emit, Stamper, Timed};
+use gc_backend::connector::{AnyConnector, Connector, Emit, Stamper, Timed};
 use gc_backend::domain::action::Context;
 use gc_backend::domain::command::Command;
 use gc_backend::domain::event::DomainEvent;
@@ -234,4 +234,11 @@ fn ids_of_other_connectors_or_unknown_actions_are_ignored() {
         assert!(github.handle(&invoke(id)).is_empty(), "{id}");
     }
     assert!(!github.handle(&invoke("github.ci.rerun")).is_empty());
+}
+
+#[test]
+fn only_the_chat_connector_has_the_chat_capability() {
+    assert!(MockGithub::default().chat().is_none());
+    let mut chat = Responder::new(fixtures::me(), &fixtures::events(now()));
+    assert!(chat.chat().is_some());
 }

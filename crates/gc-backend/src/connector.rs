@@ -14,6 +14,10 @@
 //! gets a variant, already parsed. Both are exhaustive `match`es, so an
 //! action can't be offered without being handled, or the other way round.
 //!
+//! What a connector is, beyond its actions, it says through capability
+//! accessors that answer `None` by default: a chat connector returns
+//! itself from [`Connector::chat`] and implements [`Chat`].
+//!
 //! ```
 //! use gc_backend::connector::{Actions, Connector, Spec, Timed};
 //! use gc_domain::action::{Context, Scope};
@@ -126,11 +130,19 @@ pub trait Connector {
     /// What follows `action`, run in `context`, in the order it happens.
     fn invoke(&mut self, action: Self::Action, context: &Context) -> Vec<Timed>;
 
-    /// What follows something written in the bar. Only a chat connector
-    /// answers; the rest keep this default and ignore it.
-    fn post(&mut self, _about: &About, _text: &str) -> Vec<Timed> {
-        Vec::new()
+    /// This connector as a [`Chat`], if it is one; by default it isn't.
+    /// Capabilities like this one let the app (and other connectors) ask
+    /// what a plugged connector can do.
+    fn chat(&mut self) -> Option<&mut dyn Chat> {
+        None
     }
+}
+
+/// The capability of carrying what is written in the bar: posting it,
+/// and whatever follows, such as replies.
+pub trait Chat {
+    /// What follows `text` posted in `about`, in the order it happens.
+    fn post(&mut self, about: &About, text: &str) -> Vec<Timed>;
 }
 
 /// No actions, for a connector that offers none.
@@ -203,7 +215,10 @@ impl<C: Connector> AnyConnector for C {
 
     fn handle(&mut self, command: &Command) -> Vec<Timed> {
         match command {
-            Command::Post { about, text } => self.post(about, text),
+            Command::Post { about, text } => self
+                .chat()
+                .map(|chat| chat.post(about, text))
+                .unwrap_or_default(),
             Command::Invoke { action, context } => {
                 let id = action.to_string();
                 let parsed = id

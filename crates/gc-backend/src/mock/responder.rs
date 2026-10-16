@@ -6,11 +6,11 @@ use gc_domain::action::Context;
 use gc_domain::event::DomainEvent;
 use gc_domain::id::{MemberId, ProjectId};
 use gc_domain::member::{AgentRole, Member, Presence};
-use gc_domain::message::{About, Chat, Content, mentions};
+use gc_domain::message::{self, About, Content, mentions};
 use jiff::SignedDuration;
 use textwrap::{Options, WordSplitter};
 
-use crate::connector::{Connector, Emit, NoActions, Timed};
+use crate::connector::{Chat, Connector, Emit, NoActions, Timed};
 
 /// When an agent starts working on a message, after it is posted.
 const PICKUP: SignedDuration = SignedDuration::from_millis(300);
@@ -37,7 +37,7 @@ const QUOTE_WIDTH: usize = 40;
 ///   mouths.
 ///
 /// ```
-/// use gc_backend::connector::{Connector, Emit};
+/// use gc_backend::connector::{Chat, Emit};
 /// use gc_backend::mock::{Responder, fixtures};
 /// use gc_domain::id::{MemberId, ProjectId};
 /// use gc_domain::message::About;
@@ -45,7 +45,8 @@ const QUOTE_WIDTH: usize = 40;
 /// let now = "2026-10-16T12:00:00Z".parse().unwrap();
 /// let mut chat = Responder::new(fixtures::me(), &fixtures::events(now));
 /// let about = About::Project(ProjectId::new("ground-control"));
-/// let authors: Vec<_> = Connector::post(&mut chat, &about, "@liet run the tests")
+/// let authors: Vec<_> = chat
+///     .post(&about, "@liet run the tests")
 ///     .into_iter()
 ///     .filter_map(|t| match t.emit {
 ///         Emit::Post { content, .. } => content.author().cloned(),
@@ -222,6 +223,12 @@ impl Connector for Responder {
         match action {}
     }
 
+    fn chat(&mut self) -> Option<&mut dyn Chat> {
+        Some(self)
+    }
+}
+
+impl Chat for Responder {
     fn post(&mut self, about: &About, text: &str) -> Vec<Timed> {
         self.answer(about, text)
     }
@@ -231,7 +238,7 @@ impl Connector for Responder {
 fn chat(about: &About, from: MemberId, text: String) -> Emit {
     Emit::Post {
         about: about.clone(),
-        content: Content::Chat(Chat {
+        content: Content::Chat(message::Chat {
             from,
             mentions: mentions(&text),
             text,
