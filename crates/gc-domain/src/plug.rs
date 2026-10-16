@@ -1,0 +1,19 @@
+//! How a plugged connector looks to the app.
+
+use crate::action::{ActionSpec, Capabilities};
+use crate::signal::SignalSpec;
+
+/// A connector as the app sees it: its name, the actions it offers, the
+/// signals it keeps, and what it can do beyond them. The app registers
+/// it when the connector is plugged.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Plug {
+    /// Its name, such as `github`.
+    pub name: String,
+    /// Its actions, with their full ids (`github.ci.rerun`).
+    pub actions: Vec<ActionSpec>,
+    /// Its signals, with their full ids (`github.ci`).
+    pub signals: Vec<SignalSpec>,
+    /// What it can do beyond its actions.
+    pub capabilities: Capabilities,
+}

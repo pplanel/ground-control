@@ -8,7 +8,7 @@
 use std::time::Duration;
 
 use gc_backend::connector::{
-    Change, Emit, Outbox, Plug, Plugged, Stamper, Timed, spawn, spawn_chat,
+    Change, Emit, Outbox, Plugged, Stamper, Timed, describe, describe_chat, spawn, spawn_chat,
 };
 use gc_backend::domain::action::Context;
 use gc_backend::domain::command::Command;
@@ -17,6 +17,7 @@ use gc_backend::domain::id::{ActionId, MemberId, MessageId, ProjectId};
 use gc_backend::domain::member::Presence;
 use gc_backend::domain::message::{About, Content};
 use gc_backend::domain::room::DirectId;
+use gc_backend::domain::signal::{Subject, Value};
 use gc_backend::mock::{MockGithub, MockMesh, PACE, Responder, fixtures};
 use jiff::Timestamp;
 use pretty_assertions::assert_eq;
@@ -51,7 +52,7 @@ fn authors(timeline: &[Timed]) -> Vec<String> {
 }
 
 /// What `emit` is, in a few words.
-fn describe(emit: Emit) -> String {
+fn show(emit: Emit) -> String {
     match emit {
         Emit::Post { content, .. } => match content {
             Content::Chat(chat) => format!("{}: {}", chat.from, chat.text),
@@ -62,9 +63,26 @@ fn describe(emit: Emit) -> String {
         | Emit::Event(DomainEvent::PresenceChanged {
             member, presence, ..
         }) => format!("{member} {presence:?}"),
-        Emit::Change(Change::Ci { project, ci })
-        | Emit::Event(DomainEvent::CiChanged { project, ci, .. }) => {
-            format!("{project} ci {ci:?}")
+        Emit::Change(Change::Signal {
+            subject,
+            signal,
+            value,
+        })
+        | Emit::Event(DomainEvent::Signal {
+            subject,
+            signal,
+            value,
+            ..
+        }) => {
+            let about = match subject {
+                Subject::Project(id) => id.to_string(),
+                other => format!("{other:?}"),
+            };
+            let value = match value {
+                Value::Status { text, .. } | Value::Text(text) => text,
+                Value::Count(n) => n.to_string(),
+            };
+            format!("{about} {signal} {value}")
         }
         Emit::Event(DomainEvent::Snapshot(_)) => "snapshot".into(),
         Emit::Event(other) => format!("{other:?}"),
@@ -75,7 +93,7 @@ fn describe(emit: Emit) -> String {
 fn steps(timeline: Vec<Timed>) -> Vec<String> {
     timeline
         .into_iter()
-        .map(|t| format!("{}ms {}", t.after.as_millis(), describe(t.emit)))
+        .map(|t| format!("{}ms {}", t.after.as_millis(), show(t.emit)))
         .collect()
 }
 
@@ -84,11 +102,7 @@ fn steps(timeline: Vec<Timed>) -> Vec<String> {
 async fn record(seen: &mut Receiver<Emit>, start: Instant) -> Vec<String> {
     let mut steps = Vec::new();
     while let Ok(Some(emit)) = tokio::time::timeout(Duration::from_secs(30), seen.recv()).await {
-        steps.push(format!(
-            "{}ms {}",
-            start.elapsed().as_millis(),
-            describe(emit)
-        ));
+        steps.push(format!("{}ms {}", start.elapsed().as_millis(), show(emit)));
     }
     steps
 }
@@ -210,9 +224,9 @@ async fn github_reruns_ci_and_reports_it_in_the_project() {
     assert_eq!(
         record(&mut seen, start).await,
         [
-            "0ms claude-mesh ci Running",
+            "0ms claude-mesh github.ci running",
             "0ms event: #39 re-run started",
-            "4000ms claude-mesh ci Passing",
+            "4000ms claude-mesh github.ci passing",
             "4000ms event: #39 cargo test passed",
         ]
     );
@@ -268,7 +282,7 @@ async fn the_mesh_reports_the_world_then_agents_come_and_go_on_their_own() {
     let mut steps = Vec::new();
     for _ in 0..3 {
         let emit = seen.recv().await.expect("the mesh keeps going");
-        steps.push(format!("{}s {}", start.elapsed().as_secs(), describe(emit)));
+        steps.push(format!("{}s {}", start.elapsed().as_secs(), show(emit)));
     }
     let pace = PACE.as_secs();
     assert_eq!(
@@ -282,16 +296,23 @@ async fn the_mesh_reports_the_world_then_agents_come_and_go_on_their_own() {
 }
 
 #[test]
-fn a_plug_describes_actions_and_capabilities() {
-    let github = Plug::of(&MockGithub::default());
+fn a_plug_describes_actions_signals_and_capabilities() {
+    let github = describe(&MockGithub::default());
     let ids: Vec<String> = github.actions.iter().map(|s| s.id.to_string()).collect();
     assert_eq!(ids, ["github.ci.rerun"]);
     assert_eq!(github.actions[0].command.as_deref(), Some("gh rerun"));
     assert_eq!(github.actions[0].keys.as_deref(), Some("g a r"));
     assert!(!github.capabilities.chat);
+    let signals: Vec<_> = github
+        .signals
+        .iter()
+        .map(|s| (s.id.to_string(), s.label.as_str(), s.on_card))
+        .collect();
+    assert_eq!(signals, [("github.ci".to_string(), "ci", true)]);
 
-    let chat = Plug::of_chat(&responder());
+    let chat = describe_chat(&responder());
     assert!(chat.actions.is_empty(), "the chat offers no actions");
+    assert!(chat.signals.is_empty(), "and keeps no signals");
     assert!(chat.capabilities.chat);
 }
 

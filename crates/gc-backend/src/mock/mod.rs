@@ -12,6 +12,6 @@ mod github;
 mod mesh;
 mod responder;
 
-pub use github::{Github, MockGithub};
+pub use github::{CiState, Github, GithubSignal, MockGithub};
 pub use mesh::{MockMesh, PACE};
 pub use responder::Responder;

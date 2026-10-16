@@ -1,6 +1,6 @@
 //! Facts that change the world. Backends produce them; [`World`] folds them.
 //!
-//! Facts about state (a machine, a project, a member, a presence, CI) say
+//! Facts about state (a machine, a project, a member, a presence, a signal) say
 //! when they were true, so the world keeps the latest whatever order they
 //! arrive in.
 //!
@@ -9,11 +9,12 @@
 use jiff::Timestamp;
 
 use crate::host::Host;
-use crate::id::{MemberId, MessageId, PermissionId, ProjectId};
+use crate::id::{MemberId, MessageId, PermissionId, ProjectId, SignalId};
 use crate::member::{Member, Presence};
 use crate::message::{Decision, Message};
-use crate::project::{CiState, Project};
+use crate::project::Project;
 use crate::room::Room;
+use crate::signal::{Subject, Value};
 use crate::world::World;
 
 /// Something that happened.
@@ -36,13 +37,14 @@ pub enum DomainEvent {
         /// When this was true.
         at: Timestamp,
     },
-    /// A project's CI moved on. Separate from [`DomainEvent::ProjectUpserted`]
-    /// so that CI's source changes only what it owns.
-    CiChanged {
-        /// The project.
-        project: ProjectId,
-        /// Its latest run's state.
-        ci: CiState,
+    /// A connector's signal has a new value.
+    Signal {
+        /// What it is about.
+        subject: Subject,
+        /// Which signal.
+        signal: SignalId,
+        /// Its value.
+        value: Value,
         /// When this was true.
         at: Timestamp,
     },

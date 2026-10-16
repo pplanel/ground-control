@@ -38,7 +38,7 @@ pub(crate) fn render(model: &Model, frame: &mut Frame, area: Rect) {
 /// Projects as cards, then the views across them, then direct rooms, as
 /// one list that scrolls to keep the selection in view.
 fn render_rooms(model: &Model, frame: &mut Frame, area: Rect) {
-    let sections = present::navigator(&model.world, &model.me);
+    let sections = present::navigator(&model.world, &model.me, &model.signals);
     let selected = model.selected_room.as_ref().and_then(|room| {
         present::room_order(&model.world, &model.me)
             .iter()

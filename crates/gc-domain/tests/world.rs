@@ -2,14 +2,15 @@
 
 use gc_domain::event::DomainEvent;
 use gc_domain::host::Host;
-use gc_domain::id::{HostId, MemberId, MessageId, PermissionId, ProjectId};
+use gc_domain::id::{HostId, MemberId, MessageId, PermissionId, ProjectId, SignalId};
 use gc_domain::member::{Agent, AgentRole, Member, MemberKind, Presence};
 use gc_domain::message::{
     About, Chat, Content, Decision, Event, Level, Message, PermissionRequest, PermissionState,
     Source,
 };
-use gc_domain::project::{CiState, Project};
+use gc_domain::project::Project;
 use gc_domain::room::{DirectId, Room};
+use gc_domain::signal::{Subject, Tone, Value};
 use gc_domain::world::World;
 use jiff::Timestamp;
 use pretty_assertions::assert_eq;
@@ -144,6 +145,29 @@ fn at(minute: u32) -> Timestamp {
     format!("2026-10-16T12:{minute:02}:00Z").parse().unwrap()
 }
 
+fn status(tone: Tone, text: &str) -> Value {
+    Value::Status {
+        tone,
+        text: text.into(),
+    }
+}
+
+/// GitHub's CI for ground-control, as the signal it reports.
+fn ci(text: &str, minute: u32) -> DomainEvent {
+    let tone = match text {
+        "passing" => Tone::Good,
+        "running" => Tone::Busy,
+        "failing" => Tone::Bad,
+        _ => Tone::Quiet,
+    };
+    DomainEvent::Signal {
+        subject: Subject::Project(gc()),
+        signal: SignalId::new("github.ci"),
+        value: status(tone, text),
+        at: at(minute),
+    }
+}
+
 fn agent(presence: Presence) -> Member {
     Member {
         id: liet(),
@@ -214,23 +238,22 @@ fn the_fact_true_latest_wins_whatever_arrives_last() {
 fn a_change_that_arrives_before_what_it_changes_is_kept() {
     let w = world([
         presence(liet(), Presence::Waiting, 5),
-        DomainEvent::CiChanged {
-            project: gc(),
-            ci: CiState::Failing,
-            at: at(5),
-        },
+        ci("failing", 5),
         upsert(agent(Presence::Idle), 1),
         DomainEvent::ProjectUpserted {
             project: Project {
                 id: gc(),
                 branch: Some("main".into()),
-                ci: CiState::Passing,
             },
             at: at(1),
         },
     ]);
     assert_eq!(presence_of(&w, &liet()), Some(Presence::Waiting));
-    assert_eq!(w.project(&gc()).map(|p| p.ci), Some(CiState::Failing));
+    assert_eq!(
+        w.signal(&Subject::Project(gc()), &SignalId::new("github.ci")),
+        Some(&status(Tone::Bad, "failing"))
+    );
+    assert!(w.project(&gc()).is_some());
 }
 
 #[test]
@@ -336,7 +359,6 @@ fn a_snapshot_merges_as_its_parts_would() {
         project: Project {
             id: ProjectId::new("claude-mesh"),
             branch: None,
-            ci: CiState::Failing,
         },
         at: at(0),
     };
@@ -370,20 +392,11 @@ fn many_events() -> Vec<DomainEvent> {
             project: Project {
                 id: gc(),
                 branch: Some("main".into()),
-                ci: CiState::Passing,
             },
             at: at(0),
         },
-        DomainEvent::CiChanged {
-            project: gc(),
-            ci: CiState::Running,
-            at: at(3),
-        },
-        DomainEvent::CiChanged {
-            project: gc(),
-            ci: CiState::Failing,
-            at: at(3),
-        },
+        ci("running", 3),
+        ci("failing", 3),
         upsert(agent(Presence::Idle), 0),
         upsert(human(), 0),
         presence(liet(), Presence::Working, 2),

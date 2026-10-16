@@ -1,7 +1,7 @@
 //! Projects as cards: what each one is up to, at a glance.
 
 use gc_domain::member::Presence;
-use gc_domain::project::CiState;
+use gc_domain::signal::Tone;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span, Text};
 use unicode_width::UnicodeWidthStr;
@@ -18,15 +18,17 @@ use crate::theme::Theme;
 ///   ● Duncan ● tail-fix
 /// ```
 ///
-/// The first line carries the CI marker, the name (bright while something
-/// is unread) and the badges; then the branch, then each agent with its
+/// The first line carries the status marker (the tone of the signal
+/// cards lead with, such as CI), the name (bright while something is
+/// unread) and the badges; then the branch, then each agent with its
 /// presence. A card is always three lines, so cards line up.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectCard {
     /// The project's name.
     pub name: String,
-    /// Its latest CI run.
-    pub ci: CiState,
+    /// The tone of the signal cards lead with, such as CI; quiet when no
+    /// plugged connector says.
+    pub status: Tone,
     /// The branch checked out, if known.
     pub branch: Option<String>,
     /// The agents working on it, with what each is doing.
@@ -87,7 +89,7 @@ impl ProjectCard {
             .add_modifier(Modifier::BOLD);
         let gap = width.saturating_sub(2 + name.width() + badges_width);
         let mut spans = vec![
-            self.ci.span(theme),
+            self.status.span(theme),
             Span::raw(" "),
             Span::styled(name, name_style),
             Span::raw(" ".repeat(gap)),

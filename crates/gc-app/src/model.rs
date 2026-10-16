@@ -2,9 +2,11 @@
 
 use crokey::KeyCombination;
 use gc_domain::World;
-use gc_domain::action::{ActionSpec, Capabilities};
+use gc_domain::action::Capabilities;
 use gc_domain::id::{MemberId, MessageId, ProjectId};
+use gc_domain::plug::Plug;
 use gc_domain::room::Room;
+use gc_domain::signal::SignalSpec;
 use gc_ui::Theme;
 use gc_ui::logo::Logo;
 use jiff::Timestamp;
@@ -58,6 +60,8 @@ pub struct Model {
     pub(crate) registry: Registry,
     /// What the plugged connectors can do, together.
     pub(crate) capabilities: Capabilities,
+    /// The signals the plugged connectors keep, in the order plugged.
+    pub(crate) signals: Vec<SignalSpec>,
     /// The command bar's input.
     pub(crate) bar: TextArea<'static>,
     /// A round of Tab completion under way in the bar.
@@ -90,6 +94,7 @@ impl Model {
             status: None,
             registry: Registry::core(),
             capabilities: Capabilities::default(),
+            signals: Vec::new(),
             bar: TextArea::default(),
             completion: None,
             pending: Vec::new(),
@@ -103,16 +108,18 @@ impl Model {
         }
     }
 
-    /// Registers a connector's actions, so their commands and keys work
-    /// and help lists them, and what it can do beyond them. Whatever
-    /// clashes with what is already there is left out and reported on the
-    /// bottom line.
-    pub fn plug(&mut self, connector: &str, actions: Vec<ActionSpec>, capabilities: Capabilities) {
-        self.capabilities.chat |= capabilities.chat;
-        let problems = self.registry.plug(actions);
+    /// Registers a plugged connector: its actions, so their commands and
+    /// keys work and help lists them; its signals, so the screens show
+    /// them; and what it can do. Whatever clashes with what is already
+    /// there is left out and reported on the bottom line.
+    pub fn plug(&mut self, plug: Plug) {
+        self.capabilities.chat |= plug.capabilities.chat;
+        self.signals.extend(plug.signals);
+        let problems = self.registry.plug(plug.actions);
         if !problems.is_empty() {
             self.status = Some(Status::Error(format!(
-                "{connector}: {}",
+                "{}: {}",
+                plug.name,
                 problems.join("; ")
             )));
         }

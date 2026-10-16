@@ -1,7 +1,7 @@
 //! A room's state at a glance: labelled values, each drawn by what it is.
 
 use gc_domain::member::Presence;
-use gc_domain::project::CiState;
+use gc_domain::signal::Value;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
@@ -16,7 +16,7 @@ use crate::theme::Theme;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StateRow {
     /// What the value is, such as `branch`.
-    pub label: &'static str,
+    pub label: String,
     /// The value, typed so the panel can style it.
     pub value: StateValue,
 }
@@ -27,8 +27,8 @@ pub struct StateRow {
 pub enum StateValue {
     /// Plain text.
     Text(String),
-    /// A CI state, with its marker.
-    Ci(CiState),
+    /// A connector's signal, drawn by what its value means.
+    Signal(Value),
     /// An agent's presence, with its marker.
     Presence(Presence),
     /// A count; in the attention color when it asks for action.
@@ -57,10 +57,16 @@ impl<'a> StatePanel<'a> {
         let theme = self.theme;
         match value {
             StateValue::Text(text) => vec![Span::styled(text.clone(), theme.text)],
-            StateValue::Ci(ci) => vec![
-                ci.span(theme),
-                Span::styled(format!(" {}", ci_word(*ci)), ci.style(theme)),
+            StateValue::Signal(Value::Status { tone, text }) => vec![
+                tone.span(theme),
+                Span::styled(format!(" {text}"), tone.style(theme)),
             ],
+            StateValue::Signal(Value::Count(n)) => {
+                vec![Span::styled(n.to_string(), theme.text)]
+            }
+            StateValue::Signal(Value::Text(text)) => {
+                vec![Span::styled(text.clone(), theme.text)]
+            }
             StateValue::Presence(p) => {
                 vec![
                     p.span(theme),
@@ -78,15 +84,6 @@ impl<'a> StatePanel<'a> {
                 vec![Span::styled(n.to_string(), style)]
             }
         }
-    }
-}
-
-fn ci_word(ci: CiState) -> &'static str {
-    match ci {
-        CiState::Unknown => "unknown",
-        CiState::Running => "running",
-        CiState::Passing => "passing",
-        CiState::Failing => "failing",
     }
 }
 

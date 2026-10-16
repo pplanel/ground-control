@@ -16,13 +16,17 @@
 
 use gc_domain::event::DomainEvent;
 use gc_domain::host::Host;
+use gc_domain::id::SignalId;
 use gc_domain::id::{HostId, MemberId, MessageId, PermissionId, ProjectId};
 use gc_domain::member::{Agent, AgentRole, Member, MemberKind, Presence};
 use gc_domain::message::{
     About, Chat, Content, Event, Level, Message, PermissionRequest, PermissionState, Source,
     mentions,
 };
-use gc_domain::project::{CiState, Project};
+use gc_domain::project::Project;
+use gc_domain::signal::Subject;
+
+use super::github::CiState;
 use gc_domain::room::{DirectId, Room};
 use gc_domain::world::World;
 use jiff::{SignedDuration, Timestamp};
@@ -101,8 +105,13 @@ pub fn events(now: Timestamp) -> Vec<DomainEvent> {
             project: Project {
                 id: ProjectId::new(project),
                 branch: Some(branch.into()),
-                ci,
             },
+            at: b.since,
+        });
+        b.push(DomainEvent::Signal {
+            subject: Subject::Project(ProjectId::new(project)),
+            signal: SignalId::new("github.ci"),
+            value: ci.value(),
             at: b.since,
         });
         let coordinator = format!("coord-{project}");

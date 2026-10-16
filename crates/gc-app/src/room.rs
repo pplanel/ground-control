@@ -46,7 +46,7 @@ pub(crate) fn render(model: &Model, room: &Room, frame: &mut Frame, area: Rect) 
     }
 
     if let Some(area) = placed.extra {
-        let rows = present::room_state(&model.world, room, &model.me);
+        let rows = present::room_state(&model.world, room, &model.me, &model.signals);
         let [title, panel] =
             Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(area);
         frame.render_widget(Section::new("State", theme), title);

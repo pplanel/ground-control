@@ -9,7 +9,7 @@ use gc_domain::id::MemberId;
 use gc_domain::member::Presence;
 use gc_domain::world::World;
 
-use crate::connector::{Change, Connector, Emit, NoActions, Outbox};
+use crate::connector::{Change, Connector, Emit, NoActions, NoSignals, Outbox};
 
 /// How long between two steps of the presence script.
 pub const PACE: Duration = Duration::from_secs(8);
@@ -57,6 +57,7 @@ impl MockMesh {
 
 impl Connector for MockMesh {
     type Action = NoActions;
+    type Signal = NoSignals;
 
     fn name(&self) -> &str {
         "mesh"

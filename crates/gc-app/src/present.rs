@@ -6,10 +6,11 @@
 //! both to draw and to move the selection, so the two can't disagree.
 
 use gc_domain::World;
-use gc_domain::id::{MemberId, MessageId};
+use gc_domain::id::{MemberId, MessageId, ProjectId};
 use gc_domain::member::{AgentRole, MemberKind, Presence};
 use gc_domain::message::{About, Content, Message};
 use gc_domain::room::Room;
+use gc_domain::signal::{SignalSpec, Subject, SubjectKind, Tone, Value};
 use gc_ui::feed::{Author, AuthorKind, FeedLine, FeedRow};
 use gc_ui::help::HelpRow;
 use gc_ui::hints::Hint;
@@ -44,8 +45,9 @@ pub(crate) fn message_order(world: &World, room: Option<&Room>) -> Vec<MessageId
         .collect()
 }
 
-/// The navigator's sections, built from [`room_order`].
-pub(crate) fn navigator(world: &World, me: &MemberId) -> Vec<NavSection> {
+/// The navigator's sections, built from [`room_order`]; project cards
+/// lead with the first of `signals` declared for cards.
+pub(crate) fn navigator(world: &World, me: &MemberId, signals: &[SignalSpec]) -> Vec<NavSection> {
     let mut sections = [
         ("Projects", Vec::new()),
         ("Rooms", Vec::new()),
@@ -58,13 +60,15 @@ pub(crate) fn navigator(world: &World, me: &MemberId) -> Vec<NavSection> {
             Room::Alerts => 1,
             Room::Direct(_) => 2,
         };
-        sections[section].entries.push(entry(world, me, &room));
+        sections[section]
+            .entries
+            .push(entry(world, me, signals, &room));
     }
     sections.into()
 }
 
 /// One room as the navigator shows it.
-fn entry(world: &World, me: &MemberId, room: &Room) -> NavEntry {
+fn entry(world: &World, me: &MemberId, signals: &[SignalSpec], room: &Room) -> NavEntry {
     let unread = world.unread(room, me).count();
     let needs_you = world.pending(Some(room)).count();
     match room {
@@ -81,7 +85,7 @@ fn entry(world: &World, me: &MemberId, room: &Room) -> NavEntry {
                 .collect();
             NavEntry::Project(ProjectCard {
                 name: id.to_string(),
-                ci: project.map(|p| p.ci).unwrap_or_default(),
+                status: card_tone(world, signals, id),
                 branch: project.and_then(|p| p.branch.clone()),
                 agents,
                 unread,
@@ -199,17 +203,37 @@ pub(crate) fn room_members(world: &World, room: &Room, me: &MemberId) -> Vec<Mem
         .collect()
 }
 
-/// What `room` is about, at a glance.
-pub(crate) fn room_state(world: &World, room: &Room, me: &MemberId) -> Vec<StateRow> {
+/// The tone of the first of `signals` declared for cards, about
+/// `project`; quiet when none is plugged or none has said yet.
+fn card_tone(world: &World, signals: &[SignalSpec], project: &ProjectId) -> Tone {
+    let subject = Subject::Project(project.clone());
+    signals
+        .iter()
+        .find(|spec| spec.on_card && spec.about == SubjectKind::Project)
+        .and_then(|spec| match world.signal(&subject, &spec.id) {
+            Some(Value::Status { tone, .. }) => Some(*tone),
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
+/// What `room` is about, at a glance; for a project, with every one of
+/// `signals` declared about projects.
+pub(crate) fn room_state(
+    world: &World,
+    room: &Room,
+    me: &MemberId,
+    signals: &[SignalSpec],
+) -> Vec<StateRow> {
     let unread = StateRow {
-        label: "unread",
+        label: "unread".into(),
         value: StateValue::Count {
             n: world.unread(room, me).count(),
             attention: false,
         },
     };
     let needs_you = StateRow {
-        label: "needs you",
+        label: "needs you".into(),
         value: StateValue::Count {
             n: world.pending(Some(room)).count(),
             attention: true,
@@ -226,17 +250,25 @@ pub(crate) fn room_state(world: &World, room: &Room, me: &MemberId) -> Vec<State
                 .filter_map(|m| m.agent())
                 .filter(|a| a.presence == Presence::Working)
                 .count();
-            vec![
+            let subject = Subject::Project(id.clone());
+            let signal_rows = signals
+                .iter()
+                .filter(|spec| spec.about == SubjectKind::Project)
+                .map(|spec| StateRow {
+                    label: spec.label.clone(),
+                    value: world
+                        .signal(&subject, &spec.id)
+                        .cloned()
+                        .map_or(StateValue::Text("—".into()), StateValue::Signal),
+                });
+            let mut rows = vec![StateRow {
+                label: "branch".into(),
+                value: StateValue::Text(branch),
+            }];
+            rows.extend(signal_rows);
+            rows.extend([
                 StateRow {
-                    label: "branch",
-                    value: StateValue::Text(branch),
-                },
-                StateRow {
-                    label: "ci",
-                    value: StateValue::Ci(project.map(|p| p.ci).unwrap_or_default()),
-                },
-                StateRow {
-                    label: "working",
+                    label: "working".into(),
                     value: StateValue::Count {
                         n: working,
                         attention: false,
@@ -244,12 +276,13 @@ pub(crate) fn room_state(world: &World, room: &Room, me: &MemberId) -> Vec<State
                 },
                 needs_you,
                 unread,
-            ]
+            ]);
+            rows
         }
         Room::Alerts => vec![
             needs_you,
             StateRow {
-                label: "alerts",
+                label: "alerts".into(),
                 value: StateValue::Count {
                     n: world.messages(room).count(),
                     attention: false,
@@ -266,7 +299,7 @@ pub(crate) fn room_state(world: &World, room: &Room, me: &MemberId) -> Vec<State
             };
             vec![
                 StateRow {
-                    label: "with",
+                    label: "with".into(),
                     value: with,
                 },
                 unread,

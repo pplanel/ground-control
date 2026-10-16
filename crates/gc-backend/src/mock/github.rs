@@ -3,11 +3,13 @@
 use gc_domain::action::{Context, Scope};
 use gc_domain::id::ProjectId;
 use gc_domain::message::{About, Content, Event, Level, Source};
-use gc_domain::project::CiState;
+use gc_domain::signal::{Subject, SubjectKind, Tone, Value};
 use jiff::SignedDuration;
 use strum::{Display, EnumString, VariantArray};
 
-use crate::connector::{Actions, Change, Connector, Emit, Outbox, Spec, Timed};
+use crate::connector::{
+    Actions, Change, Connector, Emit, Outbox, Signal, Signals, Spec, Timed, signal_id,
+};
 
 /// How long a run takes.
 const RUN_TIME: SignedDuration = SignedDuration::from_secs(4);
@@ -18,6 +20,52 @@ pub enum Github {
     /// Re-run the project's CI.
     #[strum(serialize = "ci.rerun")]
     RerunCi,
+}
+
+/// What the mock GitHub keeps about projects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Display, VariantArray)]
+pub enum GithubSignal {
+    /// The latest CI run on the checked-out branch.
+    #[strum(serialize = "ci")]
+    Ci,
+}
+
+impl Signals for GithubSignal {
+    fn spec(self) -> Signal {
+        match self {
+            GithubSignal::Ci => Signal::new("ci", SubjectKind::Project).on_card(),
+        }
+    }
+}
+
+/// Where a project's latest CI run stands: GitHub's notion, reported as
+/// the `github.ci` signal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CiState {
+    /// No run, or none known.
+    Unknown,
+    /// A run is in progress.
+    Running,
+    /// The latest run passed.
+    Passing,
+    /// The latest run failed.
+    Failing,
+}
+
+impl CiState {
+    /// The signal value it reports.
+    pub fn value(self) -> Value {
+        let (tone, text) = match self {
+            Self::Unknown => (Tone::Quiet, "unknown"),
+            Self::Running => (Tone::Busy, "running"),
+            Self::Passing => (Tone::Good, "passing"),
+            Self::Failing => (Tone::Bad, "failing"),
+        };
+        Value::Status {
+            tone,
+            text: text.into(),
+        }
+    }
 }
 
 impl Actions for Github {
@@ -51,10 +99,12 @@ impl MockGithub {
     fn rerun(&mut self, project: &ProjectId) -> Vec<Timed> {
         let run = self.next_run;
         self.next_run += 1;
-        let ci = |ci| {
-            Emit::Change(Change::Ci {
-                project: project.clone(),
-                ci,
+        let signal = signal_id(self, GithubSignal::Ci);
+        let ci = |ci: CiState| {
+            Emit::Change(Change::Signal {
+                subject: Subject::Project(project.clone()),
+                signal: signal.clone(),
+                value: ci.value(),
             })
         };
         let event = |text: String| Emit::Post {
@@ -79,6 +129,7 @@ impl MockGithub {
 
 impl Connector for MockGithub {
     type Action = Github;
+    type Signal = GithubSignal;
 
     fn name(&self) -> &str {
         "github"

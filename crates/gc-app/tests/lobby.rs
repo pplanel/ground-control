@@ -2,8 +2,9 @@
 //! Review snapshot changes with `cargo insta review`.
 
 use gc_app::{Effect, Mode, Model, Msg, Status, update, view};
+use gc_backend::connector::describe;
 use gc_backend::domain::DomainEvent;
-use gc_backend::mock::fixtures;
+use gc_backend::mock::{MockGithub, fixtures};
 use gc_ui::Theme;
 use jiff::Timestamp;
 use ratatui::Terminal;
@@ -19,8 +20,16 @@ fn empty() -> Model {
     Model::new(Theme::default(), "0.1.0", fixtures::me(), now())
 }
 
-/// A model that has received the fixture world.
+/// A model that has received the fixture world, with the mock GitHub
+/// plugged in, whose CI signal the project cards lead with.
 fn populated() -> Model {
+    let mut model = unplugged();
+    model.plug(describe(&MockGithub::default()));
+    model
+}
+
+/// The fixture world with no connector plugged.
+fn unplugged() -> Model {
     let mut model = empty();
     update(
         &mut model,
@@ -147,5 +156,28 @@ fn lobby_with_nerd_font_icons_160x48() {
         &mut model,
         Msg::Domain(DomainEvent::Snapshot(Box::new(fixtures::world(now())))),
     );
+    model.plug(describe(&MockGithub::default()));
     insta::assert_snapshot!(render(&model, 160, 48));
+}
+
+#[test]
+fn without_github_plugged_cards_have_no_ci_marker() {
+    let cards = |m: &Model| {
+        let screen = render(m, 120, 36);
+        let buffer = screen.buffer();
+        let row = |y: u16| {
+            (0..120)
+                .map(|x| buffer[(x, y)].symbol().to_string())
+                .collect::<String>()
+        };
+        (0..36)
+            .map(row)
+            .find(|line| line.contains("claude-mesh  "))
+            .expect("claude-mesh's card")
+    };
+    assert!(cards(&populated()).starts_with("  ✗ claude-mesh"));
+    assert!(
+        cards(&unplugged()).starts_with("  · claude-mesh"),
+        "the CI value is known, but no plugged connector declares it"
+    );
 }

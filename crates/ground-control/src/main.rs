@@ -122,7 +122,7 @@ async fn run(terminal: &mut DefaultTerminal, theme: Theme) -> Result<()> {
         spawn(MockGithub::default(), out),
     ];
     for Plugged { plug, .. } in &connectors {
-        model.plug(&plug.name, plug.actions.clone(), plug.capabilities);
+        model.plug(plug.clone());
     }
     let mut stamper = Stamper::default();
     let size = terminal.size()?;

@@ -2,11 +2,11 @@
 //!
 //! Widgets never pick a glyph or a color for a state themselves; they ask
 //! the state's [`Marker`], which takes both from the theme. Changing how
-//! "CI failing" looks is a change here or in the theme only.
+//! "failing" looks is a change here or in the theme only.
 
 use gc_domain::member::Presence;
 use gc_domain::message::{PermissionState, Source};
-use gc_domain::project::CiState;
+use gc_domain::signal::Tone;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Span;
 
@@ -26,23 +26,23 @@ pub trait Marker {
     }
 }
 
-impl Marker for CiState {
+impl Marker for Tone {
     fn glyph(&self, theme: &Theme) -> &'static str {
         let icons = &theme.icons;
         match self {
-            Self::Unknown => icons.ci_unknown,
-            Self::Running => icons.ci_running,
-            Self::Passing => icons.ci_passing,
-            Self::Failing => icons.ci_failing,
+            Self::Quiet => icons.status_quiet,
+            Self::Busy => icons.status_busy,
+            Self::Good => icons.status_good,
+            Self::Bad => icons.status_bad,
         }
     }
 
     fn style(&self, theme: &Theme) -> Style {
         let color = match self {
-            Self::Unknown => theme.offline,
-            Self::Running => theme.busy,
-            Self::Passing => theme.success,
-            Self::Failing => theme.error,
+            Self::Quiet => theme.offline,
+            Self::Busy => theme.busy,
+            Self::Good => theme.success,
+            Self::Bad => theme.error,
         };
         Style::new().fg(color)
     }

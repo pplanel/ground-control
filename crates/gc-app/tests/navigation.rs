@@ -2,14 +2,17 @@
 
 use gc_app::nav::{Direction, Panel};
 use gc_app::{Effect, Model, Msg, Screen, update, view};
-use gc_backend::connector::{Emit, Outbox, Plug, Plugged, Stamper, spawn, spawn_chat};
+use gc_backend::connector::{
+    Emit, Outbox, Plugged, Stamper, describe, describe_chat, spawn, spawn_chat,
+};
 use gc_backend::domain::action::Context;
-use gc_backend::domain::id::{ActionId, MemberId, MessageId, ProjectId};
+use gc_backend::domain::id::{ActionId, MemberId, MessageId, ProjectId, SignalId};
 use gc_backend::domain::message::About;
-use gc_backend::domain::project::CiState;
+use gc_backend::domain::plug::Plug;
 use gc_backend::domain::room::Room;
+use gc_backend::domain::signal::Subject;
 use gc_backend::domain::{Command, DomainEvent};
-use gc_backend::mock::{MockGithub, Responder, fixtures};
+use gc_backend::mock::{CiState, MockGithub, Responder, fixtures};
 use gc_ui::Theme;
 use jiff::Timestamp;
 use ratatui::Terminal;
@@ -28,13 +31,14 @@ fn lobby(width: u16, height: u16) -> Model {
         &mut model,
         Msg::Domain(DomainEvent::Snapshot(Box::new(fixtures::world(now())))),
     );
-    plug(&mut model, Plug::of_chat(&responder()));
+    plug(&mut model, describe_chat(&responder()));
+    plug(&mut model, describe(&MockGithub::default()));
     model
 }
 
 /// Plugs `connector` in, as the runtime does.
 fn plug(model: &mut Model, plug: Plug) {
-    model.plug(&plug.name, plug.actions, plug.capabilities);
+    model.plug(plug);
 }
 
 fn responder() -> Responder {
@@ -540,11 +544,10 @@ fn running_github() -> Running {
     (spawn(MockGithub::default(), out), seen)
 }
 
-/// The fixture lobby with the mock GitHub plugged in.
+/// The fixture lobby, which has the mock GitHub plugged in, named for
+/// the tests that use it.
 fn with_github(width: u16, height: u16) -> Model {
-    let mut m = lobby(width, height);
-    plug(&mut m, Plug::of(&MockGithub::default()));
-    m
+    lobby(width, height)
 }
 
 fn rerun_on(project: &str) -> Vec<Effect> {
@@ -599,8 +602,9 @@ async fn a_rerun_comes_back_as_ci_state_and_feed_events() {
     deliver(&mut m, running_github(), effects).await;
     let mesh = ProjectId::new("claude-mesh");
     assert_eq!(
-        m.world().project(&mesh).map(|p| p.ci),
-        Some(CiState::Passing)
+        m.world()
+            .signal(&Subject::Project(mesh), &SignalId::new("github.ci")),
+        Some(&CiState::Passing.value())
     );
     let last: Vec<_> = m
         .world()
@@ -614,7 +618,15 @@ async fn a_rerun_comes_back_as_ci_state_and_feed_events() {
 
 #[test]
 fn unplugged_connectors_leave_no_command() {
-    let mut m = lobby(120, 36);
+    let mut m = Model::new(Theme::default(), "0.1.0", fixtures::me(), now());
+    update(
+        &mut m,
+        Msg::Resize {
+            width: 120,
+            height: 36,
+        },
+    );
+    plug(&mut m, describe_chat(&responder()));
     write(&mut m, "/gh rerun");
     assert_eq!(
         m.status(),
@@ -763,7 +775,7 @@ fn with_no_chat_plugged_writing_says_so_and_keeps_the_text() {
         &mut m,
         Msg::Domain(DomainEvent::Snapshot(Box::new(fixtures::world(now())))),
     );
-    plug(&mut m, Plug::of(&MockGithub::default()));
+    plug(&mut m, describe(&MockGithub::default()));
     select(&mut m, &project("ground-control"));
     enter(&mut m);
     assert_eq!(

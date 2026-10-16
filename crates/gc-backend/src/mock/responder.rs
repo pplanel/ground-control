@@ -10,7 +10,7 @@ use gc_domain::message::{self, About, Content, mentions};
 use jiff::SignedDuration;
 use textwrap::{Options, WordSplitter};
 
-use crate::connector::{Change, Chat, Connector, Emit, NoActions, Outbox, Timed};
+use crate::connector::{Change, Chat, Connector, Emit, NoActions, NoSignals, Outbox, Timed};
 
 /// When an agent starts working on a message, after it is posted.
 const PICKUP: SignedDuration = SignedDuration::from_millis(300);
@@ -197,6 +197,7 @@ impl Responder {
 impl Connector for Responder {
     /// None: writing in the bar is the chat's only way in.
     type Action = NoActions;
+    type Signal = NoSignals;
 
     fn name(&self) -> &str {
         "chat"

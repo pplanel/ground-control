@@ -23,14 +23,14 @@ pub struct Icons {
     pub host: &'static str,
     /// Long-running process events.
     pub process: &'static str,
-    /// CI state unknown.
-    pub ci_unknown: &'static str,
-    /// CI running.
-    pub ci_running: &'static str,
-    /// CI passing.
-    pub ci_passing: &'static str,
-    /// CI failing.
-    pub ci_failing: &'static str,
+    /// A status with nothing to say: unknown, none.
+    pub status_quiet: &'static str,
+    /// A status in progress, such as a CI run.
+    pub status_busy: &'static str,
+    /// A status that is fine, such as CI passing.
+    pub status_good: &'static str,
+    /// A status that is wrong, such as CI failing.
+    pub status_bad: &'static str,
     /// A permission request waiting.
     pub pending: &'static str,
     /// A permission granted.
@@ -65,10 +65,10 @@ impl Icons {
             ci: nerd!("oct-gear"),
             host: nerd!("md-laptop"),
             process: nerd!("oct-terminal"),
-            ci_unknown: nerd!("oct-circle"),
-            ci_running: nerd!("oct-sync"),
-            ci_passing: nerd!("oct-check_circle"),
-            ci_failing: nerd!("oct-x_circle"),
+            status_quiet: nerd!("oct-circle"),
+            status_busy: nerd!("oct-sync"),
+            status_good: nerd!("oct-check_circle"),
+            status_bad: nerd!("oct-x_circle"),
             pending: nerd!("oct-lock"),
             approved: nerd!("oct-check"),
             denied: nerd!("oct-x"),
@@ -92,10 +92,10 @@ impl Icons {
             ci: "⚙",
             host: "▣",
             process: "▶",
-            ci_unknown: "·",
-            ci_running: "◐",
-            ci_passing: "✓",
-            ci_failing: "✗",
+            status_quiet: "·",
+            status_busy: "◐",
+            status_good: "✓",
+            status_bad: "✗",
             pending: "?",
             approved: "✓",
             denied: "✗",

@@ -10,6 +10,8 @@
 //!
 //! A connector's actions are an enum implementing [`Actions`]: each
 //! variant is an action, and [`Actions::spec`] says how it is reached.
+//! The values it keeps about things (a project's CI) are an enum
+//! implementing [`Signals`], reported with [`Change::Signal`].
 //! The connector implements [`Connector`]: [`Connector::invoke`] gets a
 //! variant, already parsed, and [`Connector::watch`] reports what happens
 //! without being asked. `spec` and `invoke` are exhaustive `match`es, so
@@ -23,7 +25,7 @@
 //! command isn't kept waiting.
 //!
 //! ```
-//! use gc_backend::connector::{Actions, Connector, Outbox, Spec};
+//! use gc_backend::connector::{Actions, Connector, NoSignals, Outbox, Spec};
 //! use gc_domain::action::{Context, Scope};
 //! use strum::{Display, EnumString, VariantArray};
 //!
@@ -45,6 +47,7 @@
 //!
 //! impl Connector for MockLinear {
 //!     type Action = Linear;
+//!     type Signal = NoSignals;
 //!     fn name(&self) -> &str {
 //!         "linear"
 //!     }
@@ -79,10 +82,11 @@ use std::str::FromStr;
 use gc_domain::action::{ActionSpec, Capabilities, Context, Scope};
 use gc_domain::command::Command;
 use gc_domain::event::DomainEvent;
-use gc_domain::id::{ActionId, MemberId, MessageId, ProjectId};
+use gc_domain::id::{ActionId, MemberId, MessageId, SignalId};
 use gc_domain::member::Presence;
 use gc_domain::message::{About, Content, Message};
-use gc_domain::project::CiState;
+use gc_domain::plug::Plug;
+use gc_domain::signal::{SignalSpec, Subject, SubjectKind, Value};
 use jiff::{SignedDuration, Timestamp};
 use strum::VariantArray;
 use tokio::sync::mpsc;
@@ -94,6 +98,65 @@ use tokio::time::Instant;
 pub trait Actions: Copy + Display + FromStr + VariantArray + Send + 'static {
     /// How the action is reached and what it needs.
     fn spec(self) -> Spec;
+}
+
+/// A connector's signals, as an enum: one variant per value it keeps
+/// about things, such as `ci` about each project. Like [`Actions`], its
+/// `Display` names each within the connector.
+pub trait Signals: Copy + Display + VariantArray + Send + 'static {
+    /// How the screens label it, and what it is about.
+    fn spec(self) -> Signal;
+}
+
+/// How a signal is described: [`SignalSpec`] without the id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Signal {
+    label: String,
+    about: SubjectKind,
+    on_card: bool,
+}
+
+impl Signal {
+    /// A signal labelled `label`, about things of kind `about`.
+    pub fn new(label: impl Into<String>, about: SubjectKind) -> Self {
+        Self {
+            label: label.into(),
+            about,
+            on_card: false,
+        }
+    }
+
+    /// Shown as the marker of project cards.
+    pub fn on_card(mut self) -> Self {
+        self.on_card = true;
+        self
+    }
+}
+
+/// No signals, for a connector that keeps none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoSignals {}
+
+impl Display for NoSignals {
+    fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match *self {}
+    }
+}
+
+impl VariantArray for NoSignals {
+    const VARIANTS: &'static [Self] = &[];
+}
+
+impl Signals for NoSignals {
+    fn spec(self) -> Signal {
+        match self {}
+    }
+}
+
+/// The full id of `connector`'s `signal`, such as `github.ci`, for
+/// reporting its value in a [`Change::Signal`].
+pub fn signal_id<C: Connector>(connector: &C, signal: C::Signal) -> SignalId {
+    SignalId::new(format!("{}.{signal}", connector.name()))
 }
 
 /// How an action is described and reached: [`ActionSpec`] without the
@@ -134,6 +197,9 @@ impl Spec {
 pub trait Connector: Send + 'static {
     /// Its actions.
     type Action: Actions;
+
+    /// The values it keeps about things.
+    type Signal: Signals;
 
     /// Its name, such as `github`; the first part of its action ids.
     fn name(&self) -> &str;
@@ -229,7 +295,7 @@ impl Outbox {
 /// commands go.
 #[derive(Debug)]
 pub struct Plugged {
-    /// Its name, its actions with their full ids, what it can do.
+    /// How it looks to the app.
     pub plug: Plug,
     inbox: mpsc::UnboundedSender<Command>,
 }
@@ -242,67 +308,71 @@ impl Plugged {
     }
 }
 
-/// A connector as the app sees it: its name, its actions with their full
-/// ids (`github.ci.rerun`), and what it can do beyond them.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Plug {
-    /// Its name.
-    pub name: String,
-    /// Its actions.
-    pub actions: Vec<ActionSpec>,
-    /// What it can do beyond its actions.
-    pub capabilities: Capabilities,
+/// How `connector` looks to the app: its name, its actions and signals
+/// with their full ids (`github.ci.rerun`, `github.ci`).
+pub fn describe<C: Connector>(connector: &C) -> Plug {
+    let name = connector.name().to_string();
+    let actions = C::Action::VARIANTS
+        .iter()
+        .map(|&action| {
+            let Spec {
+                summary,
+                scope,
+                command,
+                keys,
+            } = action.spec();
+            ActionSpec {
+                id: ActionId::new(format!("{name}.{action}")),
+                summary,
+                scope,
+                command,
+                keys,
+            }
+        })
+        .collect();
+    let signals = C::Signal::VARIANTS
+        .iter()
+        .map(|&signal| {
+            let Signal {
+                label,
+                about,
+                on_card,
+            } = signal.spec();
+            SignalSpec {
+                id: signal_id(connector, signal),
+                label,
+                about,
+                on_card,
+            }
+        })
+        .collect();
+    Plug {
+        name,
+        actions,
+        signals,
+        capabilities: Capabilities::default(),
+    }
 }
 
-impl Plug {
-    /// How `connector` looks to the app.
-    pub fn of<C: Connector>(connector: &C) -> Self {
-        let name = connector.name().to_string();
-        let actions = C::Action::VARIANTS
-            .iter()
-            .map(|&action| {
-                let Spec {
-                    summary,
-                    scope,
-                    command,
-                    keys,
-                } = action.spec();
-                ActionSpec {
-                    id: ActionId::new(format!("{name}.{action}")),
-                    summary,
-                    scope,
-                    command,
-                    keys,
-                }
-            })
-            .collect();
-        Self {
-            name,
-            actions,
-            capabilities: Capabilities::default(),
-        }
-    }
-
-    /// How a chat connector looks to the app.
-    pub fn of_chat<C: Chat>(connector: &C) -> Self {
-        Self {
-            capabilities: Capabilities { chat: true },
-            ..Self::of(connector)
-        }
+/// How a chat connector looks to the app.
+pub fn describe_chat<C: Chat>(connector: &C) -> Plug {
+    Plug {
+        capabilities: Capabilities { chat: true },
+        ..describe(connector)
     }
 }
 
 /// Plugs `connector` in: starts its watch and its inbox, sending what it
 /// makes happen to `out`.
 pub fn spawn<C: Connector>(connector: C, out: Outbox) -> Plugged {
-    let plug = Plug::of(&connector);
+    let plug = describe(&connector);
     run(Plain(connector), plug, out)
 }
 
 /// Plugs a chat connector in: as [`spawn`], and what is written in the
 /// bar goes to it too.
 pub fn spawn_chat<C: Chat>(connector: C, out: Outbox) -> Plugged {
-    let plug = Plug::of_chat(&connector);
+    let plug = describe_chat(&connector);
     run(Chatty(connector), plug, out)
 }
 
@@ -390,12 +460,14 @@ pub enum Change {
         /// What it is doing now.
         presence: Presence,
     },
-    /// A project's CI.
-    Ci {
-        /// The project.
-        project: ProjectId,
-        /// Its latest run's state.
-        ci: CiState,
+    /// A signal's value, such as a project's CI.
+    Signal {
+        /// What it is about.
+        subject: Subject,
+        /// Which signal; see [`signal_id`].
+        signal: SignalId,
+        /// Its value.
+        value: Value,
     },
 }
 
@@ -465,7 +537,16 @@ impl Stamper {
                 presence,
                 at,
             },
-            Emit::Change(Change::Ci { project, ci }) => DomainEvent::CiChanged { project, ci, at },
+            Emit::Change(Change::Signal {
+                subject,
+                signal,
+                value,
+            }) => DomainEvent::Signal {
+                subject,
+                signal,
+                value,
+                at,
+            },
             Emit::Post { about, content } => {
                 let id = self.next.clone();
                 self.next = id.next();

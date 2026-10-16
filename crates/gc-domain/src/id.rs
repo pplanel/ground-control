@@ -51,6 +51,12 @@ id! {
     ActionId(String)
 }
 
+id! {
+    /// A value a connector keeps, named `connector.thing`, such as
+    /// `github.ci`.
+    SignalId(String)
+}
+
 impl MessageId {
     /// The id after this one. Provisional, like the single sequence it
     /// assumes (see the crate's draft notes).

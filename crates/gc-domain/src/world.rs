@@ -6,12 +6,12 @@
 //! same world. Each kind of fact merges in a way that doesn't care about
 //! order:
 //!
-//! - state (a machine, a project, a member, a presence, CI) keeps the
+//! - state (a machine, a project, a member, a presence, a signal) keeps the
 //!   fact that was true latest; at the same moment, the greater value,
 //!   so a tie is settled the same way everywhere;
-//! - presence and CI are kept apart from the member and the project they
-//!   belong to, so a change that arrives before what it changes isn't
-//!   lost;
+//! - presence is kept apart from the member it belongs to, and signals
+//!   apart from their subjects, so a change that arrives before what it
+//!   changes isn't lost;
 //! - messages are kept by id, so they are listed in id order and a
 //!   message delivered twice is kept once;
 //! - permission decisions are kept by request, so a decision that
@@ -27,11 +27,12 @@ use jiff::Timestamp;
 
 use crate::event::DomainEvent;
 use crate::host::Host;
-use crate::id::{HostId, MemberId, MessageId, PermissionId, ProjectId};
+use crate::id::{HostId, MemberId, MessageId, PermissionId, ProjectId, SignalId};
 use crate::member::{Member, Presence};
 use crate::message::{About, Content, Decision, Message, PermissionRequest, PermissionState};
-use crate::project::{CiState, Project};
+use crate::project::Project;
 use crate::room::{DirectId, Room};
+use crate::signal::{Subject, Value};
 
 /// Hosts, projects, members, and every message in one log.
 ///
@@ -63,15 +64,14 @@ use crate::room::{DirectId, Room};
 pub struct World {
     hosts: BTreeMap<HostId, Latest<Host>>,
     projects: BTreeMap<ProjectId, Latest<Project>>,
-    ci: BTreeMap<ProjectId, Latest<CiState>>,
+    signals: BTreeMap<(Subject, SignalId), Latest<Value>>,
     members: BTreeMap<MemberId, Latest<Member>>,
     presence: BTreeMap<MemberId, Latest<Presence>>,
     joined: BTreeMap<ProjectId, BTreeSet<MemberId>>,
     messages: BTreeMap<MessageId, Message>,
     decisions: BTreeMap<PermissionId, Decision>,
     read: BTreeMap<(MemberId, Room), MessageId>,
-    /// Projects and members as shown: with their latest CI and presence.
-    shown_projects: BTreeMap<ProjectId, Project>,
+    /// Members as shown: with their latest presence.
     shown_members: BTreeMap<MemberId, Member>,
 }
 
@@ -108,15 +108,14 @@ impl World {
                 keep_latest(&mut self.hosts, host.id.clone(), at, host);
             }
             DomainEvent::ProjectUpserted { project, at } => {
-                let id = project.id.clone();
-                keep_latest(&mut self.ci, id.clone(), at, project.ci);
-                keep_latest(&mut self.projects, id.clone(), at, project);
-                self.show_project(&id);
+                keep_latest(&mut self.projects, project.id.clone(), at, project);
             }
-            DomainEvent::CiChanged { project, ci, at } => {
-                keep_latest(&mut self.ci, project.clone(), at, ci);
-                self.show_project(&project);
-            }
+            DomainEvent::Signal {
+                subject,
+                signal,
+                value,
+                at,
+            } => keep_latest(&mut self.signals, (subject, signal), at, value),
             DomainEvent::MemberUpserted { member, at } => {
                 let id = member.id.clone();
                 if let Some(agent) = member.agent() {
@@ -158,8 +157,8 @@ impl World {
         for (id, Latest { at, value }) in other.projects {
             keep_latest(&mut self.projects, id, at, value);
         }
-        for (id, Latest { at, value }) in other.ci {
-            keep_latest(&mut self.ci, id, at, value);
+        for (key, Latest { at, value }) in other.signals {
+            keep_latest(&mut self.signals, key, at, value);
         }
         for (id, Latest { at, value }) in other.members {
             keep_latest(&mut self.members, id, at, value);
@@ -179,13 +178,6 @@ impl World {
         for ((member, room), up_to) in other.read {
             self.read(room, member, up_to);
         }
-        let projects: Vec<_> = self
-            .projects
-            .keys()
-            .chain(self.ci.keys())
-            .cloned()
-            .collect();
-        projects.iter().for_each(|id| self.show_project(id));
         let members: Vec<_> = self.members.keys().cloned().collect();
         members.iter().for_each(|id| self.show_member(id));
     }
@@ -233,19 +225,6 @@ impl World {
         }
     }
 
-    /// Recomputes how project `id` shows: the latest project, with the
-    /// latest CI. A CI state for a project not known yet waits for it.
-    fn show_project(&mut self, id: &ProjectId) {
-        let Some(project) = self.projects.get(id) else {
-            return;
-        };
-        let mut shown = project.value.clone();
-        if let Some(ci) = self.ci.get(id) {
-            shown.ci = ci.value;
-        }
-        self.shown_projects.insert(id.clone(), shown);
-    }
-
     /// Recomputes how member `id` shows: the latest member, and if it is
     /// an agent, its latest presence. A presence for a member not known
     /// yet waits for it; a person's presence is kept but never shown.
@@ -260,6 +239,13 @@ impl World {
         self.shown_members.insert(id.clone(), shown);
     }
 
+    /// The latest value of `signal` about `subject`, if one was reported.
+    pub fn signal(&self, subject: &Subject, signal: &SignalId) -> Option<&Value> {
+        self.signals
+            .get(&(subject.clone(), signal.clone()))
+            .map(|latest| &latest.value)
+    }
+
     /// All machines, by id.
     pub fn hosts(&self) -> impl Iterator<Item = &Host> {
         self.hosts.values().map(|latest| &latest.value)
@@ -267,12 +253,12 @@ impl World {
 
     /// All projects, by id.
     pub fn projects(&self) -> impl Iterator<Item = &Project> {
-        self.shown_projects.values()
+        self.projects.values().map(|latest| &latest.value)
     }
 
     /// One project.
     pub fn project(&self, id: &ProjectId) -> Option<&Project> {
-        self.shown_projects.get(id)
+        self.projects.get(id).map(|latest| &latest.value)
     }
 
     /// All members, by id.
