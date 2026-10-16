@@ -5,9 +5,9 @@
 //! event) and returns the [`Effect`]s the runtime should carry out, such as
 //! quitting. [`view`] draws the model and changes nothing.
 //!
-//! The app speaks vim: it is always in one [`Mode`]. Normal navigates,
-//! Command edits an ex command line opened with `:` (see [`ExCommand`]),
-//! and Insert, for the composer, arrives with it.
+//! The app speaks vim: it is always in one [`Mode`]. Normal navigates the
+//! panels; Insert types in the command bar, always on screen, where text
+//! goes to the open room and `/name` runs a [`SlashCommand`].
 //!
 //! This crate owns state and decisions; [`gc_ui`] owns drawing. Presenters
 //! here turn the [`gc_domain::World`] into the view models `gc_ui` widgets
@@ -24,7 +24,7 @@ mod room;
 mod update;
 mod view;
 
-pub use command::{ExCommand, ExError};
+pub use command::{CommandError, SlashCommand};
 pub use model::{Mode, Model, Screen, Status};
 pub use update::{Effect, Msg, update};
 pub use view::view;

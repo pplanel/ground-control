@@ -761,6 +761,7 @@ dependencies = [
  "jiff",
  "pretty_assertions",
  "ratatui",
+ "ratatui-textarea",
  "thiserror 2.0.21",
 ]
 
@@ -790,6 +791,7 @@ dependencies = [
  "palette",
  "pretty_assertions",
  "ratatui",
+ "ratatui-textarea",
  "textwrap",
  "unicode-segmentation",
  "unicode-truncate",
@@ -1764,6 +1766,19 @@ checksum = "faf03e0380b7744054d6cb74224fe3adf062a029754933f575ca1e3b4c2ce977"
 dependencies = [
  "ratatui-core",
  "termwiz",
+]
+
+[[package]]
+name = "ratatui-textarea"
+version = "0.9.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "78cdce79220909bec1bb8307c29fad7d0df7434280da6ecaf44cb208393bed00"
+dependencies = [
+ "ratatui-core",
+ "ratatui-crossterm",
+ "ratatui-widgets",
+ "unicode-segmentation",
+ "unicode-width",
 ]
 
 [[package]]

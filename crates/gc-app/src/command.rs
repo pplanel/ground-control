@@ -1,40 +1,40 @@
-//! Ex commands, typed after `:` as in vim.
+//! Commands, typed in the command bar after `/`.
 
 use thiserror::Error;
 
-/// A command from the `:` line.
+/// A command from the bar, written as `/name`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ExCommand {
-    /// `:q`, `:quit`, `:qa`: leave Ground Control.
+pub enum SlashCommand {
+    /// `/q`, `/quit`: leave Ground Control.
     Quit,
 }
 
 /// Why a command line didn't parse.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
-pub enum ExError {
+pub enum CommandError {
     /// The line named no command Ground Control knows.
     #[error("not a command: {0}")]
     Unknown(String),
 }
 
-impl ExCommand {
+impl SlashCommand {
     /// The commands as help lists them: how to type each, and what it does.
-    pub const HELP: &[(&str, &str)] = &[(":q", "quit")];
+    pub const HELP: &[(&str, &str)] = &[("/quit", "quit")];
 
-    /// Parses a command line, without its leading `:`.
+    /// Parses a command, without its leading `/`.
     ///
     /// ```
-    /// use gc_app::{ExCommand, ExError};
+    /// use gc_app::{SlashCommand, CommandError};
     ///
-    /// assert_eq!(ExCommand::parse("q"), Ok(ExCommand::Quit));
-    /// assert_eq!(ExCommand::parse("  quit "), Ok(ExCommand::Quit));
-    /// assert_eq!(ExCommand::parse("frobnicate"), Err(ExError::Unknown("frobnicate".into())));
+    /// assert_eq!(SlashCommand::parse("q"), Ok(SlashCommand::Quit));
+    /// assert_eq!(SlashCommand::parse("  quit "), Ok(SlashCommand::Quit));
+    /// assert_eq!(SlashCommand::parse("frobnicate"), Err(CommandError::Unknown("frobnicate".into())));
     /// ```
-    pub fn parse(line: &str) -> Result<Self, ExError> {
+    pub fn parse(line: &str) -> Result<Self, CommandError> {
         let name = line.split_whitespace().next().unwrap_or_default();
         match name {
             "q" | "quit" | "qa" | "qall" => Ok(Self::Quit),
-            _ => Err(ExError::Unknown(name.to_string())),
+            _ => Err(CommandError::Unknown(name.to_string())),
         }
     }
 }

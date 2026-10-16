@@ -76,10 +76,11 @@ fn lobby_feed_only_70x24() {
 }
 
 #[test]
-fn typing_a_command_shows_it_on_the_bottom_line() {
+fn colon_opens_the_bar_with_a_slash() {
     let mut m = empty();
     type_str(&mut m, ":qu");
-    assert_eq!(m.mode(), &Mode::Command("qu".into()));
+    assert_eq!(m.mode(), &Mode::Insert);
+    assert_eq!(m.draft(), "/qu");
     insta::assert_snapshot!(render(&m, 80, 24));
 }
 
@@ -111,17 +112,18 @@ fn unknown_command_reports_and_returns_to_normal() {
 }
 
 #[test]
-fn esc_and_backspace_on_empty_line_cancel() {
+fn esc_leaves_the_bar_and_keeps_the_draft() {
     let mut m = empty();
-    type_str(&mut m, ":");
+    type_str(&mut m, "ihello");
     update(&mut m, key(KeyCode::Esc));
     assert_eq!(m.mode(), &Mode::Normal);
-
-    type_str(&mut m, ":x");
-    update(&mut m, key(KeyCode::Backspace));
-    assert_eq!(m.mode(), &Mode::Command(String::new()));
-    update(&mut m, key(KeyCode::Backspace));
-    assert_eq!(m.mode(), &Mode::Normal);
+    assert_eq!(m.draft(), "hello");
+    type_str(&mut m, "i");
+    assert_eq!(
+        m.draft(),
+        "hello",
+        "coming back keeps writing the same draft"
+    );
 }
 
 #[test]

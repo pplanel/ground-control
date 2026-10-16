@@ -26,13 +26,17 @@ pub struct Binding {
 
 impl Binding {
     /// How help writes the keys: each sequence as [`sequence_label`], the
-    /// alternatives joined by `/`, as in `j/Down`.
+    /// alternatives joined by `/` (`j/down`), or by a space when `/` is one
+    /// of the keys (`/ :`).
     pub fn keys_label(&self) -> String {
-        self.sequences
-            .iter()
-            .map(|s| sequence_label(s))
-            .collect::<Vec<_>>()
-            .join("/")
+        let labels: Vec<String> = self.sequences.iter().map(|s| sequence_label(s)).collect();
+        // `/` can't separate alternatives when it is one of them.
+        let separator = if labels.iter().any(|l| l.contains('/')) {
+            " "
+        } else {
+            "/"
+        };
+        labels.join(separator)
     }
 }
 
@@ -161,9 +165,15 @@ impl Keymap {
                     None,
                 ),
                 bind(
-                    vec![vec![key!(':')]],
-                    Intent::CommandLine,
-                    "command line",
+                    vec![vec![key!(i)]],
+                    Intent::Write,
+                    "write in the command bar",
+                    Some("write"),
+                ),
+                bind(
+                    vec![vec![key!('/')], vec![key!(':')]],
+                    Intent::Command,
+                    "type a /command",
                     Some("command"),
                 ),
                 bind(vec![vec![key!('?')]], Intent::Help, "keys", Some("keys")),

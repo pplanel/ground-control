@@ -348,3 +348,66 @@ fn direct_room_120x36() {
     assert!(matches!(m.screen(), Screen::Room(Room::Direct(_))));
     insta::assert_snapshot!(render(&m, 120, 36));
 }
+
+fn write(model: &mut Model, text: &str) -> Vec<Effect> {
+    press(model, "i");
+    press(model, text);
+    enter(model)
+}
+
+#[test]
+fn writing_in_a_project_room_posts_a_message_from_me() {
+    let mut m = lobby(120, 36);
+    select(&mut m, &project("ground-control"));
+    enter(&mut m);
+    let before = m.world().messages(&project("ground-control")).count();
+    write(&mut m, "@liet run the tests");
+    assert_eq!(
+        m.mode(),
+        &gc_app::Mode::Normal,
+        "sending goes back to Normal"
+    );
+    assert_eq!(m.draft(), "", "and empties the bar");
+    let room = project("ground-control");
+    let messages: Vec<_> = m.world().messages(&room).collect();
+    assert_eq!(messages.len(), before + 1);
+    let last = messages.last().expect("posted");
+    assert_eq!(last.content.author(), Some(&fixtures::me()));
+    assert_eq!(last.fallback_body(), "@liet run the tests");
+}
+
+#[test]
+fn text_has_nowhere_to_go_in_the_lobby_or_in_alerts() {
+    let mut m = lobby(120, 36);
+    let total = m.world().all_messages().count();
+    write(&mut m, "hello");
+    assert_eq!(
+        m.status(),
+        Some(&gc_app::Status::Info("open a room to write in it".into()))
+    );
+    select(&mut m, &Room::Alerts);
+    enter(&mut m);
+    write(&mut m, "hello");
+    assert!(matches!(m.status(), Some(gc_app::Status::Info(_))));
+    assert_eq!(m.world().all_messages().count(), total, "nothing posted");
+}
+
+#[test]
+fn slash_commands_work_from_any_screen() {
+    let mut m = lobby(120, 36);
+    select(&mut m, &project("airshell"));
+    enter(&mut m);
+    press(&mut m, "/");
+    assert_eq!(m.draft(), "/");
+    press(&mut m, "quit");
+    assert_eq!(enter(&mut m), vec![Effect::Quit]);
+}
+
+#[test]
+fn room_with_the_bar_open_120x36() {
+    let mut m = lobby(120, 36);
+    select(&mut m, &project("ground-control"));
+    enter(&mut m);
+    press(&mut m, "i@liet run the tests");
+    insta::assert_snapshot!(render(&m, 120, 36));
+}

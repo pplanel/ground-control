@@ -44,3 +44,17 @@ id! {
     /// A permission request, unique across rooms.
     PermissionId(u64)
 }
+
+impl MessageId {
+    /// The id after this one. Provisional, like the single sequence it
+    /// assumes (see the crate's draft notes).
+    ///
+    /// ```
+    /// use gc_domain::id::MessageId;
+    ///
+    /// assert_eq!(MessageId::new(41u64).next(), MessageId::new(42u64));
+    /// ```
+    pub fn next(&self) -> Self {
+        Self(self.0 + 1)
+    }
+}

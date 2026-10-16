@@ -41,6 +41,27 @@ pub enum Room {
 }
 
 impl Room {
+    /// What a message written in this room is about: the project, or the
+    /// direct conversation. Views such as Alerts only gather messages, so
+    /// nothing is written in them.
+    ///
+    /// ```
+    /// use gc_domain::id::ProjectId;
+    /// use gc_domain::message::About;
+    /// use gc_domain::room::Room;
+    ///
+    /// let gc = ProjectId::new("ground-control");
+    /// assert_eq!(Room::Project(gc.clone()).about(), Some(About::Project(gc)));
+    /// assert_eq!(Room::Alerts.about(), None);
+    /// ```
+    pub fn about(&self) -> Option<About> {
+        match self {
+            Self::Project(project) => Some(About::Project(project.clone())),
+            Self::Direct(direct) => Some(About::Direct(direct.clone())),
+            Self::Alerts => None,
+        }
+    }
+
     /// Whether this room shows `message`.
     pub fn matches(&self, message: &Message) -> bool {
         match self {

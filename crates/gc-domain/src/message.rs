@@ -11,6 +11,25 @@ use jiff::Timestamp;
 use crate::id::{HostId, MemberId, MessageId, PermissionId, ProjectId};
 use crate::room::DirectId;
 
+/// The members `text` addresses with `@name`, in order, without trailing
+/// punctuation.
+///
+/// ```
+/// use gc_domain::id::MemberId;
+/// use gc_domain::message::mentions;
+///
+/// assert_eq!(mentions("@liet run the tests, @tail-fix."), [MemberId::new("liet"), MemberId::new("tail-fix")]);
+/// assert!(mentions("no one here").is_empty());
+/// ```
+pub fn mentions(text: &str) -> Vec<MemberId> {
+    text.split_whitespace()
+        .filter_map(|word| word.strip_prefix('@'))
+        .map(|name| name.trim_end_matches(|c: char| !c.is_alphanumeric() && c != '-'))
+        .filter(|name| !name.is_empty())
+        .map(MemberId::new)
+        .collect()
+}
+
 /// One entry in a room.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Message {

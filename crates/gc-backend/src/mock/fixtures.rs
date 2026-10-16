@@ -20,6 +20,7 @@ use gc_domain::id::{HostId, MemberId, MessageId, PermissionId, ProjectId};
 use gc_domain::member::{Agent, AgentRole, Member, MemberKind, Presence};
 use gc_domain::message::{
     About, Chat, Content, Event, Level, Message, PermissionRequest, PermissionState, Source,
+    mentions,
 };
 use gc_domain::project::{CiState, Project};
 use gc_domain::room::{DirectId, Room};
@@ -349,13 +350,4 @@ impl Builder {
             });
         }
     }
-}
-
-/// The `@names` in `text`, as member ids.
-fn mentions(text: &str) -> Vec<MemberId> {
-    text.split_whitespace()
-        .filter_map(|word| word.strip_prefix('@'))
-        .map(|name| name.trim_end_matches(|c: char| !c.is_alphanumeric() && c != '-'))
-        .map(MemberId::new)
-        .collect()
 }

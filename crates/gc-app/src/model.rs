@@ -5,9 +5,11 @@ use gc_domain::World;
 use gc_domain::id::{MemberId, MessageId};
 use gc_domain::room::Room;
 use gc_ui::Theme;
+use gc_ui::command_bar;
 use gc_ui::logo::Logo;
 use jiff::Timestamp;
 use ratatui::layout::Rect;
+use ratatui_textarea::TextArea;
 
 use crate::lobby::LobbyRegions;
 use crate::nav::{self, Keymap, Panel};
@@ -19,8 +21,8 @@ pub enum Mode {
     /// Keys move and act.
     #[default]
     Normal,
-    /// Keys edit the `:` command line; holds what has been typed after `:`.
-    Command(String),
+    /// Keys edit the command bar.
+    Insert,
 }
 
 /// Which screen is up.
@@ -36,6 +38,8 @@ pub enum Screen {
 /// A one-line message on the bottom line, as vim shows after a command.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Status {
+    /// Something worth knowing, such as where text can't go.
+    Info(String),
     /// Something went wrong, such as an unknown command.
     Error(String),
 }
@@ -51,6 +55,8 @@ pub struct Model {
     pub(crate) mode: Mode,
     pub(crate) status: Option<Status>,
     pub(crate) keymap: Keymap,
+    /// The command bar's input.
+    pub(crate) bar: TextArea<'static>,
     /// Keys of a sequence typed so far, such as the first `g` of `gg`.
     pub(crate) pending: Vec<KeyCombination>,
     /// The terminal's size.
@@ -78,6 +84,7 @@ impl Model {
             mode: Mode::default(),
             status: None,
             keymap: Keymap::vim(),
+            bar: TextArea::default(),
             pending: Vec::new(),
             terminal: Rect::default(),
             focus: Panel::default(),
@@ -119,6 +126,11 @@ impl Model {
         self.selected_message.as_ref()
     }
 
+    /// What the command bar holds.
+    pub fn draft(&self) -> String {
+        self.bar.lines().join("\n")
+    }
+
     /// The screen that is up.
     pub fn screen(&self) -> &Screen {
         &self.screen
@@ -134,10 +146,11 @@ impl Model {
         self.help
     }
 
-    /// Where the lobby goes: the screen minus the bottom line.
+    /// Where the lobby or a room goes: the terminal above the command bar
+    /// and the bottom line.
     pub(crate) fn lobby_area(&self) -> Rect {
         Rect {
-            height: self.terminal.height.saturating_sub(1),
+            height: self.terminal.height.saturating_sub(command_bar::HEIGHT + 1),
             ..self.terminal
         }
     }

@@ -32,8 +32,10 @@ pub enum Intent {
     Back,
     /// Move focus to the neighbouring panel, or past the edge.
     Focus(Direction),
-    /// Open the `:` command line.
-    CommandLine,
+    /// Write in the command bar.
+    Write,
+    /// Write a `/command` in the command bar.
+    Command,
     /// Show or hide the keys.
     Help,
 }

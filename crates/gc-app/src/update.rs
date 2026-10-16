@@ -2,11 +2,14 @@
 
 use crokey::KeyCombination;
 use gc_domain::DomainEvent;
+use gc_domain::id::MessageId;
+use gc_domain::message::{Chat, Content, Message, mentions};
 use gc_domain::room::Room;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Rect;
+use ratatui_textarea::TextArea;
 
-use crate::command::ExCommand;
+use crate::command::SlashCommand;
 use crate::model::{Mode, Model, Screen, Status};
 use crate::nav::{Direction, Intent, Panel, Resolution, step};
 use crate::present;
@@ -48,18 +51,16 @@ pub enum Effect {
 /// let now = "2026-10-16T12:00:00Z".parse().unwrap();
 /// let mut model = Model::new(Theme::default(), "0.1.0", MemberId::new("pedro"), now);
 /// let key = |c| Msg::Key(KeyEvent::from(KeyCode::Char(c)));
-/// update(&mut model, key(':'));
+/// update(&mut model, key('/'));
 /// update(&mut model, key('q'));
 /// assert_eq!(update(&mut model, Msg::Key(KeyEvent::from(KeyCode::Enter))), vec![Effect::Quit]);
 /// ```
 pub fn update(model: &mut Model, msg: Msg) -> Vec<Effect> {
     match msg {
         Msg::Key(key) if is_interrupt(key) => vec![Effect::Quit],
-        Msg::Key(key) => match &mut model.mode {
+        Msg::Key(key) => match model.mode {
             Mode::Normal => normal(model, key),
-            Mode::Command(line) => {
-                command(line, key).map_or_else(Vec::new, |done| finish(model, done))
-            }
+            Mode::Insert => insert(model, key),
         },
         Msg::Resize { width, height } => {
             model.terminal = Rect::new(0, 0, width, height);
@@ -99,10 +100,8 @@ fn normal(model: &mut Model, key: KeyEvent) -> Vec<Effect> {
 /// Carries out an intent in Normal mode.
 fn act(model: &mut Model, intent: Intent) -> Vec<Effect> {
     match intent {
-        Intent::CommandLine => {
-            model.status = None;
-            model.mode = Mode::Command(String::new());
-        }
+        Intent::Write => start_writing(model, ""),
+        Intent::Command => start_writing(model, "/"),
         Intent::Focus(direction) => {
             let panels = model.panels();
             match panels.neighbour(panels.visible(model.focus), direction) {
@@ -130,6 +129,16 @@ fn act(model: &mut Model, intent: Intent) -> Vec<Effect> {
         }
     }
     vec![]
+}
+
+/// Moves the keyboard to the bar, starting an empty draft with `start`.
+/// A draft left from before is kept as it was.
+fn start_writing(model: &mut Model, start: &str) {
+    model.status = None;
+    model.mode = Mode::Insert;
+    if model.bar.is_empty() {
+        model.bar.insert_str(start);
+    }
 }
 
 /// Moves the selection of the focused panel.
@@ -175,42 +184,76 @@ fn open_room(model: &mut Model, room: Room) {
     model.selected_member = None;
 }
 
-/// How editing the command line ended.
-enum CommandLine {
-    /// Enter: run what was typed.
-    Run(String),
-    /// Esc, or backspace on an empty line: back to Normal.
-    Cancel,
-}
-
-/// Edits `line` with `key`; `Some` when editing is over.
-fn command(line: &mut String, key: KeyEvent) -> Option<CommandLine> {
+/// A key in Insert mode: Enter sends, Esc goes back to Normal keeping the
+/// draft, anything else edits the bar.
+fn insert(model: &mut Model, key: KeyEvent) -> Vec<Effect> {
     match key.code {
-        KeyCode::Enter => Some(CommandLine::Run(std::mem::take(line))),
-        KeyCode::Esc => Some(CommandLine::Cancel),
-        KeyCode::Backspace if line.is_empty() => Some(CommandLine::Cancel),
-        KeyCode::Backspace => {
-            line.pop();
-            None
+        KeyCode::Enter => submit(model),
+        KeyCode::Esc => {
+            model.mode = Mode::Normal;
+            vec![]
         }
-        KeyCode::Char(c) => {
-            line.push(c);
-            None
-        }
-        _ => None,
-    }
-}
-
-fn finish(model: &mut Model, done: CommandLine) -> Vec<Effect> {
-    model.mode = Mode::Normal;
-    let CommandLine::Run(line) = done else {
-        return vec![];
-    };
-    match ExCommand::parse(&line) {
-        Ok(ExCommand::Quit) => vec![Effect::Quit],
-        Err(err) => {
-            model.status = Some(Status::Error(err.to_string()));
+        _ => {
+            model.bar.input(key);
             vec![]
         }
     }
+}
+
+/// Sends what the bar holds: a `/command` anywhere, otherwise a message to
+/// the open room. The bar empties and the keyboard goes back to Normal.
+fn submit(model: &mut Model) -> Vec<Effect> {
+    let text = model.bar.lines().join("\n").trim().to_string();
+    model.bar = TextArea::default();
+    model.mode = Mode::Normal;
+    if text.is_empty() {
+        return vec![];
+    }
+    if let Some(command) = text.strip_prefix('/') {
+        return match SlashCommand::parse(command) {
+            Ok(SlashCommand::Quit) => vec![Effect::Quit],
+            Err(err) => {
+                model.status = Some(Status::Error(err.to_string()));
+                vec![]
+            }
+        };
+    }
+    post(model, text);
+    vec![]
+}
+
+/// Posts `text` as `me` in the open room.
+fn post(model: &mut Model, text: String) {
+    let about = match &model.screen {
+        Screen::Room(room) => room.about(),
+        Screen::Lobby => {
+            model.status = Some(Status::Info("open a room to write in it".into()));
+            return;
+        }
+    };
+    let Some(about) = about else {
+        model.status = Some(Status::Info(
+            "this room gathers messages; open a project to write".into(),
+        ));
+        return;
+    };
+    // Until commands reach a backend, the message is folded in locally,
+    // with the next id after the newest known.
+    let id = model
+        .world
+        .all_messages()
+        .map(|m| m.id.clone())
+        .max()
+        .map_or(MessageId::new(1u64), |id| id.next());
+    let content = Content::Chat(Chat {
+        from: model.me.clone(),
+        mentions: mentions(&text),
+        text,
+    });
+    model.world.apply(DomainEvent::Posted(Message {
+        id,
+        at: model.now,
+        about,
+        content,
+    }));
 }

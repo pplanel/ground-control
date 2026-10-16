@@ -21,7 +21,7 @@ use gc_ui::rooms::{RoomKind, RoomRow};
 use gc_ui::state::{StateRow, StateValue};
 use jiff::Timestamp;
 
-use crate::command::ExCommand;
+use crate::command::SlashCommand;
 use crate::nav::Keymap;
 
 /// Every room in navigator order: projects, then views, then direct
@@ -295,7 +295,7 @@ pub(crate) fn help(keymap: &Keymap) -> Vec<HelpRow> {
         keys: b.keys_label(),
         text: b.help,
     });
-    let commands = ExCommand::HELP.iter().map(|(keys, text)| HelpRow {
+    let commands = SlashCommand::HELP.iter().map(|(keys, text)| HelpRow {
         keys: (*keys).into(),
         text,
     });
