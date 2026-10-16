@@ -1,0 +1,46 @@
+//! Typed identifiers, so a member can't be passed where a project is meant.
+
+use derive_more::{Display, From};
+
+/// Defines a newtype identifier over `$inner`, ordered and printable as its
+/// inner value.
+macro_rules! id {
+    ($(#[$doc:meta])* $name:ident($inner:ty)) => {
+        $(#[$doc])*
+        #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Display, From)]
+        pub struct $name($inner);
+
+        impl $name {
+            /// The identifier made of `value`.
+            pub fn new(value: impl Into<$inner>) -> Self {
+                Self(value.into())
+            }
+        }
+    };
+}
+
+id! {
+    /// A machine agents run on, such as `arrakis`.
+    HostId(String)
+}
+
+id! {
+    /// A project, which is also the key of its room.
+    ProjectId(String)
+}
+
+id! {
+    /// A person or an agent.
+    MemberId(String)
+}
+
+id! {
+    /// A message. Backends hand them out in increasing order, so a larger
+    /// id is a later message.
+    MessageId(u64)
+}
+
+id! {
+    /// A permission request, unique across rooms.
+    PermissionId(u64)
+}

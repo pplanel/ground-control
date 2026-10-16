@@ -4,11 +4,13 @@
 //! out. The app never queries a backend and never waits on one: it folds
 //! whatever events arrive into its own state and sends commands that come
 //! back, later, as more events. That keeps the boundary narrow enough that
-//! very different sources fit behind it: the scripted mock used for the
+//! very different sources fit behind it: the scripted [`mock`] used for the
 //! prototype, and later adapters for workmux, GitHub, Linear, Claude Code
 //! transcripts and the other Macs.
 //!
-//! The trait and the mock arrive in milestone 7; for now this crate only
-//! marks the boundary.
+//! The backend trait arrives in milestone 7; for now [`mock`] provides the
+//! fixtures the prototype starts from.
 
 pub use gc_domain as domain;
+
+pub mod mock;

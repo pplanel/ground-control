@@ -23,6 +23,9 @@ futures = "0.3"
 clap = { version = "4", features = ["derive"] }
 color-eyre = "0.6"
 thiserror = "2"
+jiff = "0.2"
+derive_more = { version = "2", features = ["display", "from"] }
+textwrap = "0.16"
 palette = "0.7"
 unicode-segmentation = "1"
 unicode-width = "0.2"

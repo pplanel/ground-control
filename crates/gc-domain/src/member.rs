@@ -1,0 +1,74 @@
+//! Members of rooms: people and agents.
+
+use crate::id::{HostId, MemberId};
+
+/// Someone who can be in a room: a person or an agent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Member {
+    /// Its identifier.
+    pub id: MemberId,
+    /// How it is shown, such as `Liet`.
+    pub name: String,
+    /// Person or agent, with what only that kind has.
+    pub kind: MemberKind,
+}
+
+/// What kind of member, with the data that only that kind has.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MemberKind {
+    /// A person.
+    Human {
+        /// Their handle, such as `pplanel`.
+        handle: String,
+    },
+    /// An agent session.
+    Agent(Agent),
+}
+
+/// An agent: where it runs, what it is for, and what it is doing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Agent {
+    /// The machine it runs on.
+    pub host: HostId,
+    /// What it is for.
+    pub role: AgentRole,
+    /// What it is doing now.
+    pub presence: Presence,
+}
+
+/// What an agent is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentRole {
+    /// Coordinates a project's room: takes requests, dispatches workers,
+    /// reports back.
+    Coordinator,
+    /// Works on one task in a project.
+    Worker,
+    /// A machine's own named agent (Liet on arrakis, Duncan on caladan,
+    /// Thufir on imperium), present across projects.
+    HostAgent,
+}
+
+/// What an agent is doing. Matches workmux's statuses, plus idle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Presence {
+    /// Running: thinking, editing, calling tools.
+    Working,
+    /// Stopped until a person acts, such as answering a permission request.
+    Waiting,
+    /// Present, with nothing to do.
+    #[default]
+    Idle,
+    /// Finished its task.
+    Done,
+}
+
+impl Member {
+    /// The agent part, if this member is an agent.
+    pub fn agent(&self) -> Option<&Agent> {
+        match &self.kind {
+            MemberKind::Agent(agent) => Some(agent),
+            MemberKind::Human { .. } => None,
+        }
+    }
+}
