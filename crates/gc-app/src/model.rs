@@ -5,15 +5,12 @@ use gc_domain::World;
 use gc_domain::id::{MemberId, MessageId};
 use gc_domain::room::Room;
 use gc_ui::Theme;
-use gc_ui::command_bar;
 use gc_ui::logo::Logo;
 use jiff::Timestamp;
 use ratatui::layout::Rect;
 use ratatui_textarea::TextArea;
 
-use crate::lobby::LobbyRegions;
 use crate::nav::{self, Keymap, Panel};
-use crate::room::RoomRegions;
 
 /// Which vim mode the app is in.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -146,25 +143,13 @@ impl Model {
         self.help
     }
 
-    /// Where the lobby or a room goes: the terminal above the command bar
-    /// and the bottom line.
-    pub(crate) fn lobby_area(&self) -> Rect {
-        Rect {
-            height: self.terminal.height.saturating_sub(command_bar::HEIGHT + 1),
-            ..self.terminal
-        }
-    }
-
-    /// The focusable panels on screen, left to right.
+    /// The focusable panels, left to right. On a narrow screen only the
+    /// focused one shows, but all of them stay reachable.
     pub(crate) fn panels(&self) -> nav::Layout {
         let side = match self.screen {
-            Screen::Lobby => LobbyRegions::new(self.lobby_area())
-                .rooms
-                .map(|_| Panel::Navigator),
-            Screen::Room(_) => RoomRegions::new(self.lobby_area())
-                .members
-                .map(|_| Panel::Members),
+            Screen::Lobby => Panel::Navigator,
+            Screen::Room(_) => Panel::Members,
         };
-        nav::Layout::new(side.into_iter().chain([Panel::Feed]))
+        nav::Layout::new([side, Panel::Feed])
     }
 }

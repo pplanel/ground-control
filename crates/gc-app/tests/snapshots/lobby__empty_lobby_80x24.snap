@@ -1,5 +1,6 @@
 ---
 source: crates/gc-app/tests/lobby.rs
+assertion_line: 50
 expression: "render(&empty(), 80, 24)"
 ---
 "                                                                                "
@@ -25,4 +26,4 @@ expression: "render(&empty(), 80, 24)"
 "╭ lobby ───────────────────────────────────────────────────────────────────────╮"
 "│ ❯  i to write · / for a command                                              │"
 "╰──────────────────────────────────────────────────────────────────────────────╯"
-"/down move · enter open · ctrl-h/ctrl-w h panes · i write · / : command · ? keys"
+"             j/down move · enter open · ctrl-h/ctrl-w h panes · i write · ? keys"

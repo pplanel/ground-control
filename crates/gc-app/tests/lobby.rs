@@ -71,7 +71,7 @@ fn lobby_without_sidebar_90x30() {
 }
 
 #[test]
-fn lobby_feed_only_70x24() {
+fn lobby_70x24() {
     insta::assert_snapshot!(render(&populated(), 70, 24));
 }
 

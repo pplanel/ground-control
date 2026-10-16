@@ -15,6 +15,7 @@
 //! those widgets out in named regions. Nothing in `gc_ui` needs to know
 //! what a room or an agent is.
 
+mod columns;
 mod command;
 mod lobby;
 mod model;

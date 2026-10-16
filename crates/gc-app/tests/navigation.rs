@@ -136,10 +136,12 @@ fn ctrl_w_sequences_move_focus_too() {
 }
 
 #[test]
-fn on_a_narrow_screen_the_feed_has_focus_and_left_leaves() {
-    let mut m = lobby(70, 24);
-    assert_eq!(m.focus(), Panel::Feed, "the navigator is hidden");
-    assert_eq!(ctrl(&mut m, 'h'), vec![Effect::FocusPane(Direction::Left)]);
+fn a_77_column_pane_keeps_the_navigator() {
+    let mut m = lobby(77, 24);
+    assert_eq!(m.focus(), Panel::Navigator);
+    ctrl(&mut m, 'l');
+    assert_eq!(ctrl(&mut m, 'h'), vec![], "back to the navigator, not out");
+    assert_eq!(m.focus(), Panel::Navigator);
 }
 
 #[test]
@@ -472,4 +474,30 @@ fn room_with_the_bar_open_120x36() {
     enter(&mut m);
     press(&mut m, "i@liet run the tests");
     insta::assert_snapshot!(render(&m, 120, 36));
+}
+
+#[test]
+fn below_60_columns_one_panel_shows_and_ctrl_h_l_swap_them() {
+    let mut m = lobby(50, 24);
+    assert_eq!(m.focus(), Panel::Navigator);
+    let shows = |m: &Model, text: &str| format!("{:?}", render(m, 50, 24).buffer()).contains(text);
+    assert!(shows(&m, "Projects") && !shows(&m, "Lobby ─"));
+    assert_eq!(ctrl(&mut m, 'l'), vec![], "stays in the app");
+    assert_eq!(m.focus(), Panel::Feed);
+    assert!(shows(&m, "Lobby ─") && !shows(&m, "Projects"));
+    assert_eq!(ctrl(&mut m, 'h'), vec![]);
+    assert_eq!(m.focus(), Panel::Navigator);
+    assert_eq!(
+        ctrl(&mut m, 'h'),
+        vec![Effect::FocusPane(Direction::Left)],
+        "past the navigator, focus leaves"
+    );
+}
+
+#[test]
+fn lobby_single_column_50x24() {
+    let mut m = lobby(50, 24);
+    insta::assert_snapshot!("navigator_50x24", render(&m, 50, 24));
+    ctrl(&mut m, 'l');
+    insta::assert_snapshot!("feed_50x24", render(&m, 50, 24));
 }
