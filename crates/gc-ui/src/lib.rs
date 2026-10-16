@@ -27,6 +27,7 @@ pub mod navigator;
 pub mod needs;
 pub mod pairs;
 pub mod projects;
+pub mod reader;
 pub mod rooms;
 pub mod section;
 pub mod state;

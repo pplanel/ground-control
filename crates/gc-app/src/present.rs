@@ -8,7 +8,7 @@
 use gc_domain::World;
 use gc_domain::id::{MemberId, MessageId, ProjectId};
 use gc_domain::member::{AgentRole, MemberKind, Presence};
-use gc_domain::message::{About, Content, Message};
+use gc_domain::message::{About, Content, Message, Source};
 use gc_domain::plug::Plug;
 use gc_domain::room::Room;
 use gc_domain::signal::{SignalSpec, Subject, SubjectKind, Tone, Value};
@@ -474,6 +474,36 @@ fn feed_line(world: &World, content: &Content) -> FeedLine {
             state: request.state,
         },
     }
+}
+
+/// Message `id` whole, for the reader: a title saying who (or what) and
+/// when, and all its text.
+pub(crate) fn reading(world: &World, now: Timestamp, id: &MessageId) -> Option<(String, String)> {
+    let message = world.all_messages().find(|m| m.id == *id)?;
+    let when = ago(now, message.at);
+    let (who, text) = match &message.content {
+        Content::Chat(chat) => (author(world, &chat.from).name, chat.text.clone()),
+        Content::Event(event) => {
+            let source = match event.source {
+                Source::Git => "git",
+                Source::GitHub => "github",
+                Source::Linear => "linear",
+                Source::Ci => "ci",
+                Source::Host => "host",
+                Source::Process => "process",
+            };
+            (source.to_string(), event.text.clone())
+        }
+        Content::Permission(request) => (
+            format!(
+                "{} asks to use {}",
+                author(world, &request.from).name,
+                request.tool
+            ),
+            request.summary.clone(),
+        ),
+    };
+    Some((format!("{who} · {when}"), text))
 }
 
 /// A member as the feed shows them; an unknown id shows as itself.

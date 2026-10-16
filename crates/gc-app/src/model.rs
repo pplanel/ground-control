@@ -18,6 +18,7 @@ use crate::complete::Completion;
 use crate::form::OpenForm;
 use crate::metrics::Metrics;
 use crate::nav::{self, Panel};
+use crate::reader::Reading;
 use crate::registry::Registry;
 use crate::switcher::Switcher;
 
@@ -100,6 +101,8 @@ pub struct Model {
     pub(crate) metrics: Metrics,
     /// Whether the metrics overlay is open.
     pub(crate) metrics_open: bool,
+    /// A text open whole, such as a message the feed cut.
+    pub(crate) reader: Option<Reading>,
     /// When the app started, for its uptime.
     pub(crate) started: Timestamp,
 }
@@ -139,6 +142,7 @@ impl Model {
             form: None,
             metrics: Metrics::default(),
             metrics_open: false,
+            reader: None,
             started: now,
         }
     }
@@ -239,9 +243,13 @@ impl Model {
     }
 
     /// Whether anything is open over the screen: a form, the switcher,
-    /// the keys or the metrics.
+    /// the keys, the metrics or the reader.
     pub fn overlay_open(&self) -> bool {
-        self.form.is_some() || self.switcher.is_some() || self.help || self.metrics_open
+        self.form.is_some()
+            || self.switcher.is_some()
+            || self.help
+            || self.metrics_open
+            || self.reader.is_some()
     }
 
     /// Closes whatever is open over the screen, so the one opening next is
@@ -251,11 +259,19 @@ impl Model {
         self.switcher = None;
         self.help = false;
         self.metrics_open = false;
+        self.reader = None;
     }
 
     /// Whether a connector's form is open.
     pub fn form_open(&self) -> bool {
         self.form.is_some()
+    }
+
+    /// What the reader shows, title and text, while it is open.
+    pub fn reading(&self) -> Option<(&str, &str)> {
+        self.reader
+            .as_ref()
+            .map(|r| (r.title.as_str(), r.text.as_str()))
     }
 
     /// Whether the room switcher is open.

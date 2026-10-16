@@ -19,6 +19,7 @@ use crate::form::{self, OpenForm, Outcome};
 use crate::model::{Mode, Model, Screen, Status};
 use crate::nav::{Direction, Intent, Panel, Resolution, step};
 use crate::present;
+use crate::reader::{self, Reading};
 use crate::registry::Run;
 use crate::switcher::{self, Switcher};
 
@@ -92,6 +93,10 @@ fn step_model(model: &mut Model, msg: Msg) -> Vec<Effect> {
             }
             None => vec![],
         },
+        Msg::Key(key) if model.reader.is_some() => {
+            reader::key(model, key);
+            vec![]
+        }
         Msg::Key(key) if model.switcher.is_some() => {
             if let Some(room) = switcher::key(model, key) {
                 open_room(model, room);
@@ -467,15 +472,29 @@ fn act(model: &mut Model, intent: Intent, origin: Origin) -> Vec<Effect> {
                 model.selected_message = None;
             }
         }
-        Intent::Open => {
-            if let (Screen::Lobby, Panel::Navigator, Some(room)) =
-                (&model.screen, model.focus(), model.selected_room.clone())
-            {
+        Intent::Open => match (model.focus(), model.selected_room.clone()) {
+            (Panel::Navigator, Some(room)) if model.screen == Screen::Lobby => {
                 open_room(model, room);
             }
-        }
+            (Panel::Feed, _) if model.tab.is_none() => read_selected(model),
+            _ => {}
+        },
     }
     vec![]
+}
+
+/// Opens the message selected in the feed whole, over the screen, since
+/// the feed cuts what is taller than itself.
+fn read_selected(model: &mut Model) {
+    let Some((title, text)) = model
+        .selected_message
+        .as_ref()
+        .and_then(|id| present::reading(&model.world, model.now, id))
+    else {
+        return;
+    };
+    model.close_overlays();
+    model.reader = Some(Reading::new(title, text));
 }
 
 /// Moves the keyboard to the bar, starting an empty draft with `start`.

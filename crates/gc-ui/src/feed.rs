@@ -191,7 +191,7 @@ impl<'a> Feed<'a> {
                 Line::from(vec![
                     Span::raw(" ".repeat(indent)),
                     Span::styled(
-                        format!("… {} more lines", lines.len() - fits),
+                        format!("… {} more lines · enter to read", lines.len() - fits),
                         theme.text_subtle,
                     ),
                 ])

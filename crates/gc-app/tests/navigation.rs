@@ -1328,3 +1328,91 @@ fn details_go_to_the_request_in_its_room() {
         "and a answers it there"
     );
 }
+
+/// A message from liet in ground-control, far taller than any feed, and
+/// its text.
+fn long_message() -> (DomainEvent, String) {
+    use gc_backend::domain::message::{Chat, Content, Message};
+    let text = std::iter::once(
+        "Here is the whole plan, since it doesn't fit the feed: every step, \
+         in order, with what each one checks before the next starts."
+            .to_string(),
+    )
+    .chain((1..=60).map(|n| format!("step {n}: check it")))
+    .chain(["the end of the plan".to_string()])
+    .collect::<Vec<_>>()
+    .join("\n");
+    let posted = DomainEvent::Posted(Message {
+        id: MessageId::new(20_000u64),
+        at: now(),
+        about: About::Project(ProjectId::new("ground-control")),
+        content: Content::Chat(Chat {
+            from: MemberId::new("liet"),
+            text: text.clone(),
+            mentions: Vec::new(),
+        }),
+    });
+    (posted, text)
+}
+
+/// What the screen shows, as one string to search.
+fn screen(model: &Model) -> String {
+    format!("{:?}", render(model, 120, 36).buffer())
+}
+
+#[test]
+fn enter_on_a_cut_message_opens_it_whole_and_esc_closes_it() {
+    let mut m = in_ground_control();
+    let (posted, text) = long_message();
+    update(&mut m, Msg::Domain(posted));
+    press(&mut m, "G");
+    let feed = screen(&m);
+    assert!(feed.contains("enter to read"), "the feed cuts it");
+    assert!(!feed.contains("the end of the plan"), "and hides the end");
+
+    enter(&mut m);
+    assert_eq!(
+        m.reading().map(|(_, t)| t),
+        Some(text.as_str()),
+        "all of it"
+    );
+    insta::assert_snapshot!(render(&m, 120, 36));
+    press(&mut m, "G");
+    assert!(
+        screen(&m).contains("the end of the plan"),
+        "G scrolls to the end"
+    );
+
+    esc(&mut m);
+    assert_eq!(m.reading(), None);
+    assert_eq!(
+        m.screen(),
+        &Screen::Room(project("ground-control")),
+        "esc closes the reader, not the room"
+    );
+}
+
+#[test]
+fn the_reader_scrolls_with_j_k_and_ctrl_d_and_q_closes_it() {
+    let mut m = in_ground_control();
+    let (posted, _) = long_message();
+    update(&mut m, Msg::Domain(posted));
+    press(&mut m, "G");
+    enter(&mut m);
+    let top = screen(&m);
+    assert!(top.contains("Here is the whole plan"));
+    press(&mut m, "jj");
+    assert!(
+        !screen(&m).contains("Here is the whole plan"),
+        "j scrolls down"
+    );
+    press(&mut m, "kk");
+    assert_eq!(screen(&m), top, "k scrolls back up");
+    ctrl(&mut m, 'd');
+    assert!(!screen(&m).contains("step 1:"), "ctrl-d goes half a page");
+    ctrl(&mut m, 'u');
+    assert_eq!(screen(&m), top, "ctrl-u comes back");
+    press(&mut m, "q");
+    assert_eq!(m.reading(), None, "q closes it too");
+    assert_eq!(m.screen(), &Screen::Room(project("ground-control")));
+}

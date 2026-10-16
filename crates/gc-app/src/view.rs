@@ -10,6 +10,7 @@ use gc_ui::command_bar::{self, CommandBar};
 use gc_ui::form::FormView;
 use gc_ui::help::KeyHelp;
 use gc_ui::hints::HintBar;
+use gc_ui::reader::Reader;
 use gc_ui::switcher::Switcher as SwitcherBox;
 use gc_ui::wildmenu::Wildmenu;
 
@@ -58,6 +59,12 @@ pub fn view(model: &Model, frame: &mut Frame) {
             .collect();
         frame.render_widget(
             SwitcherBox::new(&open.query, &rows, open.selected, theme),
+            frame.area(),
+        );
+    }
+    if let Some(reading) = &model.reader {
+        frame.render_widget(
+            Reader::new(&reading.title, &reading.text, theme).scroll(reading.scroll),
             frame.area(),
         );
     }

@@ -24,6 +24,7 @@ mod metrics;
 mod model;
 pub mod nav;
 mod present;
+mod reader;
 mod registry;
 mod room;
 mod switcher;
