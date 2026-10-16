@@ -158,16 +158,23 @@ pub fn alias(project: &ProjectId, server: &OwnedServerName) -> OwnedRoomAliasId 
 }
 
 /// The local part of an agent's Matrix user: a machine's agent by its
-/// name, anyone else under `gc_`, in the appservice's namespace.
+/// name, shown `name` or id (a terminal session named `liet` has an id
+/// like `claude-b11425fd`), anyone else under `gc_`, in the appservice's
+/// namespace.
 ///
 /// ```
 /// use gc_backend::matrix::agent_localpart;
 /// use gc_domain::id::MemberId;
 ///
-/// assert_eq!(agent_localpart(&MemberId::new("liet")), "liet");
-/// assert_eq!(agent_localpart(&MemberId::new("claude-1")), "gc_claude-1");
+/// assert_eq!(agent_localpart(&MemberId::new("liet"), "Liet"), "liet");
+/// assert_eq!(agent_localpart(&MemberId::new("claude-b11425fd"), "liet"), "liet");
+/// assert_eq!(agent_localpart(&MemberId::new("claude-1"), "Claude"), "gc_claude-1");
 /// ```
-pub fn agent_localpart(member: &MemberId) -> String {
+pub fn agent_localpart(member: &MemberId, name: &str) -> String {
+    let by_name = localpart(name);
+    if HOST_AGENTS.contains(&by_name.as_str()) {
+        return by_name;
+    }
     let part = localpart(&member.to_string());
     if HOST_AGENTS.contains(&part.as_str()) {
         part
@@ -183,6 +190,8 @@ pub struct Said {
     pub project: ProjectId,
     /// The agent.
     pub from: MemberId,
+    /// The agent's shown name, such as `liet`.
+    pub name: String,
     /// What it said.
     pub text: String,
 }
@@ -196,7 +205,8 @@ pub struct Said {
 #[derive(Debug)]
 pub struct Relay {
     tx: mpsc::UnboundedSender<Said>,
-    agents: HashSet<MemberId>,
+    /// The agents, with their shown names.
+    agents: HashMap<MemberId, String>,
     since: Timestamp,
 }
 
@@ -206,7 +216,7 @@ impl Relay {
         match event {
             DomainEvent::MemberUpserted { member, .. } => {
                 if matches!(member.kind, MemberKind::Agent(_)) {
-                    self.agents.insert(member.id.clone());
+                    self.agents.insert(member.id.clone(), member.name.clone());
                 } else {
                     self.agents.remove(&member.id);
                 }
@@ -217,12 +227,16 @@ impl Relay {
                 else {
                     return;
                 };
-                if message.at < self.since || !self.agents.contains(&chat.from) {
+                let Some(name) = self.agents.get(&chat.from) else {
+                    return;
+                };
+                if message.at < self.since {
                     return;
                 }
                 let _ = self.tx.send(Said {
                     project: project.clone(),
                     from: chat.from.clone(),
+                    name: name.clone(),
                     text: chat.text.clone(),
                 });
             }
@@ -256,7 +270,7 @@ impl Matrix {
         };
         let relay = Relay {
             tx,
-            agents: HashSet::new(),
+            agents: HashMap::new(),
             since: Timestamp::now(),
         };
         (matrix, relay)
@@ -375,7 +389,7 @@ impl Bridge {
     /// the agent up first if needed.
     async fn say(&mut self, line: &Said) -> Result<(), api::Error> {
         let room = self.room(&line.project).await?;
-        let localpart = agent_localpart(&line.from);
+        let localpart = agent_localpart(&line.from, &line.name);
         let agent = user(&localpart, &self.config.server);
         if !self.registered.contains(&agent) {
             self.api.register(&localpart).await?;
@@ -538,16 +552,29 @@ mod tests {
     #[test]
     fn machines_agents_keep_their_names_and_the_rest_go_under_gc() {
         for name in HOST_AGENTS {
-            assert_eq!(agent_localpart(&MemberId::new(name)), name);
+            assert_eq!(agent_localpart(&MemberId::new(name), name), name);
         }
-        assert_eq!(agent_localpart(&MemberId::new("Liet")), "liet");
-        assert_eq!(agent_localpart(&MemberId::new("pedro")), "gc_pedro");
+        assert_eq!(agent_localpart(&MemberId::new("Liet"), "Liet"), "liet");
+        // A terminal session named `liet` (`claude --name liet`) is Liet,
+        // whatever its id.
         assert_eq!(
-            agent_localpart(&MemberId::new("claude-ec6b/1 x")),
+            agent_localpart(&MemberId::new("claude-b11425fd"), "liet"),
+            "liet"
+        );
+        assert_eq!(
+            agent_localpart(&MemberId::new("pedro"), "Pedro"),
+            "gc_pedro"
+        );
+        assert_eq!(
+            agent_localpart(&MemberId::new("claude-ec6b/1 x"), "Claude"),
             "gc_claude-ec6b_1_x"
         );
         assert_eq!(
-            user(&agent_localpart(&MemberId::new("tail-fix")), &server()).as_str(),
+            user(
+                &agent_localpart(&MemberId::new("tail-fix"), "tail-fix"),
+                &server()
+            )
+            .as_str(),
             "@gc_tail-fix:pplanel.dev"
         );
     }

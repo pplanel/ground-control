@@ -11,7 +11,7 @@
 //!
 //! Nothing leaves the machine: the transcripts are read where they are.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::io::{Read as _, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -26,6 +26,7 @@ use jiff::Timestamp;
 use serde::Deserialize;
 
 use crate::connector::{Connector, Emit, NoActions, NoSignals, NoTabs, Outbox};
+use crate::hooks;
 
 /// How often transcripts are looked at.
 const POLL: Duration = Duration::from_secs(5);
@@ -101,6 +102,18 @@ pub fn transcripts(config: &Path, project: &Path) -> PathBuf {
         })
         .collect();
     config.join("projects").join(slug)
+}
+
+/// The session's name in `text`, a transcript's end: the last title
+/// Claude Code recorded (`claude --name liet`, `/rename`), if any.
+fn title(text: &str) -> Option<String> {
+    text.lines().rev().find_map(|line| {
+        let value: serde_json::Value = serde_json::from_str(line).ok()?;
+        (value["type"] == "custom-title")
+            .then(|| value["customTitle"].as_str().map(str::to_string))
+            .flatten()
+            .filter(|t| !t.is_empty())
+    })
 }
 
 /// The newest transcript in `dir`, if any.
@@ -236,15 +249,12 @@ impl Connector for ClaudeSessions {
         let me = self.me.clone();
         let agent = self.agent.clone();
         async move {
-            let now = Timestamp::now();
-            out.emit(Emit::Event(DomainEvent::MemberUpserted {
-                member: agent.clone(),
-                at: now,
-            }))
-            .await;
             let mut posted: HashSet<String> = HashSet::new();
             let mut sizes: Vec<u64> = vec![0; projects.len()];
-            let mut joined: Vec<bool> = vec![false; projects.len()];
+            // Each session is its own member, as the peers know it: the
+            // same id, and its name (`claude --name`) when it has one.
+            let mut named: HashMap<MemberId, String> = HashMap::new();
+            let mut joined: HashSet<(usize, MemberId)> = HashSet::new();
             loop {
                 for (i, (project, path)) in projects.iter().enumerate() {
                     let Some(file) = newest(&transcripts(&config, path)) else {
@@ -267,11 +277,28 @@ impl Connector for ClaudeSessions {
                         }
                     }
                     sizes[i] = len;
-                    if !joined[i] {
-                        joined[i] = true;
+                    let session = file
+                        .file_stem()
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    let id = MemberId::new(hooks::member_id("claude", &session));
+                    let name = title(&text).unwrap_or_else(|| agent.name.clone());
+                    if named.get(&id) != Some(&name) {
+                        named.insert(id.clone(), name.clone());
+                        out.emit(Emit::Event(DomainEvent::MemberUpserted {
+                            member: Member {
+                                id: id.clone(),
+                                name,
+                                kind: agent.kind.clone(),
+                            },
+                            at: Timestamp::now(),
+                        }))
+                        .await;
+                    }
+                    if joined.insert((i, id.clone())) {
                         out.emit(Emit::Event(DomainEvent::Joined {
                             project: project.clone(),
-                            member: agent.id.clone(),
+                            member: id.clone(),
                         }))
                         .await;
                     }
@@ -285,11 +312,7 @@ impl Connector for ClaudeSessions {
                     }
                     for line in new {
                         posted.insert(line.uuid.clone());
-                        let from = if line.agent {
-                            agent.id.clone()
-                        } else {
-                            me.clone()
-                        };
+                        let from = if line.agent { id.clone() } else { me.clone() };
                         out.emit(Emit::PostAt {
                             about: About::Project(project.clone()),
                             content: Content::Chat(Chat {

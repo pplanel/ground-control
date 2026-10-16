@@ -622,10 +622,16 @@ async fn claude_sessions_post_what_was_said_once_and_follow_new_lines() {
     let _claude = spawn(sessions, out);
     let first = record_for(&mut seen, Instant::now(), Duration::from_secs(1)).await;
     assert_eq!(first.len(), 4, "{first:?}");
-    assert!(first[0].contains("MemberUpserted") && first[1].contains("Joined"));
+    // The session is its own member, with the id a peer gives it; without
+    // a title it takes the configured agent's name.
+    assert!(
+        first[0].contains("MemberUpserted") && first[0].contains("Thufir"),
+        "{first:?}"
+    );
+    assert!(first[1].contains("Joined"));
     assert_eq!(
         &first[2..],
-        ["0ms pedro: run the tests", "0ms thufir: on it"]
+        ["0ms pedro: run the tests", "0ms claude-session: on it"]
     );
 
     let mut append = std::fs::OpenOptions::new()
@@ -636,7 +642,26 @@ async fn claude_sessions_post_what_was_said_once_and_follow_new_lines() {
     let start = Instant::now();
     let next = record_for(&mut seen, start, Duration::from_secs(12)).await;
     assert_eq!(next.len(), 1, "only the new line: {next:?}");
-    assert!(next[0].ends_with("thufir: all green"), "at the next look");
+    assert!(
+        next[0].ends_with("claude-session: all green"),
+        "at the next look"
+    );
+
+    // Named (`claude --name liet`), the session is shown by its name.
+    writeln!(
+        append,
+        r#"{{"type":"custom-title","customTitle":"liet","sessionId":"session"}}"#
+    )
+    .unwrap();
+    writeln!(append, "{}", line("d", "assistant", "here")).unwrap();
+    let named = record_for(&mut seen, Instant::now(), Duration::from_secs(12)).await;
+    assert!(
+        named
+            .iter()
+            .any(|e| e.contains("MemberUpserted") && e.contains("liet")),
+        "{named:?}"
+    );
+    assert!(named.iter().any(|e| e.ends_with("claude-session: here")));
     std::fs::remove_dir_all(&root).ok();
 }
 
