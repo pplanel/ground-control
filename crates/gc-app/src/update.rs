@@ -4,7 +4,7 @@ use crokey::KeyCombination;
 use gc_domain::action::{Context, Scope};
 use std::collections::BTreeSet;
 
-use gc_domain::id::{ActionId, MessageId};
+use gc_domain::id::{ActionId, MessageId, TabId};
 use gc_domain::message::{Content, Decision};
 use gc_domain::room::Room;
 use gc_domain::{Command, DomainEvent};
@@ -132,9 +132,10 @@ fn run(model: &mut Model, action: &ActionId, args: String, origin: Origin) -> Ve
     let Some(entry) = model.registry.entry(action) else {
         return vec![];
     };
-    match entry.run {
+    match entry.run.clone() {
         Run::Core(intent) => act(model, intent, origin),
         Run::Connector(scope) => invoke(model, action.clone(), scope, args),
+        Run::Tab(tab) => go_to_tab(model, tab),
     }
 }
 
@@ -266,6 +267,8 @@ fn act(model: &mut Model, intent: Intent, origin: Origin) -> Vec<Effect> {
         Intent::Quit => return vec![Effect::Quit],
         Intent::Approve => return decide(model, Decision::Approve, origin),
         Intent::Deny => return decide(model, Decision::Deny, origin),
+        Intent::NextTab => step_tab(model, true),
+        Intent::PreviousTab => step_tab(model, false),
         Intent::NextPending => jump_to_pending(model, true),
         Intent::PreviousPending => jump_to_pending(model, false),
         Intent::Write => start_writing(model, ""),
@@ -326,6 +329,10 @@ fn move_selection(model: &mut Model, intent: Intent) {
                 model.selected_member = step(&members, model.selected_member.as_ref(), intent);
             }
         }
+        Panel::Feed if model.tab.is_some() => {
+            let rows: Vec<usize> = (0..present::tab_rows(model).len()).collect();
+            model.selected_row = step(&rows, model.selected_row.as_ref(), intent);
+        }
         Panel::Feed => {
             let messages = present::message_order(&model.world, room.as_ref());
             model.selected_message = step(&messages, model.selected_message.as_ref(), intent);
@@ -350,6 +357,47 @@ fn open_room(model: &mut Model, room: Room) {
     model.focus = Panel::Feed;
     model.selected_message = None;
     model.selected_member = None;
+    model.tab = None;
+    model.selected_row = None;
+}
+
+/// Shows the open room's next (or previous) tab, the chat counting as
+/// the first, wrapping around.
+fn step_tab(model: &mut Model, forward: bool) {
+    let Screen::Room(room) = &model.screen else {
+        return;
+    };
+    let tabs: Vec<Option<TabId>> = std::iter::once(None)
+        .chain(model.tabs_of(room).into_iter().map(|t| Some(t.id.clone())))
+        .collect();
+    let here = tabs.iter().position(|t| *t == model.tab).unwrap_or(0);
+    let next = if forward {
+        (here + 1) % tabs.len()
+    } else {
+        (here + tabs.len() - 1) % tabs.len()
+    };
+    model.tab = tabs[next].clone();
+    model.selected_row = None;
+    model.focus = Panel::Feed;
+}
+
+/// Goes to `tab` in the room of the project in play: the open one, or
+/// from the lobby, the selected project's, opening it.
+fn go_to_tab(model: &mut Model, tab: TabId) -> Vec<Effect> {
+    let Some(project) = model.project_in_play() else {
+        model.status = Some(Status::Info(
+            "tabs belong to projects: select one first".into(),
+        ));
+        return vec![];
+    };
+    let room = Room::Project(project);
+    if model.screen != Screen::Room(room.clone()) {
+        open_room(model, room);
+    }
+    model.tab = Some(tab);
+    model.selected_row = None;
+    model.focus = Panel::Feed;
+    vec![]
 }
 
 /// A key in Insert mode: Enter sends and stays here for the next line, as

@@ -51,11 +51,15 @@ pub enum Intent {
     NextPending,
     /// Select the previous permission request waiting.
     PreviousPending,
+    /// Show the room's next tab.
+    NextTab,
+    /// Show the room's previous tab.
+    PreviousTab,
 }
 
 impl Intent {
     /// Every intent, in the order help lists them.
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 20] = [
         Self::Down,
         Self::Up,
         Self::Top,
@@ -74,6 +78,8 @@ impl Intent {
         Self::Deny,
         Self::NextPending,
         Self::PreviousPending,
+        Self::NextTab,
+        Self::PreviousTab,
     ];
 
     /// Its action's name, `core.` and what it does.
@@ -104,6 +110,8 @@ impl Intent {
             Self::Deny => "deny",
             Self::NextPending => "pending.next",
             Self::PreviousPending => "pending.previous",
+            Self::NextTab => "tab.next",
+            Self::PreviousTab => "tab.previous",
         };
         ActionId::new(format!("core.{name}"))
     }

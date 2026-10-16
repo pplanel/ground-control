@@ -19,7 +19,7 @@ use gc_backend::domain::member::Presence;
 use gc_backend::domain::message::{About, Content, Decision};
 use gc_backend::domain::room::DirectId;
 use gc_backend::domain::signal::{Subject, Value};
-use gc_backend::mock::{MockGithub, MockMesh, PACE, Responder, fixtures};
+use gc_backend::mock::{MockGithub, MockLinear, MockMesh, PACE, Responder, fixtures};
 use jiff::Timestamp;
 use pretty_assertions::assert_eq;
 use tokio::sync::mpsc::Receiver;
@@ -85,6 +85,10 @@ fn show(emit: Emit) -> String {
             };
             format!("{about} {signal} {value}")
         }
+        Emit::Change(Change::Table { subject, tab, rows })
+        | Emit::Event(DomainEvent::Table {
+            subject, tab, rows, ..
+        }) => format!("{subject:?} {tab} {} rows", rows.len()),
         Emit::Event(DomainEvent::Snapshot(_)) => "snapshot".into(),
         Emit::Event(other) => format!("{other:?}"),
     }
@@ -451,4 +455,40 @@ async fn the_mesh_passes_a_decision_on_and_the_agent_answers() {
         ],
         "a second decision on the same request changes nothing"
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn github_and_linear_report_their_tables_when_plugged() {
+    let projects = || [ProjectId::new("claude-mesh"), ProjectId::new("airshell")];
+    let (out, mut seen) = Outbox::channel(64);
+    let _github = spawn(MockGithub::new(projects()), out.clone());
+    let _linear = spawn(MockLinear::new(projects()), out);
+    let tabs: Vec<String> = record(&mut seen, Instant::now())
+        .await
+        .into_iter()
+        .filter(|s| s.contains("claude-mesh"))
+        .map(|s| s.split(' ').nth(2).unwrap_or_default().to_string())
+        .collect();
+    assert_eq!(
+        tabs,
+        [
+            "github.issues",
+            "github.workflows",
+            "github.environments",
+            "github.secrets",
+            "linear.issues"
+        ]
+    );
+}
+
+#[test]
+fn secrets_show_names_and_dates_never_values() {
+    let plug = describe(&MockGithub::default());
+    let secrets = plug
+        .tabs
+        .iter()
+        .find(|t| t.id.to_string() == "github.secrets")
+        .expect("a secrets tab");
+    assert_eq!(secrets.columns, ["secret", "scope", "updated"]);
+    assert_eq!(secrets.keys.as_deref(), Some("g a s"));
 }

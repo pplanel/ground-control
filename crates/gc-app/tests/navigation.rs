@@ -14,7 +14,7 @@ use gc_backend::domain::plug::Plug;
 use gc_backend::domain::room::Room;
 use gc_backend::domain::signal::Subject;
 use gc_backend::domain::{Command, DomainEvent};
-use gc_backend::mock::{CiState, MockGithub, MockMesh, Responder, fixtures};
+use gc_backend::mock::{CiState, MockGithub, MockLinear, MockMesh, Responder, fixtures};
 use gc_ui::Theme;
 use jiff::Timestamp;
 use ratatui::Terminal;
@@ -36,6 +36,7 @@ fn lobby(width: u16, height: u16) -> Model {
     plug(&mut model, describe_chat(&responder()));
     plug(&mut model, describe(&MockGithub::default()));
     plug(&mut model, describe_agents(&mesh()));
+    plug(&mut model, describe(&MockLinear::default()));
     model
 }
 
@@ -926,4 +927,76 @@ fn with_no_agent_connector_deciding_says_so() {
             "no agent connector plugged: nothing passes the decision on".into()
         ))
     );
+}
+
+/// Applies the tables the mock GitHub and Linear report about the
+/// fixture projects when plugged, as the runtime would.
+async fn with_tables(m: &mut Model) {
+    let projects: Vec<_> = fixtures::world(now())
+        .projects()
+        .map(|p| p.id.clone())
+        .collect();
+    let (out, mut seen) = Outbox::channel(256);
+    let _github = spawn(MockGithub::new(projects.clone()), out.clone());
+    let _linear = spawn(MockLinear::new(projects), out);
+    let mut stamper = Stamper::default();
+    let end = tokio::time::Instant::now() + std::time::Duration::from_secs(1);
+    while let Ok(Some(emit)) = tokio::time::timeout_at(end, seen.recv()).await {
+        update(m, Msg::Domain(stamper.stamp(emit, now())));
+    }
+}
+
+fn tab_name(m: &Model) -> Option<String> {
+    m.tab().map(ToString::to_string)
+}
+
+#[test]
+fn a_go_to_key_from_the_lobby_opens_the_projects_room_on_that_tab() {
+    let mut m = lobby(120, 36);
+    select(&mut m, &project("claude-mesh"));
+    press(&mut m, "gaw");
+    assert_eq!(m.screen(), &Screen::Room(project("claude-mesh")));
+    assert_eq!(tab_name(&m).as_deref(), Some("github.workflows"));
+}
+
+#[test]
+fn gt_and_gt_shifted_walk_the_tabs_around_from_the_chat() {
+    let mut m = in_ground_control();
+    assert_eq!(tab_name(&m), None, "a room opens on its chat");
+    press(&mut m, "gt");
+    assert_eq!(tab_name(&m).as_deref(), Some("github.issues"));
+    press(&mut m, "gT");
+    assert_eq!(tab_name(&m), None);
+    press(&mut m, "gT");
+    assert_eq!(tab_name(&m).as_deref(), Some("linear.issues"), "around");
+}
+
+#[test]
+fn rooms_without_a_project_have_no_tabs() {
+    let mut m = lobby(120, 36);
+    select(&mut m, &Room::Alerts);
+    enter(&mut m);
+    press(&mut m, "gt");
+    assert_eq!(tab_name(&m), None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn j_and_k_walk_a_tabs_rows() {
+    let mut m = in_ground_control();
+    with_tables(&mut m).await;
+    press(&mut m, "gt");
+    press(&mut m, "j");
+    press(&mut m, "j");
+    let screen = format!("{:?}", render(&m, 120, 36).buffer());
+    assert!(screen.contains("tabs as connector tables"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn each_tab_120x36() {
+    let mut m = in_ground_control();
+    with_tables(&mut m).await;
+    for name in ["issues", "workflows", "environments", "secrets", "linear"] {
+        press(&mut m, "gt");
+        insta::assert_snapshot!(format!("tab_{name}_120x36"), render(&m, 120, 36));
+    }
 }

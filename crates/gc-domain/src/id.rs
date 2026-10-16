@@ -57,6 +57,12 @@ id! {
     SignalId(String)
 }
 
+id! {
+    /// A tab a connector adds to rooms, named `connector.thing`, such as
+    /// `github.workflows`.
+    TabId(String)
+}
+
 impl MessageId {
     /// The id after this one. Provisional, like the single sequence it
     /// assumes (see the crate's draft notes).

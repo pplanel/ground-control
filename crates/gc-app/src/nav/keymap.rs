@@ -222,6 +222,18 @@ impl Keymap {
                     "previous request waiting",
                     None,
                 ),
+                bind(
+                    vec![vec![key!(g), key!(t)]],
+                    Intent::NextTab,
+                    "next tab",
+                    None,
+                ),
+                bind(
+                    vec![vec![key!(g), key!(shift - t)]],
+                    Intent::PreviousTab,
+                    "previous tab",
+                    None,
+                ),
                 bind(vec![vec![key!('?')]], Intent::Help, "keys", Some("keys")),
             ],
         }

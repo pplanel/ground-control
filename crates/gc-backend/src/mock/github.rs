@@ -4,11 +4,13 @@ use gc_domain::action::{Context, Scope};
 use gc_domain::id::ProjectId;
 use gc_domain::message::{About, Content, Event, Level, Source};
 use gc_domain::signal::{Subject, SubjectKind, Tone, Value};
+use gc_domain::tab::Row;
 use jiff::SignedDuration;
 use strum::{Display, EnumString, VariantArray};
 
 use crate::connector::{
-    Actions, Change, Connector, Emit, Outbox, Signal, Signals, Spec, Timed, signal_id,
+    Actions, Change, Connector, Emit, Outbox, Signal, Signals, Spec, Tab, Tabs, Timed, signal_id,
+    tab_id,
 };
 
 /// How long a run takes.
@@ -34,6 +36,49 @@ impl Signals for GithubSignal {
     fn spec(self) -> Signal {
         match self {
             GithubSignal::Ci => Signal::new("ci", SubjectKind::Project).on_card(),
+        }
+    }
+}
+
+/// The tables the mock GitHub adds to project rooms.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Display, VariantArray)]
+pub enum GithubTab {
+    /// Open issues and pull requests.
+    #[strum(serialize = "issues")]
+    Issues,
+    /// Actions workflows and their latest runs.
+    #[strum(serialize = "workflows")]
+    Workflows,
+    /// Deployment environments.
+    #[strum(serialize = "environments")]
+    Environments,
+    /// Actions secrets: names and dates only, never values.
+    #[strum(serialize = "secrets")]
+    Secrets,
+}
+
+impl Tabs for GithubTab {
+    fn spec(self) -> Tab {
+        let project = SubjectKind::Project;
+        match self {
+            GithubTab::Issues => {
+                Tab::new("Issues", project, &["#", "title", "kind", "state"]).keys("g a i")
+            }
+            GithubTab::Workflows => Tab::new(
+                "Workflows",
+                project,
+                &["workflow", "last run", "branch", "when"],
+            )
+            .keys("g a w"),
+            GithubTab::Environments => Tab::new(
+                "Environments",
+                project,
+                &["environment", "url", "last deploy"],
+            )
+            .keys("g a e"),
+            GithubTab::Secrets => {
+                Tab::new("Secrets", project, &["secret", "scope", "updated"]).keys("g a s")
+            }
         }
     }
 }
@@ -81,24 +126,28 @@ impl Actions for Github {
 /// A pretend GitHub that re-runs CI on request: the run starts at once
 /// and passes a few seconds later, in the background. It owns only its
 /// run numbers.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct MockGithub {
-    /// The next run's number.
-    next_run: u32,
-}
-
-impl Default for MockGithub {
-    /// Runs numbered after the fixtures' `#38`.
-    fn default() -> Self {
-        Self { next_run: 39 }
-    }
+    /// The projects whose tables it reports when plugged.
+    projects: Vec<ProjectId>,
+    /// Runs counted so far, after the fixtures' `#38`.
+    runs: u32,
 }
 
 impl MockGithub {
+    /// A GitHub that knows `projects`, and reports their tables when
+    /// plugged.
+    pub fn new(projects: impl IntoIterator<Item = ProjectId>) -> Self {
+        Self {
+            projects: projects.into_iter().collect(),
+            runs: 0,
+        }
+    }
+
     /// A run of `project`'s CI, from start to finish.
     fn rerun(&mut self, project: &ProjectId) -> Vec<Timed> {
-        let run = self.next_run;
-        self.next_run += 1;
+        let run = 39 + self.runs;
+        self.runs += 1;
         let signal = signal_id(self, GithubSignal::Ci);
         let ci = |ci: CiState| {
             Emit::Change(Change::Signal {
@@ -130,9 +179,31 @@ impl MockGithub {
 impl Connector for MockGithub {
     type Action = Github;
     type Signal = GithubSignal;
+    type Tab = GithubTab;
 
     fn name(&self) -> &str {
         "github"
+    }
+
+    /// Reports every known project's tables, once.
+    fn watch(&mut self, out: Outbox) -> impl Future<Output = ()> + Send + 'static {
+        let tables: Vec<Emit> = self
+            .projects
+            .iter()
+            .flat_map(|project| GithubTab::VARIANTS.iter().map(move |&tab| (project, tab)))
+            .map(|(project, tab)| {
+                Emit::Change(Change::Table {
+                    subject: Subject::Project(project.clone()),
+                    tab: tab_id(self, tab),
+                    rows: table(project, tab),
+                })
+            })
+            .collect();
+        async move {
+            for emit in tables {
+                out.emit(emit).await;
+            }
+        }
     }
 
     async fn invoke(&mut self, action: Github, context: Context, out: &Outbox) {
@@ -144,5 +215,81 @@ impl Connector for MockGithub {
                 }
             }
         }
+    }
+}
+
+/// A believable table for `project`'s `tab`. Secrets carry names and
+/// dates only: there are no values to show.
+fn table(project: &ProjectId, tab: GithubTab) -> Vec<Row> {
+    let text = |s: &str| Value::Text(s.into());
+    let status = |state: CiState| state.value();
+    let name = project.to_string();
+    match tab {
+        GithubTab::Issues => {
+            let issues: &[(&str, &str, &str)] = match name.as_str() {
+                "claude-mesh" => &[
+                    ("41", "tail race in sync.rs", "pull request"),
+                    ("38", "deletions don't sync", "issue"),
+                ],
+                "ground-control" => &[
+                    ("4", "room screen skeleton", "pull request"),
+                    ("3", "tabs as connector tables", "issue"),
+                ],
+                "airshell" => &[("25", "AIR-57 crate split", "pull request")],
+                _ => &[],
+            };
+            issues
+                .iter()
+                .map(|(n, title, kind)| {
+                    vec![
+                        text(&format!("#{n}")),
+                        text(title),
+                        text(kind),
+                        Value::Status {
+                            tone: Tone::Good,
+                            text: "open".into(),
+                        },
+                    ]
+                })
+                .collect()
+        }
+        GithubTab::Workflows => vec![
+            vec![
+                text("ci.yml"),
+                status(if name == "claude-mesh" {
+                    CiState::Failing
+                } else {
+                    CiState::Passing
+                }),
+                text("main"),
+                text("25m ago"),
+            ],
+            vec![
+                text("release.yml"),
+                status(CiState::Passing),
+                text("main"),
+                text("3d ago"),
+            ],
+        ],
+        GithubTab::Environments => vec![
+            vec![
+                text("production"),
+                text(&format!("https://{name}.pplanel.dev")),
+                status(CiState::Passing),
+            ],
+            vec![
+                text("staging"),
+                text(&format!("https://staging.{name}.pplanel.dev")),
+                status(CiState::Unknown),
+            ],
+        ],
+        GithubTab::Secrets => vec![
+            vec![
+                text("CACHIX_AUTH_TOKEN"),
+                text("repository"),
+                text("3 weeks ago"),
+            ],
+            vec![text("DEPLOY_KEY"), text("production"), text("2 months ago")],
+        ],
     }
 }

@@ -28,6 +28,8 @@ pub mod projects;
 pub mod rooms;
 pub mod section;
 pub mod state;
+pub mod table;
+pub mod tabs;
 pub mod text;
 pub mod theme;
 pub mod wildmenu;

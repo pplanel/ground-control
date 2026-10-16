@@ -2,16 +2,20 @@
 //!
 //! [`fixtures`] describes a believable moment in Pedro's day: his real
 //! projects, the three Macs and their agents, a colleague, some CI and
-//! review activity, and two agents waiting for permission. Three pretend
-//! connectors bring it to life: [`MockMesh`] reports it and keeps the
-//! agents coming and going, the [`Responder`]'s agents reply in the chat,
-//! and [`MockGithub`] re-runs CI.
+//! review activity, and two agents waiting for permission. Pretend
+//! connectors bring it to life: [`MockMesh`] reports it, keeps the agents
+//! coming and going and passes decisions on; the [`Responder`]'s agents
+//! reply in the chat; [`MockGithub`] re-runs CI and adds issues,
+//! workflows, environments and secrets tabs; [`MockLinear`] adds a Linear
+//! tab.
 
 pub mod fixtures;
 mod github;
+mod linear;
 mod mesh;
 mod responder;
 
-pub use github::{CiState, Github, GithubSignal, MockGithub};
+pub use github::{CiState, Github, GithubSignal, GithubTab, MockGithub};
+pub use linear::{LinearTab, MockLinear};
 pub use mesh::{MockMesh, PACE};
 pub use responder::Responder;

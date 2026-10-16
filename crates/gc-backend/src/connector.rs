@@ -11,7 +11,9 @@
 //! A connector's actions are an enum implementing [`Actions`]: each
 //! variant is an action, and [`Actions::spec`] says how it is reached.
 //! The values it keeps about things (a project's CI) are an enum
-//! implementing [`Signals`], reported with [`Change::Signal`].
+//! implementing [`Signals`], reported with [`Change::Signal`]; the tables
+//! it adds to rooms (a project's workflows), an enum implementing
+//! [`Tabs`], reported with [`Change::Table`].
 //! The connector implements [`Connector`]: [`Connector::invoke`] gets a
 //! variant, already parsed, and [`Connector::watch`] reports what happens
 //! without being asked. `spec` and `invoke` are exhaustive `match`es, so
@@ -26,7 +28,7 @@
 //! command isn't kept waiting.
 //!
 //! ```
-//! use gc_backend::connector::{Actions, Connector, NoSignals, Outbox, Spec};
+//! use gc_backend::connector::{Actions, Connector, NoSignals, NoTabs, Outbox, Spec};
 //! use gc_domain::action::{Context, Scope};
 //! use strum::{Display, EnumString, VariantArray};
 //!
@@ -49,6 +51,7 @@
 //! impl Connector for MockLinear {
 //!     type Action = Linear;
 //!     type Signal = NoSignals;
+//!     type Tab = NoTabs;
 //!     fn name(&self) -> &str {
 //!         "linear"
 //!     }
@@ -84,11 +87,12 @@ use std::time::Duration;
 use gc_domain::action::{ActionSpec, Capabilities, Context, Scope};
 use gc_domain::command::Command;
 use gc_domain::event::DomainEvent;
-use gc_domain::id::{ActionId, MemberId, MessageId, PermissionId, SignalId};
+use gc_domain::id::{ActionId, MemberId, MessageId, PermissionId, SignalId, TabId};
 use gc_domain::member::Presence;
 use gc_domain::message::{About, Content, Decision, Message};
 use gc_domain::plug::Plug;
 use gc_domain::signal::{SignalSpec, Subject, SubjectKind, Value};
+use gc_domain::tab::{Row, TabSpec};
 use jiff::{SignedDuration, Timestamp};
 use strum::VariantArray;
 use tokio::sync::mpsc;
@@ -155,6 +159,68 @@ impl Signals for NoSignals {
     }
 }
 
+/// A connector's tabs, as an enum: one variant per table it adds to
+/// rooms, such as `workflows`. Like [`Signals`], its `Display` names each
+/// within the connector.
+pub trait Tabs: Copy + Display + VariantArray + Send + 'static {
+    /// How the tab is labelled, what it is about, its columns.
+    fn spec(self) -> Tab;
+}
+
+/// How a tab is described: [`TabSpec`] without the id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tab {
+    label: String,
+    about: SubjectKind,
+    columns: Vec<String>,
+    keys: Option<String>,
+}
+
+impl Tab {
+    /// A tab labelled `label`, about things of kind `about`, with
+    /// `columns`.
+    pub fn new(label: impl Into<String>, about: SubjectKind, columns: &[&str]) -> Self {
+        Self {
+            label: label.into(),
+            about,
+            columns: columns.iter().map(ToString::to_string).collect(),
+            keys: None,
+        }
+    }
+
+    /// With suggested keys for going to it, space-separated (`g a w`).
+    pub fn keys(mut self, keys: impl Into<String>) -> Self {
+        self.keys = Some(keys.into());
+        self
+    }
+}
+
+/// No tabs, for a connector that adds none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoTabs {}
+
+impl Display for NoTabs {
+    fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match *self {}
+    }
+}
+
+impl VariantArray for NoTabs {
+    const VARIANTS: &'static [Self] = &[];
+}
+
+impl Tabs for NoTabs {
+    fn spec(self) -> Tab {
+        match self {}
+    }
+}
+
+/// The full id of `connector`'s `tab`, such as `github.workflows`, for
+/// reporting its table in a [`Change::Table`].
+pub fn tab_id<C: Connector>(connector: &C, tab: C::Tab) -> TabId {
+    TabId::new(format!("{}.{tab}", connector.name()))
+}
+
 /// The full id of `connector`'s `signal`, such as `github.ci`, for
 /// reporting its value in a [`Change::Signal`].
 pub fn signal_id<C: Connector>(connector: &C, signal: C::Signal) -> SignalId {
@@ -202,6 +268,9 @@ pub trait Connector: Send + 'static {
 
     /// The values it keeps about things.
     type Signal: Signals;
+
+    /// The tables it adds to rooms.
+    type Tab: Tabs;
 
     /// Its name, such as `github`; the first part of its action ids.
     fn name(&self) -> &str;
@@ -393,10 +462,29 @@ pub fn describe<C: Connector>(connector: &C) -> Plug {
             }
         })
         .collect();
+    let tabs = C::Tab::VARIANTS
+        .iter()
+        .map(|&tab| {
+            let Tab {
+                label,
+                about,
+                columns,
+                keys,
+            } = tab.spec();
+            TabSpec {
+                id: tab_id(connector, tab),
+                label,
+                about,
+                columns,
+                keys,
+            }
+        })
+        .collect();
     Plug {
         name,
         actions,
         signals,
+        tabs,
         capabilities: Capabilities::default(),
     }
 }
@@ -555,6 +643,15 @@ pub enum Change {
         /// What it is doing now.
         presence: Presence,
     },
+    /// A tab's table, whole, such as a project's workflows.
+    Table {
+        /// What it is about.
+        subject: Subject,
+        /// Which tab; see [`tab_id`].
+        tab: TabId,
+        /// Its rows.
+        rows: Vec<Row>,
+    },
     /// A signal's value, such as a project's CI.
     Signal {
         /// What it is about.
@@ -630,6 +727,12 @@ impl Stamper {
             Emit::Change(Change::Presence { member, presence }) => DomainEvent::PresenceChanged {
                 member,
                 presence,
+                at,
+            },
+            Emit::Change(Change::Table { subject, tab, rows }) => DomainEvent::Table {
+                subject,
+                tab,
+                rows,
                 at,
             },
             Emit::Change(Change::Signal {

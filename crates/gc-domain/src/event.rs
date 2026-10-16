@@ -9,12 +9,13 @@
 use jiff::Timestamp;
 
 use crate::host::Host;
-use crate::id::{MemberId, MessageId, PermissionId, ProjectId, SignalId};
+use crate::id::{MemberId, MessageId, PermissionId, ProjectId, SignalId, TabId};
 use crate::member::{Member, Presence};
 use crate::message::{Decision, Message};
 use crate::project::Project;
 use crate::room::Room;
 use crate::signal::{Subject, Value};
+use crate::tab::Row;
 use crate::world::World;
 
 /// Something that happened.
@@ -45,6 +46,17 @@ pub enum DomainEvent {
         signal: SignalId,
         /// Its value.
         value: Value,
+        /// When this was true.
+        at: Timestamp,
+    },
+    /// A connector's table for a tab, whole.
+    Table {
+        /// What it is about.
+        subject: Subject,
+        /// Which tab.
+        tab: TabId,
+        /// Its rows, in order.
+        rows: Vec<Row>,
         /// When this was true.
         at: Timestamp,
     },

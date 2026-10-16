@@ -1,6 +1,6 @@
 ---
 source: crates/gc-app/tests/navigation.rs
-assertion_line: 206
+assertion_line: 207
 expression: "render(&m, 160, 48)"
 ---
 "                                                                                                                                                                "
@@ -25,10 +25,10 @@ expression: "render(&m, 160, 48)"
 "    ⎇ main                                                                                                                      chat    messages                "
 "    no agents                                                                                                                   github  ci · /gh rerun          "
 "                                                                                                                                mesh    permissions             "
-"  ◐ nix-darwin                                                                                                                                                  "
-"    ⎇ main                                                                                                                      Actions ─────────────────────── "
-"    ● Liet                                                                                                                      gar  re-run CI                  "
-"                                                                                                                                                                "
+"  ◐ nix-darwin                                                                                                                  linear                          "
+"    ⎇ main                                                                                                                                                      "
+"    ● Liet                                                                                                                      Actions ─────────────────────── "
+"                                                                                                                                gar  re-run CI                  "
 " Rooms ────────────────────                                                                                                                                     "
 "  » Alerts            !2 4   50m airshell       ◆ PR #25 merged: AIR-57 crate split                                                                             "
 "                             40m nix-darwin     ↑ pedro pushed 2 commits to main                                                                                "

@@ -3,10 +3,11 @@
 use crokey::KeyCombination;
 use gc_domain::World;
 use gc_domain::action::Capabilities;
-use gc_domain::id::{MemberId, MessageId, ProjectId};
+use gc_domain::id::{MemberId, MessageId, ProjectId, TabId};
 use gc_domain::plug::Plug;
 use gc_domain::room::Room;
-use gc_domain::signal::SignalSpec;
+use gc_domain::signal::{SignalSpec, SubjectKind};
+use gc_domain::tab::TabSpec;
 use gc_ui::Theme;
 use gc_ui::logo::Logo;
 use jiff::Timestamp;
@@ -64,6 +65,12 @@ pub struct Model {
     pub(crate) signals: Vec<SignalSpec>,
     /// The plugged connectors, in the order plugged.
     pub(crate) plugged: Vec<Plug>,
+    /// The tabs the plugged connectors add to rooms, in the order plugged.
+    pub(crate) tabs: Vec<TabSpec>,
+    /// The open room's tab; `None` is its chat.
+    pub(crate) tab: Option<TabId>,
+    /// The selected row of the open tab's table.
+    pub(crate) selected_row: Option<usize>,
     /// The command bar's input.
     pub(crate) bar: TextArea<'static>,
     /// A round of Tab completion under way in the bar.
@@ -98,6 +105,9 @@ impl Model {
             capabilities: Capabilities::default(),
             signals: Vec::new(),
             plugged: Vec::new(),
+            tabs: Vec::new(),
+            tab: None,
+            selected_row: None,
             bar: TextArea::default(),
             completion: None,
             pending: Vec::new(),
@@ -118,7 +128,9 @@ impl Model {
     pub fn plug(&mut self, plug: Plug) {
         self.capabilities = self.capabilities.union(plug.capabilities);
         self.signals.extend(plug.signals.iter().cloned());
-        let problems = self.registry.plug(plug.actions.clone());
+        let mut problems = self.registry.plug(plug.actions.clone());
+        problems.extend(self.registry.plug_tabs(&plug.tabs));
+        self.tabs.extend(plug.tabs.iter().cloned());
         let name = plug.name.clone();
         self.plugged.push(plug);
         if !problems.is_empty() {
@@ -169,6 +181,24 @@ impl Model {
     /// The screen that is up.
     pub fn screen(&self) -> &Screen {
         &self.screen
+    }
+
+    /// The open room's tab: `None` for its chat.
+    pub fn tab(&self) -> Option<&TabId> {
+        self.tab.as_ref()
+    }
+
+    /// The tabs a room of `room` shows after its chat: the project tabs
+    /// plugged connectors declared, for a project's room; none otherwise.
+    pub(crate) fn tabs_of(&self, room: &Room) -> Vec<&TabSpec> {
+        match room {
+            Room::Project(_) => self
+                .tabs
+                .iter()
+                .filter(|t| t.about == SubjectKind::Project)
+                .collect(),
+            Room::Direct(_) | Room::Alerts => Vec::new(),
+        }
     }
 
     /// The selected member in a room, if any.

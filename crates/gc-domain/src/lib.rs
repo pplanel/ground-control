@@ -79,6 +79,7 @@ pub mod plug;
 pub mod project;
 pub mod room;
 pub mod signal;
+pub mod tab;
 pub mod world;
 
 pub use command::Command;

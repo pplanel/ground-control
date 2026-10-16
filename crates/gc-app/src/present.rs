@@ -12,6 +12,7 @@ use gc_domain::message::{About, Content, Message};
 use gc_domain::plug::Plug;
 use gc_domain::room::Room;
 use gc_domain::signal::{SignalSpec, Subject, SubjectKind, Tone, Value};
+use gc_domain::tab::Row;
 use gc_ui::feed::{Author, AuthorKind, FeedLine, FeedRow};
 use gc_ui::help::HelpRow;
 use gc_ui::hints::Hint;
@@ -487,6 +488,17 @@ pub(crate) fn ago(now: Timestamp, at: Timestamp) -> String {
         60..3_600 => format!("{}m", secs / 60),
         3_600..86_400 => format!("{}h", secs / 3_600),
         _ => format!("{}d", secs / 86_400),
+    }
+}
+
+/// The open tab's rows: its table about the open project, or none.
+pub(crate) fn tab_rows(model: &crate::model::Model) -> &[Row] {
+    match (&model.screen, &model.tab) {
+        (crate::model::Screen::Room(Room::Project(project)), Some(tab)) => model
+            .world
+            .table(&Subject::Project(project.clone()), tab)
+            .unwrap_or_default(),
+        _ => &[],
     }
 }
 

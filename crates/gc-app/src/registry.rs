@@ -7,18 +7,21 @@
 //! exists, and a connector that isn't plugged leaves no trace.
 
 use gc_domain::action::{ActionSpec, Scope};
-use gc_domain::id::ActionId;
+use gc_domain::id::{ActionId, TabId};
+use gc_domain::tab::TabSpec;
 use thiserror::Error;
 
 use crate::nav::{Intent, Keymap};
 
 /// Who carries an action out.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Run {
     /// The app itself.
     Core(Intent),
     /// The connector that offered it, given what it needs.
     Connector(Scope),
+    /// Going to a connector's tab, in the room of the project in play.
+    Tab(TabId),
 }
 
 /// A registered action.
@@ -135,6 +138,29 @@ impl Registry {
                 summary: spec.summary,
                 run: Run::Connector(spec.scope),
                 commands,
+            });
+        }
+        problems
+    }
+
+    /// Registers going to each of `tabs` (as `github.workflows.open`),
+    /// with the keys the connector suggests; clashes are reported and left
+    /// out, as for actions.
+    pub fn plug_tabs(&mut self, tabs: &[TabSpec]) -> Vec<String> {
+        let mut problems = Vec::new();
+        for tab in tabs {
+            let id = ActionId::new(format!("{}.open", tab.id));
+            let summary = format!("go to {}", tab.label);
+            if let Some(keys) = &tab.keys
+                && let Err(err) = self.keymap.bind(keys, id.clone(), &summary)
+            {
+                problems.push(format!("{id}: {err}"));
+            }
+            self.entries.push(Entry {
+                id,
+                summary,
+                run: Run::Tab(tab.id.clone()),
+                commands: Vec::new(),
             });
         }
         problems

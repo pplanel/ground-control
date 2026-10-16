@@ -12,7 +12,9 @@ use gc_domain::message::{About, Chat, Content, Decision};
 use gc_domain::world::World;
 use jiff::SignedDuration;
 
-use crate::connector::{Agents, Change, Connector, Emit, NoActions, NoSignals, Outbox, Timed};
+use crate::connector::{
+    Agents, Change, Connector, Emit, NoActions, NoSignals, NoTabs, Outbox, Timed,
+};
 
 /// How long an agent takes to answer a decision.
 const REPLY: SignedDuration = SignedDuration::from_millis(600);
@@ -142,6 +144,7 @@ impl Agents for MockMesh {
 impl Connector for MockMesh {
     type Action = NoActions;
     type Signal = NoSignals;
+    type Tab = NoTabs;
 
     fn name(&self) -> &str {
         "mesh"

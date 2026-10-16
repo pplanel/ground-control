@@ -33,7 +33,7 @@ use futures::StreamExt;
 use gc_app::nav::Direction;
 use gc_app::{Effect, Model, Msg, update, view};
 use gc_backend::connector::{Outbox, Plugged, Stamper, spawn, spawn_agents, spawn_chat};
-use gc_backend::mock::{MockGithub, MockMesh, Responder, fixtures};
+use gc_backend::mock::{MockGithub, MockLinear, MockMesh, Responder, fixtures};
 use gc_ui::Theme;
 use gc_ui::icons::Icons;
 use jiff::Timestamp;
@@ -125,6 +125,10 @@ async fn run(terminal: &mut DefaultTerminal, theme: Theme, speed: f64) -> Result
     let mut model = Model::new(theme, env!("CARGO_PKG_VERSION"), fixtures::me(), now);
     // Pretend connectors stand in for real sources. The mesh reports the
     // fixture world first; the chat's agents need its members to reply.
+    let projects: Vec<_> = fixtures::world(now)
+        .projects()
+        .map(|p| p.id.clone())
+        .collect();
     let (out, mut emits) = Outbox::channel(BACKLOG);
     let out = out.with_speed(speed);
     let connectors = [
@@ -133,7 +137,8 @@ async fn run(terminal: &mut DefaultTerminal, theme: Theme, speed: f64) -> Result
             Responder::new(fixtures::me(), &fixtures::events(now)),
             out.clone(),
         ),
-        spawn(MockGithub::default(), out),
+        spawn(MockGithub::new(projects.clone()), out.clone()),
+        spawn(MockLinear::new(projects), out),
     ];
     for Plugged { plug, .. } in &connectors {
         model.plug(plug.clone());

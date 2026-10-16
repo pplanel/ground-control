@@ -6,9 +6,9 @@
 //! same world. Each kind of fact merges in a way that doesn't care about
 //! order:
 //!
-//! - state (a machine, a project, a member, a presence, a signal) keeps the
-//!   fact that was true latest; at the same moment, the greater value,
-//!   so a tie is settled the same way everywhere;
+//! - state (a machine, a project, a member, a presence, a signal, a
+//!   table) keeps the fact that was true latest; at the same moment, the
+//!   greater value, so a tie is settled the same way everywhere;
 //! - presence is kept apart from the member it belongs to, and signals
 //!   apart from their subjects, so a change that arrives before what it
 //!   changes isn't lost;
@@ -27,12 +27,13 @@ use jiff::Timestamp;
 
 use crate::event::DomainEvent;
 use crate::host::Host;
-use crate::id::{HostId, MemberId, MessageId, PermissionId, ProjectId, SignalId};
+use crate::id::{HostId, MemberId, MessageId, PermissionId, ProjectId, SignalId, TabId};
 use crate::member::{Member, Presence};
 use crate::message::{About, Content, Decision, Message, PermissionRequest, PermissionState};
 use crate::project::Project;
 use crate::room::{DirectId, Room};
 use crate::signal::{Subject, Value};
+use crate::tab::Row;
 
 /// Hosts, projects, members, and every message in one log.
 ///
@@ -65,6 +66,7 @@ pub struct World {
     hosts: BTreeMap<HostId, Latest<Host>>,
     projects: BTreeMap<ProjectId, Latest<Project>>,
     signals: BTreeMap<(Subject, SignalId), Latest<Value>>,
+    tables: BTreeMap<(Subject, TabId), Latest<Vec<Row>>>,
     members: BTreeMap<MemberId, Latest<Member>>,
     presence: BTreeMap<MemberId, Latest<Presence>>,
     joined: BTreeMap<ProjectId, BTreeSet<MemberId>>,
@@ -116,6 +118,12 @@ impl World {
                 value,
                 at,
             } => keep_latest(&mut self.signals, (subject, signal), at, value),
+            DomainEvent::Table {
+                subject,
+                tab,
+                rows,
+                at,
+            } => keep_latest(&mut self.tables, (subject, tab), at, rows),
             DomainEvent::MemberUpserted { member, at } => {
                 let id = member.id.clone();
                 if let Some(agent) = member.agent() {
@@ -159,6 +167,9 @@ impl World {
         }
         for (key, Latest { at, value }) in other.signals {
             keep_latest(&mut self.signals, key, at, value);
+        }
+        for (key, Latest { at, value }) in other.tables {
+            keep_latest(&mut self.tables, key, at, value);
         }
         for (id, Latest { at, value }) in other.members {
             keep_latest(&mut self.members, id, at, value);
@@ -244,6 +255,13 @@ impl World {
         self.signals
             .get(&(subject.clone(), signal.clone()))
             .map(|latest| &latest.value)
+    }
+
+    /// The latest table for `tab` about `subject`, if one was reported.
+    pub fn table(&self, subject: &Subject, tab: &TabId) -> Option<&[Row]> {
+        self.tables
+            .get(&(subject.clone(), tab.clone()))
+            .map(|latest| latest.value.as_slice())
     }
 
     /// All machines, by id.
