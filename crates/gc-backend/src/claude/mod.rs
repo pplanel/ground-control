@@ -67,6 +67,12 @@ impl Actions for ClaudeAction {
                     ),
                     Field::choice("model", "Model", held::MODELS),
                     Field::choice("effort", "Effort", held::EFFORTS),
+                    Field::text(
+                        "name",
+                        "Name (an agent's, such as liet; empty: claude-<project>-<n>)",
+                        "",
+                        false,
+                    ),
                 ]),
             Self::End => Spec::new("end a Claude session here", Scope::Project)
                 .command("claude end")

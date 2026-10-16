@@ -3,9 +3,11 @@
 //! For each agent Ground Control speaks for here (`liet` on arrakis), the
 //! connector also syncs as the agent's own Matrix user. An invite from
 //! you is accepted (anyone else's is left alone), and what you write in a
-//! room that isn't a project room reaches the agent: it goes to the
-//! inbox of the terminal session with that name (`claude --name liet`),
-//! the way a mention in a room does. While you've written to an agent in
+//! room that isn't a project room reaches the agent: the session Ground
+//! Control holds with that name gets it as yours, a turn of its own;
+//! else it goes to the inbox of the terminal session with that name
+//! (`claude --name liet`), as from a peer, the way a mention in a room
+//! does. While you've written to an agent in
 //! the last [`REPLY_WINDOW`], what it says is also said back in that
 //! room.
 
@@ -21,6 +23,7 @@ use serde::Deserialize;
 
 use super::api::Api;
 use super::{DEVICE, Line, MOST_BACKOFF, shown};
+use crate::claude::Held;
 use crate::claude::peers;
 
 /// How long after your last direct message an agent's lines are also
@@ -52,8 +55,9 @@ struct Stripped {
 /// Talks to `localpart` (an agent's Matrix user) directly, for good:
 /// accepts your invites and brings your lines to the agent's session.
 /// `projects` are the project rooms, left to the main sync; `me` is how
-/// your lines are signed to the agent; `claude` is Claude Code's config
-/// directory, where the session is listed.
+/// your lines are signed to the agent; `held` are the sessions Ground
+/// Control holds, tried first; `claude` is Claude Code's config directory,
+/// where terminal sessions are listed.
 #[allow(clippy::too_many_arguments)]
 pub async fn direct(
     api: Api,
@@ -62,6 +66,7 @@ pub async fn direct(
     you: OwnedUserId,
     me: MemberId,
     projects: Arc<Mutex<HashMap<OwnedRoomId, ProjectId>>>,
+    held: Option<Held>,
     claude: Option<PathBuf>,
     replies: Replies,
 ) {
@@ -131,8 +136,19 @@ pub async fn direct(
                         .unwrap()
                         .insert(localpart.clone(), (room.clone(), Timestamp::now()));
                     let text = format!("{me}, by direct message on Matrix: {}", line.content.body);
-                    if let Err(e) = deliver(&localpart, &text, claude.as_ref()).await {
-                        tracing::warn!(%agent, error = %e, "matrix: couldn't reach the agent");
+                    // Held here, it's yours, as a turn; else the terminal
+                    // session's inbox, as from a peer.
+                    if held.as_ref().is_some_and(|h| h.tell(&localpart, &text)) {
+                        tracing::info!(%agent, "matrix: told the held session");
+                        continue;
+                    }
+                    match deliver(&localpart, &text, claude.as_ref()).await {
+                        Ok(()) => {
+                            tracing::info!(%agent, "matrix: delivered to the terminal session")
+                        }
+                        Err(e) => {
+                            tracing::warn!(%agent, error = %e, "matrix: couldn't reach the agent");
+                        }
                     }
                 }
             }

@@ -58,10 +58,33 @@ pub const MODELS: &[&str] = &["default", "opus", "sonnet", "fable", "haiku"];
 /// config.
 pub const EFFORTS: &[&str] = &["default", "low", "medium", "high", "xhigh", "max"];
 
+/// The name `answers` give a session (`/claude new`'s `name`), if it is
+/// one: lowercase letters, digits, `-` and `_`, at most 32. It is also its
+/// holder's name and its Matrix user (`liet` is `@liet`).
+///
+/// ```
+/// use gc_backend::claude::held::chosen_name;
+///
+/// let named = |n: &str| chosen_name(&[("name".to_string(), n.to_string())].into_iter().collect());
+/// assert_eq!(named("liet"), Some("liet".into()));
+/// assert_eq!(named(" Liet "), Some("liet".into()));
+/// assert_eq!(named("liet (2)"), None);
+/// assert_eq!(named(""), None);
+/// ```
+pub fn chosen_name(answers: &Answers) -> Option<String> {
+    let name = answers.get("name")?.trim().to_lowercase();
+    let fits = (1..=32).contains(&name.len())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_');
+    fits.then_some(name)
+}
+
 /// The command a held session runs, as `answers` (from `/claude new`'s
-/// form: `mode`, `model`, `effort`) choose. Only listed values pass: an
-/// unknown mode starts in `manual`, an unknown model or effort is left to
-/// the config.
+/// form: `mode`, `model`, `effort`, `name`) choose. Only listed values
+/// pass: an unknown mode starts in `manual`, an unknown model or effort is
+/// left to the config, a name that isn't one (see [`chosen_name`]) is left
+/// out.
 pub fn command(answers: &Answers) -> Vec<String> {
     let pick = |name: &str, allowed: &[&str]| {
         answers
@@ -78,6 +101,9 @@ pub fn command(answers: &Answers) -> Vec<String> {
     }
     if let Some(effort) = pick("effort", EFFORTS) {
         command.extend(["--effort".into(), effort]);
+    }
+    if let Some(name) = chosen_name(answers) {
+        command.extend(["--name".into(), name]);
     }
     command
 }
@@ -101,13 +127,17 @@ fn base_command() -> Vec<String> {
     .to_vec()
 }
 
-/// Whether a holder holds a Claude Code session of ours.
+/// Whether a holder holds a Claude Code session of ours: `claude`, or a
+/// wrapper named after it (`claude-personal`), run in stream-json.
 fn is_session(info: &gc_term::protocol::Info) -> bool {
     info.kind == Kind::Lines
-        && info
-            .command
-            .first()
-            .is_some_and(|program| program.rsplit('/').next() == Some("claude"))
+        && info.command.first().is_some_and(|program| {
+            program
+                .rsplit('/')
+                .next()
+                .is_some_and(|p| p.starts_with("claude"))
+        })
+        && info.command.iter().any(|arg| arg == "--input-format")
 }
 
 /// The line that sends `text` to Claude as yours.
@@ -481,6 +511,9 @@ pub struct Held {
     me: MemberId,
     /// Claude Code's config directory sessions run with, if not the default.
     config: Option<PathBuf>,
+    /// The program sessions run: `claude`, or a wrapper that sets up the
+    /// agent (`claude-personal`, with its identity).
+    program: String,
     shared: Arc<Mutex<Shared>>,
 }
 
@@ -508,8 +541,15 @@ impl Held {
             projects: projects.into_iter().collect(),
             me,
             config: None,
+            program: "claude".into(),
             shared: Arc::default(),
         }
+    }
+
+    /// The same sessions, run through `program` instead of `claude`.
+    pub fn with_program(mut self, program: impl Into<String>) -> Self {
+        self.program = program.into();
+        self
     }
 
     /// The same sessions, run with Claude Code's config directory `dir`
@@ -550,13 +590,32 @@ impl Held {
             .keys()
             .cloned()
             .collect();
-        let name = (1..)
-            .map(|n| format!("claude-{project}-{n}"))
-            .find(|name| !taken.contains(name) && !client::socket(&self.dir, name).exists())
-            .unwrap_or_default();
+        let free =
+            |name: &String| !taken.contains(name) && !client::socket(&self.dir, name).exists();
+        // A name chosen is the agent's, and there's one of each: never a
+        // second, held here or in a terminal.
+        let name = match chosen_name(answers) {
+            Some(name) if !free(&name) => {
+                return Err(holder::Error::Pty(format!("{name} is already held here")));
+            }
+            Some(name) => {
+                if let Some(pid) = self.in_a_terminal(&name) {
+                    return Err(holder::Error::Pty(format!(
+                        "{name} is already running here, in a terminal (pid {pid})"
+                    )));
+                }
+                name
+            }
+            None => (1..)
+                .map(|n| format!("claude-{project}-{n}"))
+                .find(free)
+                .unwrap_or_default(),
+        };
+        let mut command = command(answers);
+        command[0].clone_from(&self.program);
         let spec = Spec {
             name: name.clone(),
-            command: command(answers),
+            command,
             cwd,
             cols: 80,
             rows: 24,
@@ -624,6 +683,31 @@ impl Held {
             shared.last.insert(project.clone(), to);
         }
         sent
+    }
+
+    /// Sends `text` to the held session `name`, as yours, wherever it
+    /// works: how a direct message reaches it. Whether it got it.
+    pub fn tell(&self, name: &str, text: &str) -> bool {
+        let shared = self.shared.lock().unwrap();
+        shared
+            .sessions
+            .get(name)
+            .is_some_and(|s| s.input.send(user_line(text)).is_ok())
+    }
+
+    /// The process of the terminal session named `name`, if Claude Code
+    /// lists one (`claude agents --json`, with this config directory).
+    fn in_a_terminal(&self, name: &str) -> Option<u32> {
+        let mut command = std::process::Command::new("claude");
+        command.args(["agents", "--json"]);
+        if let Some(dir) = &self.config {
+            command.env("CLAUDE_CONFIG_DIR", dir);
+        }
+        let out = command.output().ok()?;
+        crate::claude::peers::sessions(&String::from_utf8_lossy(&out.stdout))
+            .into_iter()
+            .find(|s| s.name.as_deref() == Some(name))
+            .map(|s| s.pid)
     }
 
     /// The session `name` names in `project`, else the one spoken to last

@@ -45,6 +45,7 @@ use ruma::{
 use serde::Deserialize;
 use tokio::sync::mpsc;
 
+use crate::claude::Held;
 use crate::connector::{Connector, Emit, NoActions, NoSignals, NoTabs, Outbox};
 pub use api::Api;
 
@@ -70,6 +71,8 @@ pub struct Config {
     direct: Vec<String>,
     /// Claude Code's config directory, where their sessions are listed.
     claude: Option<PathBuf>,
+    /// The sessions Ground Control holds, which take direct messages first.
+    held: Option<Held>,
 }
 
 impl std::fmt::Debug for Config {
@@ -103,6 +106,7 @@ impl Config {
             you,
             direct: Vec::new(),
             claude: None,
+            held: None,
         })
     }
 
@@ -113,6 +117,14 @@ impl Config {
     pub fn with_direct(mut self, agents: Vec<String>, claude: Option<PathBuf>) -> Self {
         self.direct = agents.iter().map(|a| localpart(a)).collect();
         self.claude = claude;
+        self
+    }
+
+    /// The same, with direct messages going first to the session of that
+    /// name `held` holds, as yours.
+    #[must_use]
+    pub fn with_held(mut self, held: Option<Held>) -> Self {
+        self.held = held;
         self
     }
 
@@ -345,6 +357,7 @@ impl Connector for Matrix {
                     bridge.config.you.clone(),
                     me.clone(),
                     bridge.projects.clone(),
+                    bridge.config.held.clone(),
                     bridge.config.claude.clone(),
                     bridge.replies.clone(),
                 ));

@@ -134,10 +134,16 @@ struct Args {
     matrix_user: String,
 
     /// This machine's agents (such as `liet`) who take direct messages on
-    /// Matrix: what you write them reaches their terminal session, the one
-    /// started with that name (`claude --name liet`). Repeat for each.
+    /// Matrix: what you write them reaches the session held here with that
+    /// name (`/claude new`, name `liet`), as yours, else their terminal
+    /// session (`claude --name liet`), as from a peer. Repeat for each.
     #[arg(long = "matrix-dm", value_name = "AGENT")]
     matrix_dm: Vec<String>,
+
+    /// The program held Claude sessions run: `claude`, or a wrapper that
+    /// sets the agent up, such as `claude-personal` (with its identity).
+    #[arg(long = "claude-bin", default_value = "claude")]
+    claude_bin: String,
 
     /// Where to write the log; how much goes in it follows `RUST_LOG`
     /// (`info` by default, `debug` for every command a connector takes).
@@ -548,7 +554,9 @@ async fn run(
     let config = claude_config(args);
     tracing::info!(config = ?config, "claude sessions use this config directory");
     let held = gc_term::client::default_dir().map(|dir| {
-        Held::new(dir, this_host(), paths.clone(), fixtures::me()).with_config(config.clone())
+        Held::new(dir, this_host(), paths.clone(), fixtures::me())
+            .with_config(config.clone())
+            .with_program(args.claude_bin.clone())
     });
     let peers = Peers::new(config, this_host(), paths.clone(), "ground-control");
     let mut connectors = vec![
@@ -576,6 +584,7 @@ async fn run(
     // event as it is stamped.
     let mut relay = None;
     if let Some(config) = matrix_config(args) {
+        let config = config.with_held(held.clone());
         tracing::info!(?config, "matrix: on");
         let (matrix, tap) = Matrix::new(config, projects.clone(), fixtures::me());
         connectors.push(spawn(matrix, out.clone()));
