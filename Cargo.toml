@@ -34,6 +34,7 @@ nucleo-matcher = "0.3"
 ratatui-textarea = "0.9"
 has-nerd-font = "0.20260228"
 palette = "0.7"
+tachyonfx = "0.25"
 unicode-segmentation = "1"
 unicode-width = "0.2"
 # The version ratatui itself uses, so there is only one copy.

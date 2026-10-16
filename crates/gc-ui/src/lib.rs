@@ -21,6 +21,7 @@ pub mod icons;
 pub mod logo;
 pub mod marker;
 pub mod members;
+pub mod motion;
 pub mod navigator;
 pub mod needs;
 pub mod pairs;

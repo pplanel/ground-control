@@ -36,13 +36,16 @@ use gc_backend::connector::{Outbox, Plugged, Stamper, spawn, spawn_agents, spawn
 use gc_backend::mock::{MockGithub, MockLinear, MockMesh, Responder, fixtures};
 use gc_ui::Theme;
 use gc_ui::icons::Icons;
+use gc_ui::motion::Motion;
 use jiff::Timestamp;
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{Event, EventStream, KeyEventKind};
-use tokio::time::MissedTickBehavior;
+use tokio::time::{Instant, MissedTickBehavior};
 
 /// How many backend events may wait before senders have to.
 const BACKLOG: usize = 1024;
+/// How often a transition draws a frame.
+const FRAME: Duration = Duration::from_millis(16);
 /// How often the clock moves on, for "4m ago" to stay true.
 const CLOCK: Duration = Duration::from_secs(15);
 
@@ -60,6 +63,10 @@ struct Args {
     /// runs and agents' comings and goings four times as fast.
     #[arg(long, default_value_t = 1.0, value_parser = positive)]
     speed: f64,
+
+    /// No transitions: screens change at once.
+    #[arg(long)]
+    reduced_motion: bool,
 }
 
 /// Parses a positive, finite number, for `--speed`.
@@ -109,7 +116,8 @@ async fn main() -> Result<()> {
         ..Theme::default()
     };
     let mut terminal = ratatui::init();
-    let result = run(&mut terminal, theme, args.speed).await;
+    let motion = Motion::new(!args.reduced_motion);
+    let result = run(&mut terminal, theme, args.speed, motion).await;
     ratatui::restore();
     result
 }
@@ -120,9 +128,19 @@ async fn main() -> Result<()> {
 /// Backend events reach the model through one channel, so the model has a
 /// single owner and needs no lock. Everything waiting in the channel is
 /// applied before the next draw, so a burst of events costs one frame.
-async fn run(terminal: &mut DefaultTerminal, theme: Theme, speed: f64) -> Result<()> {
+async fn run(
+    terminal: &mut DefaultTerminal,
+    theme: Theme,
+    speed: f64,
+    mut motion: Motion,
+) -> Result<()> {
     let now = Timestamp::now();
-    let mut model = Model::new(theme, env!("CARGO_PKG_VERSION"), fixtures::me(), now);
+    let mut model = Model::new(
+        theme.clone(),
+        env!("CARGO_PKG_VERSION"),
+        fixtures::me(),
+        now,
+    );
     // Pretend connectors stand in for real sources. The mesh reports the
     // fixture world first; the chat's agents need its members to reply.
     let projects: Vec<_> = fixtures::world(now)
@@ -155,8 +173,18 @@ async fn run(terminal: &mut DefaultTerminal, theme: Theme, speed: f64) -> Result
     let mut terminal_events = EventStream::new();
     let mut clock = tokio::time::interval(CLOCK);
     clock.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    // Frames for transitions, ticking only while one runs.
+    let mut frames = tokio::time::interval(FRAME);
+    frames.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let mut last_frame = Instant::now();
     loop {
-        terminal.draw(|frame| view(&model, frame))?;
+        let elapsed = last_frame.elapsed();
+        last_frame = Instant::now();
+        terminal.draw(|frame| {
+            view(&model, frame);
+            let area = frame.area();
+            motion.apply(elapsed, frame.buffer_mut(), area);
+        })?;
         let msgs = tokio::select! {
             event = terminal_events.next() => {
                 let Some(event) = event else { return Ok(()) };
@@ -176,13 +204,18 @@ async fn run(terminal: &mut DefaultTerminal, theme: Theme, speed: f64) -> Result
                 msgs
             }
             _ = clock.tick() => vec![Msg::Now(Timestamp::now())],
+            _ = frames.tick(), if motion.running() => vec![],
         };
+        let screen = model.screen().clone();
         for msg in msgs {
             for effect in update(&mut model, msg) {
                 if carry_out(effect, &connectors).is_break() {
                     return Ok(());
                 }
             }
+        }
+        if *model.screen() != screen {
+            motion.screen_changed(&theme);
         }
     }
 }
