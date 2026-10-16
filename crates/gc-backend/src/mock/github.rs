@@ -8,7 +8,7 @@ use gc_domain::project::CiState;
 use jiff::SignedDuration;
 use strum::{Display, EnumString, VariantArray};
 
-use crate::connector::{Actions, Connector, Emit, Spec, Timed};
+use crate::connector::{Actions, Connector, Emit, Outbox, Spec, Timed};
 
 /// How long a run takes.
 const RUN_TIME: SignedDuration = SignedDuration::from_secs(4);
@@ -32,28 +32,8 @@ impl Actions for Github {
 }
 
 /// A pretend GitHub that re-runs CI on request: the run starts at once
-/// and passes a few seconds later. It owns only its run numbers.
-///
-/// ```
-/// use gc_backend::connector::{Connector, Emit};
-/// use gc_backend::mock::{Github, MockGithub};
-/// use gc_domain::action::Context;
-/// use gc_domain::event::DomainEvent;
-/// use gc_domain::id::ProjectId;
-/// use gc_domain::project::CiState;
-///
-/// let mut github = MockGithub::default();
-/// let context = Context { project: Some(ProjectId::new("claude-mesh")), ..Context::default() };
-/// let states: Vec<_> = github
-///     .invoke(Github::RerunCi, &context)
-///     .into_iter()
-///     .filter_map(|t| match t.emit {
-///         Emit::Event(DomainEvent::CiChanged { ci, .. }) => Some(ci),
-///         _ => None,
-///     })
-///     .collect();
-/// assert_eq!(states, [CiState::Running, CiState::Passing]);
-/// ```
+/// and passes a few seconds later, in the background. It owns only its
+/// run numbers.
 #[derive(Debug, Clone)]
 pub struct MockGithub {
     /// The next run's number.
@@ -68,6 +48,7 @@ impl Default for MockGithub {
 }
 
 impl MockGithub {
+    /// A run of `project`'s CI, from start to finish.
     fn rerun(&mut self, project: &ProjectId) -> Vec<Timed> {
         let run = self.next_run;
         self.next_run += 1;
@@ -104,13 +85,14 @@ impl Connector for MockGithub {
         "github"
     }
 
-    fn invoke(&mut self, action: Github, context: &Context) -> Vec<Timed> {
+    async fn invoke(&mut self, action: Github, context: Context, out: &Outbox) {
         match action {
-            // The registry checks the scope; without a project, nothing.
-            Github::RerunCi => match &context.project {
-                Some(project) => self.rerun(project),
-                None => Vec::new(),
-            },
+            // The app checks the scope; without a project, nothing to run.
+            Github::RerunCi => {
+                if let Some(project) = &context.project {
+                    out.play(self.rerun(project));
+                }
+            }
         }
     }
 }

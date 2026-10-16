@@ -11,9 +11,12 @@ jiff.workspace = true
 gc-domain.workspace = true
 textwrap.workspace = true
 strum.workspace = true
+tokio.workspace = true
 
 [dev-dependencies]
 pretty_assertions.workspace = true
+# Paused time, so tests skip the waits and stay exact.
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

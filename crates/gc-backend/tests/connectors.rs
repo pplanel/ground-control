@@ -1,7 +1,13 @@
 //! The mock's connectors: who replies in the chat and when, CI re-runs,
-//! and how what they emit is stamped.
+//! the mesh's own reports, routing, and how what they emit is stamped.
+//!
+//! Connectors run as tasks, so these tests run on a tokio runtime with
+//! time paused: waits are skipped, and every step is recorded at the
+//! exact moment it happens.
 
-use gc_backend::connector::{AnyConnector, Connector, Emit, Stamper, Timed};
+use std::time::Duration;
+
+use gc_backend::connector::{Emit, Outbox, Plug, Plugged, Stamper, Timed, spawn, spawn_chat};
 use gc_backend::domain::action::Context;
 use gc_backend::domain::command::Command;
 use gc_backend::domain::event::DomainEvent;
@@ -9,20 +15,22 @@ use gc_backend::domain::id::{ActionId, MemberId, MessageId, ProjectId};
 use gc_backend::domain::member::Presence;
 use gc_backend::domain::message::{About, Content};
 use gc_backend::domain::room::DirectId;
-use gc_backend::mock::{MockGithub, Responder, fixtures};
-use jiff::{SignedDuration, Timestamp};
+use gc_backend::mock::{MockGithub, MockMesh, PACE, Responder, fixtures};
+use jiff::Timestamp;
 use pretty_assertions::assert_eq;
+use tokio::sync::mpsc::Receiver;
+use tokio::time::Instant;
 
 fn now() -> Timestamp {
     "2026-10-16T12:00:00Z".parse().unwrap()
 }
 
+fn responder() -> Responder {
+    Responder::new(fixtures::me(), &fixtures::events(now()))
+}
+
 fn post(about: About, text: &str) -> Vec<Timed> {
-    let command = Command::Post {
-        about,
-        text: text.into(),
-    };
-    Responder::new(fixtures::me(), &fixtures::events(now())).handle(&command)
+    responder().answer(&about, text)
 }
 
 fn in_project(text: &str) -> Vec<Timed> {
@@ -40,28 +48,63 @@ fn authors(timeline: &[Timed]) -> Vec<String> {
         .collect()
 }
 
-/// Each step as `delay what`, for reading whole timelines.
+/// What `emit` is, in a few words.
+fn describe(emit: Emit) -> String {
+    match emit {
+        Emit::Post { content, .. } => match content {
+            Content::Chat(chat) => format!("{}: {}", chat.from, chat.text),
+            Content::Event(event) => format!("event: {}", event.text),
+            other => format!("{other:?}"),
+        },
+        Emit::Event(DomainEvent::PresenceChanged { member, presence }) => {
+            format!("{member} {presence:?}")
+        }
+        Emit::Event(DomainEvent::CiChanged { project, ci }) => format!("{project} ci {ci:?}"),
+        Emit::Event(DomainEvent::Snapshot(_)) => "snapshot".into(),
+        Emit::Event(other) => format!("{other:?}"),
+    }
+}
+
+/// Each step of a timeline as `delay what`.
 fn steps(timeline: Vec<Timed>) -> Vec<String> {
     timeline
         .into_iter()
-        .map(|t| {
-            let what = match t.emit {
-                Emit::Post { content, .. } => match content {
-                    Content::Chat(chat) => format!("{}: {}", chat.from, chat.text),
-                    Content::Event(event) => format!("event: {}", event.text),
-                    other => format!("{other:?}"),
-                },
-                Emit::Event(DomainEvent::PresenceChanged { member, presence }) => {
-                    format!("{member} {presence:?}")
-                }
-                Emit::Event(DomainEvent::CiChanged { project, ci }) => {
-                    format!("{project} ci {ci:?}")
-                }
-                Emit::Event(other) => format!("{other:?}"),
-            };
-            format!("{}ms {what}", t.after.as_millis())
-        })
+        .map(|t| format!("{}ms {}", t.after.as_millis(), describe(t.emit)))
         .collect()
+}
+
+/// What arrives, as `delay what` from `start`, until nothing more comes
+/// for a while.
+async fn record(seen: &mut Receiver<Emit>, start: Instant) -> Vec<String> {
+    let mut steps = Vec::new();
+    while let Ok(Some(emit)) = tokio::time::timeout(Duration::from_secs(30), seen.recv()).await {
+        steps.push(format!(
+            "{}ms {}",
+            start.elapsed().as_millis(),
+            describe(emit)
+        ));
+    }
+    steps
+}
+
+fn rerun(project: Option<&str>) -> Command {
+    invoke("github.ci.rerun", project)
+}
+
+fn invoke(id: &str, project: Option<&str>) -> Command {
+    Command::Invoke {
+        action: ActionId::new(id),
+        context: Context {
+            project: project.map(ProjectId::new),
+            args: String::new(),
+        },
+    }
+}
+
+/// The mock GitHub plugged in, and what it sends.
+fn github() -> (Plugged, Receiver<Emit>) {
+    let (out, seen) = Outbox::channel(64);
+    (spawn(MockGithub::default(), out), seen)
 }
 
 #[test]
@@ -120,17 +163,6 @@ fn the_timeline_works_then_replies_then_goes_back() {
 }
 
 #[test]
-fn several_agents_reply_staggered() {
-    let replies: Vec<_> = in_project("@rooms @liet go")
-        .into_iter()
-        .filter(|t| matches!(&t.emit, Emit::Post { content, .. } if content.author() != Some(&fixtures::me())))
-        .map(|t| t.after)
-        .collect();
-    let ms = SignedDuration::from_millis;
-    assert_eq!(replies, [ms(1500), ms(2400)]);
-}
-
-#[test]
 fn long_messages_are_quoted_short_and_without_mentions() {
     let text = "@liet please go through every snapshot in gc-app and check the widths";
     assert_eq!(
@@ -139,21 +171,38 @@ fn long_messages_are_quoted_short_and_without_mentions() {
     );
 }
 
-fn rerun(project: Option<&str>) -> Command {
-    Command::Invoke {
-        action: ActionId::new("github.ci.rerun"),
-        context: Context {
-            project: project.map(ProjectId::new),
-            args: String::new(),
-        },
-    }
+#[tokio::test(start_paused = true)]
+async fn the_chat_plays_its_timeline_when_a_post_arrives() {
+    let (out, mut seen) = Outbox::channel(64);
+    let chat = spawn_chat(responder(), out);
+    let start = Instant::now();
+    chat.send(Command::Post {
+        about: About::Project(ProjectId::new("ground-control")),
+        text: "@rooms @liet go".into(),
+    });
+    let replies: Vec<String> = record(&mut seen, start)
+        .await
+        .into_iter()
+        .filter(|s| s.contains(": "))
+        .collect();
+    assert_eq!(
+        replies,
+        [
+            "0ms pedro: @rooms @liet go",
+            "1500ms rooms: Looking at \"go\" now.",
+            "2400ms liet: Starting on \"go\"; I'll post when there's something to see.",
+        ],
+        "staggered replies"
+    );
 }
 
-#[test]
-fn github_reruns_ci_and_reports_it_in_the_project() {
-    let mut github = MockGithub::default();
+#[tokio::test(start_paused = true)]
+async fn github_reruns_ci_and_reports_it_in_the_project() {
+    let (github, mut seen) = github();
+    let start = Instant::now();
+    github.send(rerun(Some("claude-mesh")));
     assert_eq!(
-        steps(github.handle(&rerun(Some("claude-mesh")))),
+        record(&mut seen, start).await,
         [
             "0ms claude-mesh ci Running",
             "0ms event: #39 re-run started",
@@ -161,84 +210,120 @@ fn github_reruns_ci_and_reports_it_in_the_project() {
             "4000ms event: #39 cargo test passed",
         ]
     );
-    let again = steps(github.handle(&rerun(Some("airshell"))));
-    assert_eq!(again[1], "0ms event: #40 re-run started", "runs count up");
 }
 
-#[test]
-fn connectors_ignore_what_isnt_theirs() {
-    let mut github = MockGithub::default();
-    assert!(github.handle(&rerun(None)).is_empty(), "no project");
-    let post = Command::Post {
-        about: About::Project(ProjectId::new("airshell")),
-        text: "hi".into(),
-    };
-    assert!(github.handle(&post).is_empty(), "posts are the chat's");
-    let mut chat = Responder::new(fixtures::me(), &fixtures::events(now()));
-    assert!(chat.handle(&rerun(Some("airshell"))).is_empty());
-}
-
-#[test]
-fn one_stamper_numbers_every_connectors_posts_in_delivery_order() {
-    let last = fixtures::world(now())
-        .all_messages()
-        .map(|m| m.id.clone())
-        .max();
-    let mut stamper = Stamper::after(last.clone());
-    let chat = in_project("@liet go");
-    let ci = MockGithub::default().handle(&rerun(Some("ground-control")));
-    let mut delivered: Vec<Timed> = chat.into_iter().chain(ci).collect();
-    delivered.sort_by_key(|t| t.after);
-    let ids: Vec<MessageId> = delivered
+#[tokio::test(start_paused = true)]
+async fn a_run_in_progress_doesnt_hold_up_the_next_command() {
+    let (github, mut seen) = github();
+    let start = Instant::now();
+    github.send(rerun(Some("claude-mesh")));
+    github.send(rerun(Some("airshell")));
+    let started: Vec<String> = record(&mut seen, start)
+        .await
         .into_iter()
-        .filter_map(|t| match stamper.stamp(t.emit, now()) {
-            DomainEvent::Posted(message) => Some(message.id),
-            _ => None,
-        })
+        .filter(|s| s.contains("started"))
         .collect();
-    let first = last.expect("fixture messages").next();
-    let expected: Vec<MessageId> = std::iter::successors(Some(first), |id| Some(id.next()))
-        .take(ids.len())
-        .collect();
-    assert_eq!(ids, expected, "one sequence, no gaps, no collisions");
-    assert_eq!(ids.len(), 4, "post, CI start, Liet's reply, CI result");
+    assert_eq!(
+        started,
+        [
+            "0ms event: #39 re-run started",
+            "0ms event: #40 re-run started"
+        ]
+    );
 }
 
-#[test]
-fn actions_come_from_the_enum_with_the_connector_name_in_front() {
-    let specs = MockGithub::default().actions();
-    let ids: Vec<String> = specs.iter().map(|s| s.id.to_string()).collect();
-    assert_eq!(ids, ["github.ci.rerun"]);
-    assert_eq!(specs[0].command.as_deref(), Some("gh rerun"));
-    assert_eq!(specs[0].keys.as_deref(), Some("g a r"));
-    let chat = Responder::new(fixtures::me(), &fixtures::events(now()));
-    assert!(chat.actions().is_empty(), "the chat offers none");
-}
-
-#[test]
-fn ids_of_other_connectors_or_unknown_actions_are_ignored() {
-    let invoke = |id: &str| Command::Invoke {
-        action: ActionId::new(id),
-        context: Context {
-            project: Some(ProjectId::new("airshell")),
-            args: String::new(),
-        },
-    };
-    let mut github = MockGithub::default();
+#[tokio::test(start_paused = true)]
+async fn connectors_ignore_what_isnt_theirs() {
+    let (github, mut seen) = github();
     for id in [
         "linear.ci.rerun",
         "github.ci.nope",
         "githubx.ci.rerun",
         "github",
     ] {
-        assert!(github.handle(&invoke(id)).is_empty(), "{id}");
+        github.send(invoke(id, Some("airshell")));
     }
-    assert!(!github.handle(&invoke("github.ci.rerun")).is_empty());
+    github.send(rerun(None));
+    github.send(Command::Post {
+        about: About::Project(ProjectId::new("airshell")),
+        text: "posts are the chat's".into(),
+    });
+    assert_eq!(
+        record(&mut seen, Instant::now()).await,
+        Vec::<String>::new()
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_mesh_reports_the_world_then_agents_come_and_go_on_their_own() {
+    let (out, mut seen) = Outbox::channel(64);
+    let _mesh = spawn(MockMesh::new(fixtures::world(now())), out);
+    let start = Instant::now();
+    let mut steps = Vec::new();
+    for _ in 0..3 {
+        let emit = seen.recv().await.expect("the mesh keeps going");
+        steps.push(format!("{}s {}", start.elapsed().as_secs(), describe(emit)));
+    }
+    let pace = PACE.as_secs();
+    assert_eq!(
+        steps,
+        [
+            "0s snapshot".to_string(),
+            format!("{pace}s liet Idle"),
+            format!("{}s duncan Idle", 2 * pace),
+        ]
+    );
 }
 
 #[test]
-fn only_the_chat_connector_has_the_chat_capability() {
-    assert!(MockGithub::default().chat().is_none());
-    let mut chat = Responder::new(fixtures::me(), &fixtures::events(now()));
-    assert!(chat.chat().is_some());
+fn a_plug_describes_actions_and_capabilities() {
+    let github = Plug::of(&MockGithub::default());
+    let ids: Vec<String> = github.actions.iter().map(|s| s.id.to_string()).collect();
+    assert_eq!(ids, ["github.ci.rerun"]);
+    assert_eq!(github.actions[0].command.as_deref(), Some("gh rerun"));
+    assert_eq!(github.actions[0].keys.as_deref(), Some("g a r"));
+    assert!(!github.capabilities.chat);
+
+    let chat = Plug::of_chat(&responder());
+    assert!(chat.actions.is_empty(), "the chat offers no actions");
+    assert!(chat.capabilities.chat);
+}
+
+#[tokio::test(start_paused = true)]
+async fn one_stamper_numbers_every_connectors_posts_in_delivery_order() {
+    let (out, mut seen) = Outbox::channel(64);
+    let _mesh = spawn(MockMesh::new(fixtures::world(now())), out.clone());
+    let chat = spawn_chat(responder(), out.clone());
+    let github = spawn(MockGithub::default(), out);
+    let mut stamper = Stamper::default();
+    let snapshot = seen.recv().await.expect("the mesh reports first");
+    stamper.stamp(snapshot, now());
+
+    let post = Command::Post {
+        about: About::Project(ProjectId::new("ground-control")),
+        text: "@liet go".into(),
+    };
+    for command in [post, rerun(Some("ground-control"))] {
+        chat.send(command.clone());
+        github.send(command);
+    }
+    let mut ids = Vec::new();
+    while ids.len() < 4 {
+        let emit = seen.recv().await.expect("more to come");
+        if let DomainEvent::Posted(message) = stamper.stamp(emit, now()) {
+            ids.push(message.id);
+        }
+    }
+    let last = fixtures::world(now())
+        .all_messages()
+        .map(|m| m.id.clone())
+        .max();
+    let first = last.expect("fixture messages").next();
+    let expected: Vec<MessageId> = std::iter::successors(Some(first), |id| Some(id.next()))
+        .take(4)
+        .collect();
+    assert_eq!(
+        ids, expected,
+        "after the snapshot's, no gaps, no collisions"
+    );
 }

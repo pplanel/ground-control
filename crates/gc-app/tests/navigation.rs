@@ -2,7 +2,7 @@
 
 use gc_app::nav::{Direction, Panel};
 use gc_app::{Effect, Model, Msg, Screen, update, view};
-use gc_backend::connector::{AnyConnector, Stamper};
+use gc_backend::connector::{Emit, Outbox, Plug, Plugged, Stamper, spawn, spawn_chat};
 use gc_backend::domain::action::Context;
 use gc_backend::domain::id::{ActionId, MemberId, MessageId, ProjectId};
 use gc_backend::domain::message::About;
@@ -28,17 +28,17 @@ fn lobby(width: u16, height: u16) -> Model {
         &mut model,
         Msg::Domain(DomainEvent::Snapshot(Box::new(fixtures::world(now())))),
     );
-    plug(
-        &mut model,
-        Responder::new(fixtures::me(), &fixtures::events(now())),
-    );
+    plug(&mut model, Plug::of_chat(&responder()));
     model
 }
 
 /// Plugs `connector` in, as the runtime does.
-fn plug(model: &mut Model, mut connector: impl AnyConnector) {
-    let capabilities = connector.capabilities();
-    model.plug(connector.name(), connector.actions(), capabilities);
+fn plug(model: &mut Model, plug: Plug) {
+    model.plug(&plug.name, plug.actions, plug.capabilities);
+}
+
+fn responder() -> Responder {
+    Responder::new(fixtures::me(), &fixtures::events(now()))
 }
 
 fn press(model: &mut Model, keys: &str) -> Vec<Effect> {
@@ -408,15 +408,14 @@ fn writing_in_a_project_room_sends_a_post_and_changes_nothing_yet() {
     );
 }
 
-#[test]
-fn a_post_comes_back_with_a_reply_and_the_open_room_stays_read() {
+#[tokio::test(start_paused = true)]
+async fn a_post_comes_back_with_a_reply_and_the_open_room_stays_read() {
     let mut m = lobby(120, 36);
     let room = project("ground-control");
     select(&mut m, &room);
     enter(&mut m);
-    let mut chat = Responder::new(fixtures::me(), &fixtures::events(now()));
     let effects = write(&mut m, "@liet run the tests");
-    deliver(&mut m, &mut chat, effects);
+    deliver(&mut m, running_chat(), effects).await;
     let authors: Vec<_> = m
         .world()
         .messages(&room)
@@ -509,25 +508,42 @@ fn lobby_single_column_50x24() {
     insta::assert_snapshot!("feed_50x24", render(&m, 50, 24));
 }
 
-/// Plays `effects` through `connector` at once, stamping what comes back
-/// as the runtime does.
-fn deliver(model: &mut Model, connector: &mut dyn AnyConnector, effects: Vec<Effect>) {
-    let last = model.world().all_messages().map(|m| m.id.clone()).max();
-    let mut stamper = Stamper::after(last);
+/// A connector plugged in and running, and what it sends.
+type Running = (Plugged, tokio::sync::mpsc::Receiver<Emit>);
+
+/// Sends `effects` to the running connector and applies what comes back,
+/// stamped as the runtime does, until it goes quiet. Time is paused in
+/// these tests, so its waits are skipped.
+async fn deliver(model: &mut Model, (connector, mut seen): Running, effects: Vec<Effect>) {
+    let mut stamper = Stamper::default();
+    let world = Box::new(model.world().clone());
+    stamper.stamp(Emit::Event(DomainEvent::Snapshot(world)), now());
     for effect in effects {
         let Effect::Send(command) = effect else {
             panic!("expected a command, got {effect:?}");
         };
-        for timed in connector.handle(&command) {
-            update(model, Msg::Domain(stamper.stamp(timed.emit, now())));
-        }
+        connector.send(command);
     }
+    let quiet = std::time::Duration::from_secs(30);
+    while let Ok(Some(emit)) = tokio::time::timeout(quiet, seen.recv()).await {
+        update(model, Msg::Domain(stamper.stamp(emit, now())));
+    }
+}
+
+fn running_chat() -> Running {
+    let (out, seen) = Outbox::channel(64);
+    (spawn_chat(responder(), out), seen)
+}
+
+fn running_github() -> Running {
+    let (out, seen) = Outbox::channel(64);
+    (spawn(MockGithub::default(), out), seen)
 }
 
 /// The fixture lobby with the mock GitHub plugged in.
 fn with_github(width: u16, height: u16) -> Model {
     let mut m = lobby(width, height);
-    plug(&mut m, MockGithub::default());
+    plug(&mut m, Plug::of(&MockGithub::default()));
     m
 }
 
@@ -574,13 +590,13 @@ fn a_project_action_without_a_project_says_so() {
     );
 }
 
-#[test]
-fn a_rerun_comes_back_as_ci_state_and_feed_events() {
+#[tokio::test(start_paused = true)]
+async fn a_rerun_comes_back_as_ci_state_and_feed_events() {
     let mut m = with_github(120, 36);
     select(&mut m, &project("claude-mesh"));
     enter(&mut m);
     let effects = write(&mut m, "/gh rerun");
-    deliver(&mut m, &mut MockGithub::default(), effects);
+    deliver(&mut m, running_github(), effects).await;
     let mesh = ProjectId::new("claude-mesh");
     assert_eq!(
         m.world().project(&mesh).map(|p| p.ci),
@@ -747,7 +763,7 @@ fn with_no_chat_plugged_writing_says_so_and_keeps_the_text() {
         &mut m,
         Msg::Domain(DomainEvent::Snapshot(Box::new(fixtures::world(now())))),
     );
-    plug(&mut m, MockGithub::default());
+    plug(&mut m, Plug::of(&MockGithub::default()));
     select(&mut m, &project("ground-control"));
     enter(&mut m);
     assert_eq!(

@@ -1,25 +1,29 @@
 //! Connectors: the integrations plugged into Ground Control.
 //!
 //! A connector (GitHub, Linear, an MCP server, a terminal, claude-mesh…)
-//! does two things. It tells: it reports what it sees as domain events.
-//! And it acts: it offers actions, each reachable by a `/command` and a
-//! key, and carries them out when invoked. A connector that isn't plugged
-//! brings neither its events nor its commands.
+//! does two things. It tells: it reports what it sees, on its own, as it
+//! happens. And it acts: it offers actions, each reachable by a
+//! `/command` and a key, and carries them out when invoked. A connector
+//! that isn't plugged brings neither its events nor its commands.
 //!
 //! # Writing one
 //!
 //! A connector's actions are an enum implementing [`Actions`]: each
 //! variant is an action, and [`Actions::spec`] says how it is reached.
-//! The connector implements [`Connector`], whose [`Connector::invoke`]
-//! gets a variant, already parsed. Both are exhaustive `match`es, so an
-//! action can't be offered without being handled, or the other way round.
+//! The connector implements [`Connector`]: [`Connector::invoke`] gets a
+//! variant, already parsed, and [`Connector::watch`] reports what happens
+//! without being asked. `spec` and `invoke` are exhaustive `match`es, so
+//! an action can't be offered without being handled, or the other way
+//! round. A connector that carries what is written in the bar also
+//! implements [`Chat`].
 //!
-//! What a connector is, beyond its actions, it says through capability
-//! accessors that answer `None` by default: a chat connector returns
-//! itself from [`Connector::chat`] and implements [`Chat`].
+//! Everything a connector makes happen goes to its [`Outbox`]. It may
+//! take its time (call an API, wait for a run), but what takes long
+//! should go on in the background, as [`Outbox::play`] does, so the next
+//! command isn't kept waiting.
 //!
 //! ```
-//! use gc_backend::connector::{Actions, Connector, Spec, Timed};
+//! use gc_backend::connector::{Actions, Connector, Outbox, Spec};
 //! use gc_domain::action::{Context, Scope};
 //! use strum::{Display, EnumString, VariantArray};
 //!
@@ -44,9 +48,9 @@
 //!     fn name(&self) -> &str {
 //!         "linear"
 //!     }
-//!     fn invoke(&mut self, action: Linear, _context: &Context) -> Vec<Timed> {
+//!     async fn invoke(&mut self, action: Linear, _context: Context, _out: &Outbox) {
 //!         match action {
-//!             Linear::Assign => Vec::new(),
+//!             Linear::Assign => {}
 //!         }
 //!     }
 //! }
@@ -54,11 +58,13 @@
 //!
 //! # Running them
 //!
-//! The runtime holds connectors as [`AnyConnector`]s, which every
-//! [`Connector`] is: the same connector seen in strings, as the registry
-//! and commands name actions (`linear.issue.assign`). Every [`Command`]
-//! goes to every connector, and each one answers what is its own and
-//! ignores the rest, as listeners on a bus do.
+//! Each plugged connector runs as tasks of its own: one carries out the
+//! commands that arrive in its inbox, one runs its watch. [`spawn`] (or
+//! [`spawn_chat`]) starts them and returns a [`Plugged`]: what the app
+//! needs to know about the connector, and where to send it commands.
+//! Every command goes to every connector, and each one answers what is
+//! its own and ignores the rest, as listeners on a bus do. A slow
+//! connector slows only itself, never the screen.
 //!
 //! A connector keeps only the state it owns (CI runs, sessions, pull
 //! requests), never a copy of the world, and it never picks message ids:
@@ -67,6 +73,7 @@
 //! follow the order messages arrive in.
 
 use std::fmt::Display;
+use std::future::Future;
 use std::str::FromStr;
 
 use gc_domain::action::{ActionSpec, Capabilities, Context, Scope};
@@ -76,11 +83,13 @@ use gc_domain::id::{ActionId, MessageId};
 use gc_domain::message::{About, Content, Message};
 use jiff::{SignedDuration, Timestamp};
 use strum::VariantArray;
+use tokio::sync::mpsc;
+use tokio::time::Instant;
 
 /// A connector's actions, as an enum: one variant per action. Its
 /// `Display` and `FromStr` (derive them with strum) name each action
 /// within the connector, such as `ci.rerun`.
-pub trait Actions: Copy + Display + FromStr + VariantArray + 'static {
+pub trait Actions: Copy + Display + FromStr + VariantArray + Send + 'static {
     /// How the action is reached and what it needs.
     fn spec(self) -> Spec;
 }
@@ -120,29 +129,37 @@ impl Spec {
 }
 
 /// An integration: actions out, events in.
-pub trait Connector {
+pub trait Connector: Send + 'static {
     /// Its actions.
     type Action: Actions;
 
     /// Its name, such as `github`; the first part of its action ids.
     fn name(&self) -> &str;
 
-    /// What follows `action`, run in `context`, in the order it happens.
-    fn invoke(&mut self, action: Self::Action, context: &Context) -> Vec<Timed>;
+    /// Carries out `action` in `context`, reporting what happens to `out`.
+    fn invoke(
+        &mut self,
+        action: Self::Action,
+        context: Context,
+        out: &Outbox,
+    ) -> impl Future<Output = ()> + Send;
 
-    /// This connector as a [`Chat`], if it is one; by default it isn't.
-    /// Capabilities like this one let the app (and other connectors) ask
-    /// what a plugged connector can do.
-    fn chat(&mut self) -> Option<&mut dyn Chat> {
-        None
+    /// What the connector reports on its own, from the moment it is
+    /// plugged: a first picture of what it sees, then changes as they
+    /// happen. It runs beside [`Connector::invoke`], so it can't borrow
+    /// the connector: it takes what it needs along. By default, nothing.
+    fn watch(&mut self, out: Outbox) -> impl Future<Output = ()> + Send + 'static {
+        drop(out);
+        async {}
     }
 }
 
-/// The capability of carrying what is written in the bar: posting it,
-/// and whatever follows, such as replies.
-pub trait Chat {
-    /// What follows `text` posted in `about`, in the order it happens.
-    fn post(&mut self, about: &About, text: &str) -> Vec<Timed>;
+/// A connector that carries what is written in the bar: it posts it, and
+/// whatever follows, such as replies. Plug it with [`spawn_chat`].
+pub trait Chat: Connector {
+    /// Posts `text` in `about`, reporting what happens to `out`.
+    fn post(&mut self, about: About, text: String, out: &Outbox)
+    -> impl Future<Output = ()> + Send;
 }
 
 /// No actions, for a connector that offers none.
@@ -172,32 +189,74 @@ impl Actions for NoActions {
     }
 }
 
-/// A connector seen in strings, as the runtime holds it: every
-/// [`Connector`] is one.
-pub trait AnyConnector {
-    /// Its name.
-    fn name(&self) -> &str;
-
-    /// Its actions, with their full ids (`github.ci.rerun`). Read once,
-    /// when it is plugged.
-    fn actions(&self) -> Vec<ActionSpec>;
-
-    /// What it can do beyond its actions, from its capability accessors.
-    /// Read once, when it is plugged.
-    fn capabilities(&mut self) -> Capabilities;
-
-    /// What follows `command`, in the order it happens; nothing for a
-    /// command that isn't this connector's.
-    fn handle(&mut self, command: &Command) -> Vec<Timed>;
+/// Where a connector sends what it makes happen. Cheap to clone, so a
+/// connector can hand it to work that goes on in the background.
+#[derive(Debug, Clone)]
+pub struct Outbox {
+    tx: mpsc::Sender<Emit>,
 }
 
-impl<C: Connector> AnyConnector for C {
-    fn name(&self) -> &str {
-        Connector::name(self)
+impl Outbox {
+    /// An outbox, and where what is sent to it comes out, holding up to
+    /// `backlog` before senders wait.
+    pub fn channel(backlog: usize) -> (Self, mpsc::Receiver<Emit>) {
+        let (tx, rx) = mpsc::channel(backlog);
+        (Self { tx }, rx)
     }
 
-    fn actions(&self) -> Vec<ActionSpec> {
-        C::Action::VARIANTS
+    /// Sends `emit`. If the app is gone, it goes nowhere.
+    pub async fn emit(&self, emit: Emit) {
+        let _ = self.tx.send(emit).await;
+    }
+
+    /// Sends each of `timeline` at its time, counted from now, in order,
+    /// in the background.
+    pub fn play(&self, timeline: Vec<Timed>) {
+        let out = self.clone();
+        let start = Instant::now();
+        tokio::spawn(async move {
+            for timed in timeline {
+                tokio::time::sleep_until(start + timed.after.unsigned_abs()).await;
+                out.emit(timed.emit).await;
+            }
+        });
+    }
+}
+
+/// What the app needs to know about a plugged connector, and where its
+/// commands go.
+#[derive(Debug)]
+pub struct Plugged {
+    /// Its name, its actions with their full ids, what it can do.
+    pub plug: Plug,
+    inbox: mpsc::UnboundedSender<Command>,
+}
+
+impl Plugged {
+    /// Hands `command` to the connector. If it has stopped, it goes
+    /// nowhere.
+    pub fn send(&self, command: Command) {
+        let _ = self.inbox.send(command);
+    }
+}
+
+/// A connector as the app sees it: its name, its actions with their full
+/// ids (`github.ci.rerun`), and what it can do beyond them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Plug {
+    /// Its name.
+    pub name: String,
+    /// Its actions.
+    pub actions: Vec<ActionSpec>,
+    /// What it can do beyond its actions.
+    pub capabilities: Capabilities,
+}
+
+impl Plug {
+    /// How `connector` looks to the app.
+    pub fn of<C: Connector>(connector: &C) -> Self {
+        let name = connector.name().to_string();
+        let actions = C::Action::VARIANTS
             .iter()
             .map(|&action| {
                 let Spec {
@@ -207,41 +266,98 @@ impl<C: Connector> AnyConnector for C {
                     keys,
                 } = action.spec();
                 ActionSpec {
-                    id: ActionId::new(format!("{}.{action}", Connector::name(self))),
+                    id: ActionId::new(format!("{name}.{action}")),
                     summary,
                     scope,
                     command,
                     keys,
                 }
             })
-            .collect()
-    }
-
-    fn capabilities(&mut self) -> Capabilities {
-        Capabilities {
-            chat: self.chat().is_some(),
+            .collect();
+        Self {
+            name,
+            actions,
+            capabilities: Capabilities::default(),
         }
     }
 
-    fn handle(&mut self, command: &Command) -> Vec<Timed> {
-        match command {
-            Command::Post { about, text } => self
-                .chat()
-                .map(|chat| chat.post(about, text))
-                .unwrap_or_default(),
-            Command::Invoke { action, context } => {
-                let id = action.to_string();
-                let parsed = id
-                    .strip_prefix(Connector::name(self))
-                    .and_then(|rest| rest.strip_prefix('.'))
-                    .and_then(|name| name.parse::<C::Action>().ok());
-                match parsed {
-                    Some(action) => self.invoke(action, context),
-                    None => Vec::new(),
+    /// How a chat connector looks to the app.
+    pub fn of_chat<C: Chat>(connector: &C) -> Self {
+        Self {
+            capabilities: Capabilities { chat: true },
+            ..Self::of(connector)
+        }
+    }
+}
+
+/// Plugs `connector` in: starts its watch and its inbox, sending what it
+/// makes happen to `out`.
+pub fn spawn<C: Connector>(connector: C, out: Outbox) -> Plugged {
+    let plug = Plug::of(&connector);
+    run(Plain(connector), plug, out)
+}
+
+/// Plugs a chat connector in: as [`spawn`], and what is written in the
+/// bar goes to it too.
+pub fn spawn_chat<C: Chat>(connector: C, out: Outbox) -> Plugged {
+    let plug = Plug::of_chat(&connector);
+    run(Chatty(connector), plug, out)
+}
+
+/// A connector as its inbox runs it: what to do with each command.
+trait Actor: Send + 'static {
+    type Connector: Connector;
+    fn connector(&mut self) -> &mut Self::Connector;
+    fn post(&mut self, about: About, text: String, out: &Outbox)
+    -> impl Future<Output = ()> + Send;
+}
+
+/// A connector that isn't a chat: posts aren't its business.
+struct Plain<C>(C);
+
+impl<C: Connector> Actor for Plain<C> {
+    type Connector = C;
+    fn connector(&mut self) -> &mut C {
+        &mut self.0
+    }
+    async fn post(&mut self, _: About, _: String, _: &Outbox) {}
+}
+
+/// A chat connector: posts go to it.
+struct Chatty<C>(C);
+
+impl<C: Chat> Actor for Chatty<C> {
+    type Connector = C;
+    fn connector(&mut self) -> &mut C {
+        &mut self.0
+    }
+    async fn post(&mut self, about: About, text: String, out: &Outbox) {
+        self.0.post(about, text, out).await;
+    }
+}
+
+/// Starts `actor`'s watch and inbox tasks.
+fn run<A: Actor>(mut actor: A, plug: Plug, out: Outbox) -> Plugged {
+    let (inbox, mut commands) = mpsc::unbounded_channel();
+    tokio::spawn(actor.connector().watch(out.clone()));
+    let prefix = format!("{}.", plug.name);
+    tokio::spawn(async move {
+        while let Some(command) = commands.recv().await {
+            match command {
+                Command::Post { about, text } => actor.post(about, text, &out).await,
+                Command::Invoke { action, context } => {
+                    let parsed = action
+                        .to_string()
+                        .strip_prefix(&prefix)
+                        .and_then(|name| name.parse().ok());
+                    if let Some(action) = parsed {
+                        actor.connector().invoke(action, context, &out).await;
+                    }
                 }
             }
         }
-    }
+    });
+    Plugged { plug, inbox }
 }
 
 /// Something a connector makes happen.
@@ -258,24 +374,26 @@ pub enum Emit {
     },
 }
 
-/// What a connector makes happen, and how long after the command.
+/// Something a connector makes happen, and how long from now: a step of
+/// a scripted timeline, for [`Outbox::play`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Timed {
-    /// The delay since the command was sent.
+    /// How long from the start of the timeline.
     pub after: SignedDuration,
     /// What happens then.
     pub emit: Emit,
 }
 
 impl Timed {
-    /// `emit`, `after` the command.
+    /// `emit`, `after` the start.
     pub fn new(after: SignedDuration, emit: Emit) -> Self {
         Self { after, emit }
     }
 }
 
 /// Gives messages their ids and times as they are delivered, one sequence
-/// for every connector.
+/// for every connector. Messages that arrive with ids (a snapshot, a
+/// posted message) move the sequence past theirs.
 ///
 /// Provisional: one machine, one sequence. A hybrid logical clock takes
 /// its place when the world orders messages by stamp (HGR-223).
@@ -286,32 +404,37 @@ impl Timed {
 /// use gc_domain::id::{MemberId, MessageId, ProjectId};
 /// use gc_domain::message::{About, Chat, Content};
 ///
-/// let mut stamper = Stamper::after(Some(MessageId::new(41u64)));
+/// let mut stamper = Stamper::default();
 /// let post = Emit::Post {
 ///     about: About::Project(ProjectId::new("airshell")),
 ///     content: Content::Chat(Chat { from: MemberId::new("thufir"), text: "hi".into(), mentions: vec![] }),
 /// };
 /// let at = "2026-10-16T12:00:00Z".parse().unwrap();
 /// let DomainEvent::Posted(message) = stamper.stamp(post, at) else { panic!() };
-/// assert_eq!((message.id, message.at), (MessageId::new(42u64), at));
+/// assert_eq!((message.id, message.at), (MessageId::new(1u64), at));
 /// ```
 #[derive(Debug, Clone)]
 pub struct Stamper {
     next: MessageId,
 }
 
-impl Stamper {
-    /// A stamper that continues after `last`, the newest id known.
-    pub fn after(last: Option<MessageId>) -> Self {
+impl Default for Stamper {
+    /// Starting at 1.
+    fn default() -> Self {
         Self {
-            next: last.map_or(MessageId::new(1u64), |id| id.next()),
+            next: MessageId::new(1u64),
         }
     }
+}
 
+impl Stamper {
     /// The event `emit` amounts to, delivered `at`.
     pub fn stamp(&mut self, emit: Emit, at: Timestamp) -> DomainEvent {
         match emit {
-            Emit::Event(event) => event,
+            Emit::Event(event) => {
+                self.observe(&event);
+                event
+            }
             Emit::Post { about, content } => {
                 let id = self.next.clone();
                 self.next = id.next();
@@ -322,6 +445,18 @@ impl Stamper {
                     content,
                 })
             }
+        }
+    }
+
+    /// Moves the sequence past the ids `event` brings.
+    fn observe(&mut self, event: &DomainEvent) {
+        let last = match event {
+            DomainEvent::Snapshot(world) => world.all_messages().map(|m| m.id.clone()).max(),
+            DomainEvent::Posted(message) => Some(message.id.clone()),
+            _ => None,
+        };
+        if let Some(last) = last.filter(|last| *last >= self.next) {
+            self.next = last.next();
         }
     }
 }

@@ -763,6 +763,7 @@ dependencies = [
  "ratatui",
  "ratatui-textarea",
  "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]
@@ -774,6 +775,7 @@ dependencies = [
  "pretty_assertions",
  "strum",
  "textwrap",
+ "tokio",
 ]
 
 [[package]]

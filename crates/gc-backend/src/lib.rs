@@ -9,8 +9,9 @@
 //! transcripts and the other Macs.
 //!
 //! What plugs in is a [`connector::Connector`]: an integration that
-//! reports events and offers actions. For now [`mock`] provides the
-//! fixtures the prototype starts from and two pretend connectors.
+//! reports events on its own and offers actions, running as tasks of its
+//! own. For now [`mock`] provides three pretend connectors, one of which
+//! reports the fixtures the prototype starts from.
 
 pub use gc_domain as domain;
 
