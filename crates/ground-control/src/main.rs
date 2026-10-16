@@ -146,18 +146,42 @@ fn record_step(agent: &str, event: Option<&str>) {
     // Hooks send a JSON object; a few megabytes is plenty.
     let _ = std::io::stdin().take(8 << 20).read_to_string(&mut stdin);
     if let Some(dir) = hooks::default_dir() {
-        hooks::run(
-            &dir,
-            agent,
-            event,
-            &stdin,
-            std::os::unix::process::parent_id(),
-        );
+        hooks::run(&dir, agent, event, &stdin, agent_process());
     }
     // Antigravity's CLI wants a JSON object back; empty changes nothing.
     if agent == "agy" {
         println!("{{}}");
     }
+}
+
+/// The agent's process: the hook's parent, or past the shells in
+/// between when the agent runs hooks through `sh -c` (agy does), so the
+/// app can tell a live session from a dead one.
+fn agent_process() -> u32 {
+    let ps = |pid: u32, field: &str| {
+        std::process::Command::new("ps")
+            .args(["-o", &format!("{field}="), "-p", &pid.to_string()])
+            .output()
+            .ok()
+            .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    };
+    let mut pid = std::os::unix::process::parent_id();
+    for _ in 0..4 {
+        let command = ps(pid, "comm").unwrap_or_default();
+        let name = command
+            .rsplit('/')
+            .next()
+            .unwrap_or_default()
+            .trim_start_matches('-');
+        if !matches!(name, "sh" | "bash" | "zsh" | "dash" | "fish") {
+            break;
+        }
+        match ps(pid, "ppid").and_then(|p| p.parse().ok()) {
+            Some(parent) if parent > 1 => pid = parent,
+            _ => break,
+        }
+    }
+    pid
 }
 
 /// Where projects are by default: `~/src/pplanel` on the machine where
