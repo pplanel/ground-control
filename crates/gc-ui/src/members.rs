@@ -1,6 +1,6 @@
 //! A room's members, with what each agent is doing.
 
-use gc_domain::member::Presence;
+use gc_domain::member::{Presence, Provider};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
@@ -20,6 +20,9 @@ pub struct MemberRow {
     pub author: Author,
     /// What an agent is doing; `None` for people.
     pub presence: Option<Presence>,
+    /// Whose agent, shown before the name; `None` for people and unknown
+    /// agents.
+    pub provider: Option<Provider>,
     /// A quiet second line: an agent's role and machine, a person's handle.
     pub detail: String,
 }
@@ -64,13 +67,24 @@ impl<'a> MemberList<'a> {
             (None, AuthorKind::Human) => Span::styled(theme.icons.direct, theme.text_subtle),
             (None, AuthorKind::Agent) => Span::styled(theme.icons.idle, theme.offline),
         };
+        // Agents say whose they are before the name.
+        let provider = (row.author.kind == AuthorKind::Agent).then(|| {
+            Span::styled(
+                format!("{} ", theme.icons.provider(row.provider)),
+                theme.text_subtle,
+            )
+        });
+        let before = 3 + provider.as_ref().map_or(0, Span::width);
         let name = Span::styled(
-            truncate(&row.author.name, width.saturating_sub(3)),
+            truncate(&row.author.name, width.saturating_sub(before)),
             row.author.span(theme).style,
         );
         let detail = truncate(&row.detail, width.saturating_sub(3));
+        let mut first = vec![Span::raw(" "), marker, Span::raw(" ")];
+        first.extend(provider);
+        first.push(name);
         ListItem::new(Text::from(vec![
-            Line::from(vec![Span::raw(" "), marker, Span::raw(" "), name]),
+            Line::from(first),
             Line::from(vec![
                 Span::raw(" ".repeat(3)),
                 Span::styled(detail, theme.text_subtle),

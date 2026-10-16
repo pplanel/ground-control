@@ -176,6 +176,7 @@ fn agent(presence: Presence) -> Member {
             host: HostId::new("arrakis"),
             role: AgentRole::HostAgent,
             presence,
+            provider: None,
         }),
     }
 }

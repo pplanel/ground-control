@@ -20,7 +20,7 @@ use std::time::Duration;
 use gc_domain::action::Context;
 use gc_domain::event::DomainEvent;
 use gc_domain::id::{HostId, MemberId, ProjectId};
-use gc_domain::member::{Agent, AgentRole, Member, MemberKind, Presence};
+use gc_domain::member::{Agent, AgentRole, Member, MemberKind, Presence, Provider};
 use gc_domain::message::{About, Chat, Content};
 use jiff::Timestamp;
 use serde::Deserialize;
@@ -70,6 +70,7 @@ impl ClaudeSessions {
                     host,
                     role: AgentRole::HostAgent,
                     presence: Presence::Working,
+                    provider: Some(Provider::Claude),
                 }),
             },
         }

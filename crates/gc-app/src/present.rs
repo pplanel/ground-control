@@ -203,21 +203,26 @@ pub(crate) fn room_members(world: &World, room: &Room, me: &MemberId) -> Vec<Mem
         .iter()
         .map(|id| {
             let member = world.member(id);
-            let (presence, detail) = match member.map(|m| &m.kind) {
+            let (presence, provider, detail) = match member.map(|m| &m.kind) {
                 Some(MemberKind::Agent(agent)) => {
                     let role = match agent.role {
                         AgentRole::Coordinator => "coordinator",
                         AgentRole::HostAgent => "host agent",
                         AgentRole::Worker => "worker",
                     };
-                    (Some(agent.presence), format!("{role} · {}", agent.host))
+                    (
+                        Some(agent.presence),
+                        agent.provider,
+                        format!("{role} · {}", agent.host),
+                    )
                 }
-                Some(MemberKind::Human { handle }) => (None, format!("@{handle}")),
-                None => (None, String::new()),
+                Some(MemberKind::Human { handle }) => (None, None, format!("@{handle}")),
+                None => (None, None, String::new()),
             };
             MemberRow {
                 author: author(world, id),
                 presence,
+                provider,
                 detail,
             }
         })

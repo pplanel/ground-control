@@ -29,7 +29,7 @@ use std::time::{Duration, SystemTime};
 use gc_domain::action::Context;
 use gc_domain::event::DomainEvent;
 use gc_domain::id::{HostId, MemberId, ProjectId};
-use gc_domain::member::{Agent, AgentRole, Member, MemberKind, Presence};
+use gc_domain::member::{Agent, AgentRole, Member, MemberKind, Presence, Provider};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
@@ -299,6 +299,7 @@ fn member(session: &Session, host: &HostId) -> Member {
             host: host.clone(),
             role: AgentRole::Worker,
             presence: presence(&session.status),
+            provider: Provider::from_agent(&session.agent),
         }),
     }
 }

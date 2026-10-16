@@ -34,6 +34,35 @@ pub struct Agent {
     pub role: AgentRole,
     /// What it is doing now.
     pub presence: Presence,
+    /// Whose agent it is, when known.
+    pub provider: Option<Provider>,
+}
+
+/// Whose agent: the program a session runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Provider {
+    /// Claude Code.
+    Claude,
+    /// Gemini CLI.
+    Gemini,
+    /// Pi.
+    Pi,
+    /// Antigravity's agent, `agy`.
+    Agy,
+}
+
+impl Provider {
+    /// The provider of the agent hooks call `name` (`claude`, `gemini`,
+    /// `pi`, `agy`), if known.
+    pub fn from_agent(name: &str) -> Option<Self> {
+        match name {
+            "claude" => Some(Self::Claude),
+            "gemini" => Some(Self::Gemini),
+            "pi" => Some(Self::Pi),
+            "agy" => Some(Self::Agy),
+            _ => None,
+        }
+    }
 }
 
 /// What an agent is for.

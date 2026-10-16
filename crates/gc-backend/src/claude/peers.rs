@@ -24,7 +24,7 @@ use std::time::Duration;
 
 use gc_domain::event::DomainEvent;
 use gc_domain::id::{HostId, MemberId, ProjectId};
-use gc_domain::member::{Agent, AgentRole, Member, MemberKind, Presence};
+use gc_domain::member::{Agent, AgentRole, Member, MemberKind, Presence, Provider};
 use gc_domain::message::About;
 use serde::Deserialize;
 use serde_json::json;
@@ -220,6 +220,7 @@ impl Peers {
                                     host: peers.host.clone(),
                                     role: AgentRole::HostAgent,
                                     presence: Presence::Idle,
+                                    provider: Some(Provider::Claude),
                                 }),
                             },
                             at: jiff::Timestamp::now(),

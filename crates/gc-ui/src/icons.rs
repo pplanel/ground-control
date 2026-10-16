@@ -53,6 +53,14 @@ pub struct Icons {
     pub online: &'static str,
     /// A machine that doesn't.
     pub offline: &'static str,
+    /// A Claude Code agent.
+    pub claude: &'static str,
+    /// A Gemini CLI agent.
+    pub gemini: &'static str,
+    /// A Pi agent.
+    pub pi: &'static str,
+    /// Any other agent.
+    pub agent: &'static str,
 }
 
 impl Icons {
@@ -80,6 +88,12 @@ impl Icons {
             direct: nerd!("oct-comment"),
             online: nerd!("md-laptop"),
             offline: nerd!("md-laptop_off"),
+            // Nerd Fonts has no Claude or Gemini logo: Claude's spark is
+            // nearly an asterisk, Gemini's is a four-pointed star.
+            claude: nerd!("md-asterisk"),
+            gemini: nerd!("md-star_four_points"),
+            pi: nerd!("md-pi"),
+            agent: nerd!("md-robot"),
         }
     }
 
@@ -107,6 +121,23 @@ impl Icons {
             direct: "@",
             online: "●",
             offline: "○",
+            claude: "✻",
+            gemini: "✦",
+            pi: "π",
+            agent: "◆",
+        }
+    }
+}
+
+impl Icons {
+    /// The glyph for an agent of `provider`; the generic one when unknown.
+    pub fn provider(&self, provider: Option<gc_domain::member::Provider>) -> &'static str {
+        use gc_domain::member::Provider;
+        match provider {
+            Some(Provider::Claude) => self.claude,
+            Some(Provider::Gemini) => self.gemini,
+            Some(Provider::Pi) => self.pi,
+            Some(Provider::Agy) | None => self.agent,
         }
     }
 }

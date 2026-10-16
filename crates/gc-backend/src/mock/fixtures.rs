@@ -18,7 +18,7 @@ use gc_domain::event::DomainEvent;
 use gc_domain::host::Host;
 use gc_domain::id::SignalId;
 use gc_domain::id::{HostId, MemberId, MessageId, PermissionId, ProjectId};
-use gc_domain::member::{Agent, AgentRole, Member, MemberKind, Presence};
+use gc_domain::member::{Agent, AgentRole, Member, MemberKind, Presence, Provider};
 use gc_domain::message::{
     About, Chat, Content, Event, Level, Message, PermissionRequest, PermissionState, Source,
     mentions,
@@ -301,6 +301,7 @@ impl Builder {
                     host: HostId::new(host),
                     role,
                     presence,
+                    provider: Some(Provider::Claude),
                 }),
             },
             at,

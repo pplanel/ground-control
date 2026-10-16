@@ -19,7 +19,7 @@ use std::time::Duration;
 use claude_codes::io::{ClaudeOutput, ContentBlock, ControlRequestPayload, SystemSubtype};
 use gc_domain::event::DomainEvent;
 use gc_domain::id::{HostId, MemberId, PermissionId, ProjectId};
-use gc_domain::member::{Agent, AgentRole, Member, MemberKind, Presence};
+use gc_domain::member::{Agent, AgentRole, Member, MemberKind, Presence, Provider};
 use gc_domain::message::{
     About, Chat, Content, Decision, Event, Level, PermissionRequest, PermissionState, Source,
 };
@@ -691,6 +691,7 @@ impl Held {
                     host: self.host.clone(),
                     role: AgentRole::Worker,
                     presence: Presence::Idle,
+                    provider: Some(Provider::Claude),
                 }),
             },
             at: jiff::Timestamp::now(),

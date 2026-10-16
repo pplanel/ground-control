@@ -1,15 +1,14 @@
 ---
 source: crates/gc-app/tests/navigation.rs
-assertion_line: 1001
 expression: "render(&m, 120, 36)"
 ---
 "                                                                                                                        "
 " Members ────────────────  ground-control ───────────────────────────────────────────────  State ────────────────────── "
-"  ○ coordinator             Chat · Issues · Workflows · Environments · Secrets · Linear    branch     main              "
+"  ○ ✻ coordinator           Chat · Issues · Workflows · Environments · Secrets · Linear    branch     main              "
 "    coordinator · arrakis                                                                  ci         ✓ passing         "
-"  ● Liet                   issue    title                       state          assignee    working    1                 "
+"  ● ✻ Liet                 issue    title                       state          assignee    working    1                 "
 "    host agent · arrakis   HGR-221  Room tabs                   ◐ In Progress  Liet        needs you  1                 "
-"  ● rooms                  HGR-225  DMs, room switcher, polish  · Todo         Liet        unread     0                 "
+"  ● ✻ rooms                HGR-225  DMs, room switcher, polish  · Todo         Liet        unread     0                 "
 "    worker · arrakis       HGR-234  Connector forms and popups  · Backlog      —                                        "
 "  @ Pedro                                                                                  Actions ──────────────────── "
 "    @pplanel                                                                               gar  re-run CI               "
