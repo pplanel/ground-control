@@ -39,8 +39,8 @@ pub(crate) fn room_order(world: &World, me: &MemberId) -> Vec<Room> {
         .collect()
 }
 
-/// The messages in `room`, or every message for the lobby, in feed order
-/// (oldest first).
+/// The messages in `room`, or the lobby's (those of no room), in feed
+/// order (oldest first).
 pub(crate) fn message_order(world: &World, room: Option<&Room>) -> Vec<MessageId> {
     sorted_messages(world, room)
         .into_iter()
@@ -113,7 +113,8 @@ fn entry(world: &World, me: &MemberId, signals: &[SignalSpec], room: &Room) -> N
     }
 }
 
-/// Every message merged into one feed, in [`message_order`].
+/// The messages that belong to no room, such as a machine's, in
+/// [`message_order`]. What happens in a room stays there.
 pub(crate) fn lobby_feed(world: &World, me: &MemberId, now: Timestamp) -> Vec<FeedRow> {
     feed(world, me, now, None, true)
 }
@@ -442,11 +443,15 @@ pub(crate) fn connectors(plugged: &[Plug]) -> Vec<Pair> {
         .collect()
 }
 
-/// Messages in `room` (all of them for `None`), by time, then id.
+/// Messages in `room`, by time, then id. For `None`, the lobby's: those
+/// about a machine, which no room selects.
 fn sorted_messages<'a>(world: &'a World, room: Option<&Room>) -> Vec<&'a Message> {
     let mut messages: Vec<&Message> = world
         .all_messages()
-        .filter(|m| room.is_none_or(|r| r.matches(m)))
+        .filter(|m| match room {
+            Some(room) => room.matches(m),
+            None => matches!(m.about, About::Host(_)),
+        })
         .collect();
     messages.sort_by_key(|m| (m.at, m.id.clone()));
     messages

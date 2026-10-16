@@ -85,6 +85,23 @@ fn lobby_70x24() {
 }
 
 #[test]
+fn the_feed_shows_what_belongs_to_no_room() {
+    let screen = format!("{:?}", render(&populated(), 160, 48).buffer());
+    assert!(
+        screen.contains("imperium stopped answering"),
+        "a machine's message has no room but the lobby"
+    );
+    assert!(
+        !screen.contains("Domain crate is in"),
+        "ground-control's chat stays in its room"
+    );
+    assert!(
+        !screen.contains("airshell pairing doc"),
+        "a direct conversation stays in its room"
+    );
+}
+
+#[test]
 fn colon_opens_the_bar_with_a_slash() {
     let mut m = empty();
     type_str(&mut m, ":qu");

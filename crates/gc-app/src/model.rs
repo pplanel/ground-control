@@ -34,7 +34,7 @@ pub enum Mode {
 /// Which screen is up.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum Screen {
-    /// Every project and room, and the merged feed.
+    /// Every project and room, and what belongs to no room.
     #[default]
     Lobby,
     /// One room.

@@ -172,7 +172,8 @@ fn a_77_column_pane_keeps_the_navigator() {
 #[test]
 fn the_feed_selection_starts_at_the_newest_and_walks_back() {
     let mut m = lobby(160, 48);
-    ctrl(&mut m, 'l');
+    select(&mut m, &project("ground-control"));
+    enter(&mut m);
     press(&mut m, "k");
     let newest = m.selected_message().cloned().expect("selected");
     press(&mut m, "k");
@@ -448,8 +449,8 @@ fn the_clock_moves_relative_times_on() {
     let mut m = lobby(120, 36);
     let screen = |m: &Model| format!("{:?}", render(m, 120, 36).buffer());
     assert!(
-        screen(&m).contains("4m"),
-        "Liet's last message, 4 minutes ago"
+        screen(&m).contains("18m"),
+        "imperium stopped answering 18 minutes ago"
     );
     update(
         &mut m,
@@ -670,6 +671,15 @@ fn in_ground_control() -> Model {
     m
 }
 
+/// The fixture lobby with Alerts open, where requests from every
+/// project wait.
+fn in_alerts() -> Model {
+    let mut m = lobby(120, 36);
+    select(&mut m, &Room::Alerts);
+    enter(&mut m);
+    m
+}
+
 #[test]
 fn tab_completes_a_mention_to_a_member_id() {
     let mut m = in_ground_control();
@@ -850,7 +860,7 @@ fn keys_never_decide_what_isnt_selected() {
 
 #[test]
 fn a_command_with_nothing_selected_decides_the_oldest_request_here() {
-    let mut m = lobby(120, 36);
+    let mut m = in_alerts();
     let oldest = request_of(&m, "tail-fix");
     assert_eq!(
         write(&mut m, "/deny"),
@@ -863,7 +873,7 @@ fn a_command_with_nothing_selected_decides_the_oldest_request_here() {
 
 #[test]
 fn pending_jumps_go_both_ways_and_stop_at_the_ends() {
-    let mut m = lobby(120, 36);
+    let mut m = in_alerts();
     let tail_fix = request_of(&m, "tail-fix");
     let rooms = request_of(&m, "rooms");
     let selected_request = |m: &Model| {

@@ -1,5 +1,5 @@
-//! The lobby: the projects and rooms, and every message merged into one
-//! feed.
+//! The lobby: the projects and rooms, and a feed of what belongs to no
+//! room.
 
 use gc_ui::feed::Feed;
 use gc_ui::hosts::{HostList, HostRow};

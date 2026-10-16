@@ -307,8 +307,8 @@ enum Origin {
     Command,
 }
 
-/// The permission requests waiting in the feed on screen (the open room,
-/// or every room from the lobby), oldest first, as message ids.
+/// The permission requests waiting in the feed on screen (the open room's,
+/// or the lobby's own), oldest first, as message ids.
 fn pending_here(model: &Model) -> Vec<MessageId> {
     let room = match &model.screen {
         Screen::Room(room) => Some(room.clone()),
