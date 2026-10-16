@@ -8,6 +8,8 @@
 //!
 //! [`DomainEvent`]: crate::event::DomainEvent
 
+use crate::action::Context;
+use crate::id::ActionId;
 use crate::message::About;
 
 /// Something to do on behalf of the person using the app. Who that is is
@@ -22,5 +24,12 @@ pub enum Command {
         about: About,
         /// What it says; `@name` mentions are found in it.
         text: String,
+    },
+    /// Run a connector's action, from its key or its `/command`.
+    Invoke {
+        /// Which action.
+        action: ActionId,
+        /// Where it runs.
+        context: Context,
     },
 }

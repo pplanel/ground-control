@@ -1,5 +1,6 @@
 ---
 source: crates/gc-app/tests/navigation.rs
+assertion_line: 230
 expression: "render(&m, 120, 36)"
 ---
 "                                                                                                                        "
@@ -26,10 +27,10 @@ expression: "render(&m, 120, 36)"
 "                             15m @A│  i                write in the command bar      │                                  "
 "  ◐ nix-darwin                     │  / :              type a /command               │                                  "
 "    ⎇ main                   12m gr│  ?                keys                          │                                  "
-"    ● Liet                    6m cl│  /quit            quit                          │                                  "
-"                                   │                                                 │                                  "
-" Rooms ────────────────────   4m gr╰────────────────────────────── ? or esc to close ╯                                  "
-"  » Alerts            !2 4                      next.                                                                   "
+"    ● Liet                    6m cl│  /help            keys                          │                                  "
+"                                   │  /quit            quit                          │                                  "
+" Rooms ────────────────────   4m gr│                                                 │                                  "
+"  » Alerts            !2 4         ╰────────────────────────────── ? or esc to close ╯                                  "
 "                              2m claude-mesh    ? tail-fix Bash cargo test -p                                           "
 " Direct ───────────────────                     claude-mesh sync::tail                                                  "
 "  @ Ana                  1    1m ground-control ? rooms Edit crates/gc-app/src/view.rs                                  "

@@ -1,19 +1,17 @@
-//! The mock's answer to commands: scripted agents that reply.
-//!
-//! [`Responder::handle`] is pure. It takes a command and the time it was
-//! sent, and returns the events that follow, each with how long after the
-//! command it happens. The runtime waits those delays; tests just read
-//! them.
+//! The mock's chat: scripted agents that reply to what is posted.
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use gc_domain::action::ActionSpec;
 use gc_domain::command::Command;
 use gc_domain::event::DomainEvent;
-use gc_domain::id::{MemberId, MessageId, ProjectId};
+use gc_domain::id::{MemberId, ProjectId};
 use gc_domain::member::{AgentRole, Member, Presence};
-use gc_domain::message::{About, Chat, Content, Message, mentions};
+use gc_domain::message::{About, Chat, Content, mentions};
 use jiff::{SignedDuration, Timestamp};
 use textwrap::{Options, WordSplitter};
+
+use crate::connector::{Connector, Emit, Timed};
 
 /// When an agent starts working on a message, after it is posted.
 const PICKUP: SignedDuration = SignedDuration::from_millis(300);
@@ -24,20 +22,12 @@ const STAGGER: SignedDuration = SignedDuration::from_millis(900);
 /// How much of the message a reply quotes, in columns.
 const QUOTE_WIDTH: usize = 40;
 
-/// An event and how long after the command it happens.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Timed {
-    /// The delay since the command was sent.
-    pub after: SignedDuration,
-    /// What happens then.
-    pub event: DomainEvent,
-}
-
-/// Answers commands as the fixture agents would.
+/// The chat connector of the mock: posts what is written, and the fixture
+/// agents answer.
 ///
-/// It keeps only what the mock owns: its members, who joined which
-/// project, and the next message id. It never keeps a copy of the world,
-/// which would go stale as soon as another source adds to it.
+/// It keeps only what the mock owns: its members and who joined which
+/// project. It never keeps a copy of the world, which would go stale as
+/// soon as another connector adds to it.
 ///
 /// Who replies to a post:
 /// - in a project, each agent of the project mentioned with `@name`
@@ -48,45 +38,43 @@ pub struct Timed {
 ///   mouths.
 ///
 /// ```
+/// use gc_backend::connector::{Connector, Emit};
 /// use gc_backend::mock::{Responder, fixtures};
 /// use gc_domain::command::Command;
-/// use gc_domain::event::DomainEvent;
 /// use gc_domain::id::{MemberId, ProjectId};
 /// use gc_domain::message::About;
 ///
 /// let now = "2026-10-16T12:00:00Z".parse().unwrap();
-/// let mut mock = Responder::new(fixtures::me(), &fixtures::events(now));
+/// let mut chat = Responder::new(fixtures::me(), &fixtures::events(now));
 /// let post = Command::Post {
 ///     about: About::Project(ProjectId::new("ground-control")),
 ///     text: "@liet run the tests".into(),
 /// };
-/// let posted: Vec<_> = mock
-///     .handle(post, now)
+/// let authors: Vec<_> = chat
+///     .handle(&post, now)
 ///     .into_iter()
-///     .filter_map(|t| match t.event {
-///         DomainEvent::Posted(message) => message.content.author().cloned(),
-///         _ => None,
+///     .filter_map(|t| match t.emit {
+///         Emit::Post { content, .. } => content.author().cloned(),
+///         Emit::Event(_) => None,
 ///     })
 ///     .collect();
-/// assert_eq!(posted, [fixtures::me(), MemberId::new("liet")], "the post, then Liet's reply");
+/// assert_eq!(authors, [fixtures::me(), MemberId::new("liet")], "the post, then Liet's reply");
 /// ```
 #[derive(Debug, Clone)]
 pub struct Responder {
     me: MemberId,
     members: BTreeMap<MemberId, Member>,
     joined: BTreeMap<ProjectId, BTreeSet<MemberId>>,
-    next_id: MessageId,
     /// Replies given so far, to rotate their wording.
     replies: usize,
 }
 
 impl Responder {
     /// A responder for `me`, owning the members and memberships in
-    /// `events`, handing out message ids after the largest one there.
+    /// `events`.
     pub fn new(me: MemberId, events: &[DomainEvent]) -> Self {
         let mut members = BTreeMap::new();
         let mut joined: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
-        let mut last = None;
         for event in events {
             match event {
                 DomainEvent::MemberUpserted(member) => {
@@ -98,7 +86,6 @@ impl Responder {
                         .or_default()
                         .insert(member.clone());
                 }
-                DomainEvent::Posted(message) => last = last.max(Some(message.id.clone())),
                 _ => {}
             }
         }
@@ -106,46 +93,34 @@ impl Responder {
             me,
             members,
             joined,
-            next_id: last.map_or(MessageId::new(1u64), |id| id.next()),
             replies: 0,
-        }
-    }
-
-    /// The events that follow `command`, sent at `now`, in the order they
-    /// happen.
-    pub fn handle(&mut self, command: Command, now: Timestamp) -> Vec<Timed> {
-        match command {
-            Command::Post { about, text } => self.post(about, text, now),
         }
     }
 
     /// The post itself, at once, then each replying agent at work and its
     /// reply.
-    fn post(&mut self, about: About, text: String, now: Timestamp) -> Vec<Timed> {
-        let responders = self.responders(&about, &text);
-        let quote = quote(&text);
-        let mut timeline = vec![Timed {
-            after: SignedDuration::ZERO,
-            event: self.chat(&about, now, self.me.clone(), text),
-        }];
+    fn post(&mut self, about: &About, text: &str) -> Vec<Timed> {
+        let responders = self.responders(about, text);
+        let quote = quote(text);
+        let mut timeline = vec![Timed::new(
+            SignedDuration::ZERO,
+            chat(about, self.me.clone(), text.to_string()),
+        )];
         for (i, agent) in responders.into_iter().enumerate() {
             let before = self.presence(&agent);
             let replies_at = FIRST_REPLY + STAGGER * i32::try_from(i).unwrap_or(i32::MAX);
             let reply = self.reply(&agent, &quote);
-            timeline.push(Timed {
-                after: PICKUP,
-                event: self.presence_changed(&agent, Presence::Working),
-            });
-            timeline.push(Timed {
-                after: replies_at,
-                event: self.chat(&about, now + replies_at, agent.clone(), reply),
-            });
-            timeline.push(Timed {
-                after: replies_at,
-                event: self.presence_changed(&agent, before),
-            });
+            timeline.push(Timed::new(
+                PICKUP,
+                self.presence_changed(&agent, Presence::Working),
+            ));
+            timeline.push(Timed::new(replies_at, chat(about, agent.clone(), reply)));
+            timeline.push(Timed::new(
+                replies_at,
+                self.presence_changed(&agent, before),
+            ));
         }
-        // Stable, so events at the same moment keep their order.
+        // Stable, so what happens at the same moment keeps its order.
         timeline.sort_by_key(|t| t.after);
         timeline
     }
@@ -229,31 +204,45 @@ impl Responder {
         line.replace("{}", quote)
     }
 
-    /// A chat message from `from`, with the next id.
-    fn chat(&mut self, about: &About, at: Timestamp, from: MemberId, text: String) -> DomainEvent {
-        let id = self.next_id.clone();
-        self.next_id = id.next();
-        DomainEvent::Posted(Message {
-            id,
-            at,
-            about: about.clone(),
-            content: Content::Chat(Chat {
-                from,
-                mentions: mentions(&text),
-                text,
-            }),
-        })
-    }
-
     /// `agent` now doing `presence`, kept here too since the mock owns it.
-    fn presence_changed(&mut self, agent: &MemberId, presence: Presence) -> DomainEvent {
+    fn presence_changed(&mut self, agent: &MemberId, presence: Presence) -> Emit {
         if let Some(a) = self.members.get_mut(agent).and_then(Member::agent_mut) {
             a.presence = presence;
         }
-        DomainEvent::PresenceChanged {
+        Emit::Event(DomainEvent::PresenceChanged {
             member: agent.clone(),
             presence,
+        })
+    }
+}
+
+impl Connector for Responder {
+    fn name(&self) -> &str {
+        "chat"
+    }
+
+    /// None: writing in the bar is the chat's only way in.
+    fn actions(&self) -> Vec<ActionSpec> {
+        Vec::new()
+    }
+
+    fn handle(&mut self, command: &Command, _now: Timestamp) -> Vec<Timed> {
+        match command {
+            Command::Post { about, text } => self.post(about, text),
+            Command::Invoke { .. } => Vec::new(),
         }
+    }
+}
+
+/// A chat line from `from` in `about`.
+fn chat(about: &About, from: MemberId, text: String) -> Emit {
+    Emit::Post {
+        about: about.clone(),
+        content: Content::Chat(Chat {
+            from,
+            mentions: mentions(&text),
+            text,
+        }),
     }
 }
 

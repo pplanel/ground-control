@@ -39,7 +39,7 @@ pub fn view(model: &Model, frame: &mut Frame) {
     render_bar(model, frame, bar);
     bottom_line(model, frame, bottom);
     if model.help {
-        let rows = present::help(&model.keymap);
+        let rows = present::help(&model.registry);
         frame.render_widget(KeyHelp::new(&rows, theme), frame.area());
     }
 }
@@ -75,7 +75,7 @@ fn bottom_line(model: &Model, frame: &mut Frame, area: Rect) {
         Some(Status::Error(err)) => Line::styled(err.clone(), theme.error),
         Some(Status::Info(info)) => Line::styled(info.clone(), theme.text_subtle),
         None => {
-            let hints = present::hints(&model.keymap, &model.mode);
+            let hints = present::hints(&model.registry, &model.mode);
             frame.render_widget(HintBar::new(&hints, theme), area);
             return;
         }

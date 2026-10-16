@@ -8,10 +8,11 @@
 //! prototype, and later adapters for workmux, GitHub, Linear, Claude Code
 //! transcripts and the other Macs.
 //!
-//! The backend trait arrives with HGR-223; for now [`mock`] provides the
-//! fixtures the prototype starts from and the [`mock::Responder`] that
-//! answers commands.
+//! What plugs in is a [`connector::Connector`]: an integration that
+//! reports events and offers actions. For now [`mock`] provides the
+//! fixtures the prototype starts from and two pretend connectors.
 
 pub use gc_domain as domain;
 
+pub mod connector;
 pub mod mock;

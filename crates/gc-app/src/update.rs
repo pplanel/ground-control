@@ -1,6 +1,8 @@
 //! The only place the model changes.
 
 use crokey::KeyCombination;
+use gc_domain::action::{Context, Scope};
+use gc_domain::id::ActionId;
 use gc_domain::room::Room;
 use gc_domain::{Command, DomainEvent};
 use jiff::Timestamp;
@@ -8,10 +10,10 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Rect;
 use ratatui_textarea::TextArea;
 
-use crate::command::SlashCommand;
 use crate::model::{Mode, Model, Screen, Status};
 use crate::nav::{Direction, Intent, Panel, Resolution, step};
 use crate::present;
+use crate::registry::Run;
 
 /// Something that happened, for [`update`] to react to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -106,10 +108,10 @@ fn is_interrupt(key: KeyEvent) -> bool {
 /// as vim does.
 fn normal(model: &mut Model, key: KeyEvent) -> Vec<Effect> {
     model.pending.push(KeyCombination::from(key));
-    match model.keymap.resolve(&model.pending) {
-        Resolution::Intent(intent) => {
+    match model.registry.keymap().resolve(&model.pending) {
+        Resolution::Action(action) => {
             model.pending.clear();
-            act(model, intent)
+            run(model, &action, String::new())
         }
         Resolution::Pending => vec![],
         Resolution::Unbound => {
@@ -120,9 +122,38 @@ fn normal(model: &mut Model, key: KeyEvent) -> Vec<Effect> {
     }
 }
 
-/// Carries out an intent in Normal mode.
+/// Runs `action`, from a key or a `/command` with `args`: the app's own
+/// actions here, a connector's by sending it a command.
+fn run(model: &mut Model, action: &ActionId, args: String) -> Vec<Effect> {
+    let Some(entry) = model.registry.entry(action) else {
+        return vec![];
+    };
+    match entry.run {
+        Run::Core(intent) => act(model, intent),
+        Run::Connector(scope) => invoke(model, action.clone(), scope, args),
+    }
+}
+
+/// Sends a connector's action with the context it runs in, or says what
+/// it is missing.
+fn invoke(model: &mut Model, action: ActionId, scope: Scope, args: String) -> Vec<Effect> {
+    let project = model.project_in_play();
+    if scope == Scope::Project && project.is_none() {
+        model.status = Some(Status::Info(format!(
+            "{action} needs a project: open its room or select it"
+        )));
+        return vec![];
+    }
+    vec![Effect::Send(Command::Invoke {
+        action,
+        context: Context { project, args },
+    })]
+}
+
+/// Carries out one of the app's own actions.
 fn act(model: &mut Model, intent: Intent) -> Vec<Effect> {
     match intent {
+        Intent::Quit => return vec![Effect::Quit],
         Intent::Write => start_writing(model, ""),
         Intent::Command => start_writing(model, "/"),
         Intent::Focus(direction) => {
@@ -233,9 +264,12 @@ fn submit(model: &mut Model) -> Vec<Effect> {
     if text.is_empty() {
         return vec![];
     }
-    if let Some(command) = text.strip_prefix('/') {
-        return match SlashCommand::parse(command) {
-            Ok(SlashCommand::Quit) => vec![Effect::Quit],
+    if let Some(line) = text.strip_prefix('/') {
+        return match model.registry.command(line) {
+            Ok((entry, args)) => {
+                let action = entry.id.clone();
+                run(model, &action, args)
+            }
             Err(err) => {
                 model.status = Some(Status::Error(err.to_string()));
                 vec![]

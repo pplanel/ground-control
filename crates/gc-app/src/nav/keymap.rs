@@ -1,25 +1,29 @@
-//! Keys to intents, in one table.
+//! Keys to actions, in one table.
 //!
 //! The table is the single source for what keys do: resolving keys, the
 //! hint bar and the help overlay all read it, so they can't drift apart.
-//! Bindings are sequences, as in vim (`gg`, `ctrl-w l`), written with
-//! crokey's `key!`, which checks every key at compile time.
+//! Bindings are sequences, as in vim (`gg`, `ctrl-w l`), and point at an
+//! [`ActionId`]: the core's own bindings are written with crokey's `key!`,
+//! which checks every key at compile time, and connectors' suggestions
+//! are parsed and join the table only if they don't clash.
 
 use crokey::{KeyCombination, KeyCombinationFormat, key};
+use gc_domain::id::ActionId;
 use ratatui::crossterm::event::{KeyCode, KeyModifiers};
+use thiserror::Error;
 
 use super::intent::{Direction, Intent};
 
-/// One entry of the table: the key sequences that mean an intent, and how
+/// One entry of the table: the key sequences that run an action, and how
 /// help shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Binding {
-    /// Every sequence that means [`Binding::intent`]; usually one or two.
+    /// Every sequence that runs [`Binding::action`]; usually one or two.
     pub sequences: Vec<Vec<KeyCombination>>,
-    /// What those keys mean.
-    pub intent: Intent,
+    /// What those keys run.
+    pub action: ActionId,
     /// The line in the help overlay.
-    pub help: &'static str,
+    pub help: String,
     /// A short label for the hint bar; `None` keeps it out of the bar.
     pub hint: Option<&'static str>,
 }
@@ -72,26 +76,43 @@ pub fn sequence_label(keys: &[KeyCombination]) -> String {
 }
 
 /// What a sequence of keys amounts to so far.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Resolution {
     /// The keys complete a binding.
-    Intent(Intent),
+    Action(ActionId),
     /// The keys start one or more bindings; wait for the next key.
     Pending,
     /// No binding starts with these keys.
     Unbound,
 }
 
+/// Why a binding can't join the table.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum BindError {
+    /// The keys don't parse.
+    #[error("can't read keys {0:?}")]
+    Keys(String),
+    /// The keys, or a sequence they start or extend, already run something.
+    #[error("{keys} already runs {taken}")]
+    Taken {
+        /// The keys asked for.
+        keys: String,
+        /// The action they clash with.
+        taken: ActionId,
+    },
+}
+
 /// The key table for Normal mode.
 ///
 /// ```
 /// use crokey::key;
-/// use gc_app::nav::{Intent, Keymap, Resolution};
+/// use gc_app::nav::{Keymap, Resolution};
+/// use gc_domain::id::ActionId;
 ///
 /// let keymap = Keymap::vim();
-/// assert_eq!(keymap.resolve(&[key!(j)]), Resolution::Intent(Intent::Down));
+/// assert_eq!(keymap.resolve(&[key!(j)]), Resolution::Action(ActionId::new("core.down")));
 /// assert_eq!(keymap.resolve(&[key!(g)]), Resolution::Pending);
-/// assert_eq!(keymap.resolve(&[key!(g), key!(g)]), Resolution::Intent(Intent::Top));
+/// assert_eq!(keymap.resolve(&[key!(g), key!(g)]), Resolution::Action(ActionId::new("core.top")));
 /// assert_eq!(keymap.resolve(&[key!(z)]), Resolution::Unbound);
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -103,15 +124,16 @@ impl Keymap {
     /// The vim-flavoured table Ground Control ships with.
     pub fn vim() -> Self {
         use Direction::{Down, Left, Right, Up};
-        let bind = |sequences: Vec<Vec<KeyCombination>>, intent, help, hint| Binding {
-            sequences: sequences
-                .into_iter()
-                .map(|s| s.into_iter().map(canonical).collect())
-                .collect(),
-            intent,
-            help,
-            hint,
-        };
+        let bind =
+            |sequences: Vec<Vec<KeyCombination>>, intent: Intent, help: &str, hint| Binding {
+                sequences: sequences
+                    .into_iter()
+                    .map(|s| s.into_iter().map(canonical).collect())
+                    .collect(),
+                action: intent.action(),
+                help: help.into(),
+                hint,
+            };
         Self {
             bindings: vec![
                 bind(
@@ -186,16 +208,70 @@ impl Keymap {
         &self.bindings
     }
 
+    /// Adds `keys`, written as space-separated key names (`g a r`,
+    /// `ctrl-w l`), to run `action`, unless they don't parse or clash with
+    /// a binding already there: the same keys, or a sequence that starts
+    /// or extends them, so one of the two could never be typed.
+    ///
+    /// ```
+    /// use gc_app::nav::{BindError, Keymap};
+    /// use gc_domain::id::ActionId;
+    ///
+    /// let mut keymap = Keymap::vim();
+    /// let rerun = ActionId::new("github.ci.rerun");
+    /// assert_eq!(keymap.bind("g a r", rerun.clone(), "re-run CI"), Ok(()));
+    /// assert_eq!(
+    ///     keymap.bind("g", rerun, "re-run CI"),
+    ///     Err(BindError::Taken { keys: "g".into(), taken: ActionId::new("core.top") }),
+    /// );
+    /// ```
+    pub fn bind(&mut self, keys: &str, action: ActionId, help: &str) -> Result<(), BindError> {
+        let sequence = keys
+            .split_whitespace()
+            .map(|k| crokey::parse(k).map(canonical))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| BindError::Keys(keys.into()))?;
+        if sequence.is_empty() {
+            return Err(BindError::Keys(keys.into()));
+        }
+        let clash = self.bindings.iter().find(|b| {
+            b.sequences
+                .iter()
+                .any(|s| s.starts_with(&sequence) || sequence.starts_with(s))
+        });
+        if let Some(clash) = clash {
+            return Err(BindError::Taken {
+                keys: keys.into(),
+                taken: clash.action.clone(),
+            });
+        }
+        self.bindings.push(Binding {
+            sequences: vec![sequence],
+            action,
+            help: help.into(),
+            hint: None,
+        });
+        Ok(())
+    }
+
+    /// The keys bound to `action`, as help writes them.
+    pub fn keys_for(&self, action: &ActionId) -> Option<String> {
+        self.bindings
+            .iter()
+            .find(|b| b.action == *action)
+            .map(Binding::keys_label)
+    }
+
     /// What `keys`, typed in order, amount to.
     pub fn resolve(&self, keys: &[KeyCombination]) -> Resolution {
         let keys: Vec<KeyCombination> = keys.iter().copied().map(canonical).collect();
         let sequences = || {
             self.bindings
                 .iter()
-                .flat_map(|b| b.sequences.iter().map(move |s| (s, b.intent)))
+                .flat_map(|b| b.sequences.iter().map(move |s| (s, &b.action)))
         };
-        if let Some((_, intent)) = sequences().find(|(s, _)| **s == keys) {
-            return Resolution::Intent(intent);
+        if let Some((_, action)) = sequences().find(|(s, _)| **s == keys) {
+            return Resolution::Action(action.clone());
         }
         if sequences().any(|(s, _)| s.starts_with(&keys)) {
             return Resolution::Pending;
@@ -231,12 +307,15 @@ mod tests {
     fn shifted_letters_and_symbols_match_the_table() {
         let keymap = Keymap::vim();
         let big_g = from_terminal(KeyCode::Char('G'), KeyModifiers::SHIFT);
-        assert_eq!(keymap.resolve(&[big_g]), Resolution::Intent(Intent::Bottom));
+        assert_eq!(
+            keymap.resolve(&[big_g]),
+            Resolution::Action(Intent::Bottom.action())
+        );
         for modifiers in [KeyModifiers::NONE, KeyModifiers::SHIFT] {
             let question = from_terminal(KeyCode::Char('?'), modifiers);
             assert_eq!(
                 keymap.resolve(&[question]),
-                Resolution::Intent(Intent::Help),
+                Resolution::Action(Intent::Help.action()),
                 "{modifiers:?}"
             );
         }
@@ -250,7 +329,7 @@ mod tests {
         assert_eq!(keymap.resolve(&[ctrl_w]), Resolution::Pending);
         assert_eq!(
             keymap.resolve(&[ctrl_w, l]),
-            Resolution::Intent(Intent::Focus(Direction::Right))
+            Resolution::Action(Intent::Focus(Direction::Right).action())
         );
     }
 

@@ -19,8 +19,8 @@
 //! ```
 //!
 //! - `gc-domain` holds projects, rooms, members and messages, with no I/O.
-//! - `gc-backend` turns the world into domain events and carries commands
-//!   back out.
+//! - `gc-backend` holds the connectors: integrations that report domain
+//!   events and carry commands out.
 //! - `gc-app` keeps the state, decides, and lays out the screens.
 //! - `gc-ui` draws view models in the charmtone theme.
 
@@ -32,8 +32,9 @@ use color_eyre::Result;
 use futures::StreamExt;
 use gc_app::nav::Direction;
 use gc_app::{Effect, Model, Msg, update, view};
+use gc_backend::connector::{Connector, Emit, Stamper, Timed};
 use gc_backend::domain::{Command, DomainEvent, World};
-use gc_backend::mock::{Responder, fixtures};
+use gc_backend::mock::{MockGithub, Responder, fixtures};
 use gc_ui::Theme;
 use gc_ui::icons::Icons;
 use jiff::Timestamp;
@@ -111,16 +112,24 @@ async fn main() -> Result<()> {
 async fn run(terminal: &mut DefaultTerminal, theme: Theme) -> Result<()> {
     let now = Timestamp::now();
     let mut model = Model::new(theme, env!("CARGO_PKG_VERSION"), fixtures::me(), now);
-    // Until the backend boundary lands (HGR-223), the mock stands in for
-    // it: its fixtures as one snapshot, and its responder for commands.
+    // The mock stands in for real sources: its fixtures as one snapshot,
+    // and two pretend connectors.
     let events = fixtures::events(now);
-    let mut mock = Responder::new(fixtures::me(), &events);
+    let mut connectors: Vec<Box<dyn Connector>> = vec![
+        Box::new(Responder::new(fixtures::me(), &events)),
+        Box::new(MockGithub::default()),
+    ];
     let world: World = events.into_iter().collect();
+    let last = world.all_messages().map(|m| m.id.clone()).max();
     update(
         &mut model,
         Msg::Domain(DomainEvent::Snapshot(Box::new(world))),
     );
+    for connector in &connectors {
+        model.plug(connector.name(), connector.actions());
+    }
     let (tx, mut rx) = mpsc::channel(BACKLOG);
+    let mut stamper = Stamper::after(last);
     let size = terminal.size()?;
     update(
         &mut model,
@@ -143,10 +152,12 @@ async fn run(terminal: &mut DefaultTerminal, theme: Theme) -> Result<()> {
                     _ => continue,
                 }
             }
-            Some(event) = rx.recv() => {
-                let mut msgs = vec![Msg::Now(Timestamp::now()), Msg::Domain(event)];
-                while let Ok(event) = rx.try_recv() {
-                    msgs.push(Msg::Domain(event));
+            Some(emit) = rx.recv() => {
+                // Stamped as delivered, so ids follow arrival order.
+                let now = Timestamp::now();
+                let mut msgs = vec![Msg::Now(now), Msg::Domain(stamper.stamp(emit, now))];
+                while let Ok(emit) = rx.try_recv() {
+                    msgs.push(Msg::Domain(stamper.stamp(emit, now)));
                 }
                 msgs
             }
@@ -154,7 +165,7 @@ async fn run(terminal: &mut DefaultTerminal, theme: Theme) -> Result<()> {
         };
         for msg in msgs {
             for effect in update(&mut model, msg) {
-                if carry_out(effect, &mut mock, &tx).is_break() {
+                if carry_out(effect, &mut connectors, &tx).is_break() {
                     return Ok(());
                 }
             }
@@ -165,26 +176,32 @@ async fn run(terminal: &mut DefaultTerminal, theme: Theme) -> Result<()> {
 /// Does what an effect asks, outside the model. Breaks on [`Effect::Quit`].
 fn carry_out(
     effect: Effect,
-    mock: &mut Responder,
-    tx: &mpsc::Sender<DomainEvent>,
+    connectors: &mut [Box<dyn Connector>],
+    tx: &mpsc::Sender<Emit>,
 ) -> ControlFlow<()> {
     match effect {
         Effect::Quit => return ControlFlow::Break(()),
         Effect::FocusPane(direction) => focus_tmux_pane(direction),
-        Effect::Send(command) => send(command, mock, tx.clone()),
+        Effect::Send(command) => send(&command, connectors, tx.clone()),
     }
     ControlFlow::Continue(())
 }
 
-/// Hands `command` to the mock and plays back what follows, each event at
-/// its time, in order, on a task of its own.
-fn send(command: Command, mock: &mut Responder, tx: mpsc::Sender<DomainEvent>) {
+/// Hands `command` to every connector and plays back what follows, each
+/// thing at its time, in order, on a task of its own.
+fn send(command: &Command, connectors: &mut [Box<dyn Connector>], tx: mpsc::Sender<Emit>) {
     let sent = Instant::now();
-    let timeline = mock.handle(command, Timestamp::now());
+    let now = Timestamp::now();
+    let mut timeline: Vec<Timed> = connectors
+        .iter_mut()
+        .flat_map(|c| c.handle(command, now))
+        .collect();
+    // Stable, so each connector's order holds at the same moment.
+    timeline.sort_by_key(|t| t.after);
     tokio::spawn(async move {
         for timed in timeline {
             tokio::time::sleep_until(sent + timed.after.unsigned_abs()).await;
-            if tx.send(timed.event).await.is_err() {
+            if tx.send(timed.emit).await.is_err() {
                 return; // The app is gone.
             }
         }

@@ -6,7 +6,7 @@ use crate::host::Host;
 use crate::id::{MemberId, MessageId, PermissionId, ProjectId};
 use crate::member::{Member, Presence};
 use crate::message::{Decision, Message};
-use crate::project::Project;
+use crate::project::{CiState, Project};
 use crate::room::Room;
 use crate::world::World;
 
@@ -19,6 +19,14 @@ pub enum DomainEvent {
     HostUpserted(Host),
     /// A project appeared or changed.
     ProjectUpserted(Project),
+    /// A project's CI moved on. Separate from [`DomainEvent::ProjectUpserted`]
+    /// so that CI's source changes only what it owns.
+    CiChanged {
+        /// The project.
+        project: ProjectId,
+        /// Its latest run's state.
+        ci: CiState,
+    },
     /// A member appeared or changed.
     MemberUpserted(Member),
     /// A member joined a project.

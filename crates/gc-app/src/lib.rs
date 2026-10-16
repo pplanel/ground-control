@@ -7,7 +7,7 @@
 //!
 //! The app speaks vim: it is always in one [`Mode`]. Normal navigates the
 //! panels; Insert types in the command bar, always on screen, where text
-//! goes to the open room and `/name` runs a [`SlashCommand`].
+//! goes to the open room and `/name` runs an action of the [`Registry`].
 //!
 //! This crate owns state and decisions; [`gc_ui`] owns drawing. Presenters
 //! here turn the [`gc_domain::World`] into the view models `gc_ui` widgets
@@ -16,16 +16,16 @@
 //! what a room or an agent is.
 
 mod columns;
-mod command;
 mod lobby;
 mod model;
 pub mod nav;
 mod present;
+mod registry;
 mod room;
 mod update;
 mod view;
 
-pub use command::{CommandError, SlashCommand};
 pub use model::{Mode, Model, Screen, Status};
+pub use registry::{CommandError, Entry, Registry, Run};
 pub use update::{Effect, Msg, update};
 pub use view::view;

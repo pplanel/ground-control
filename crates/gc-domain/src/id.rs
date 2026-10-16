@@ -45,6 +45,12 @@ id! {
     PermissionId(u64)
 }
 
+id! {
+    /// Something that can be done, named `connector.thing.verb`, such as
+    /// `core.quit` or `github.ci.rerun`. Keys and `/commands` point at it.
+    ActionId(String)
+}
+
 impl MessageId {
     /// The id after this one. Provisional, like the single sequence it
     /// assumes (see the crate's draft notes).

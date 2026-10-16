@@ -1,0 +1,49 @@
+//! What can be done: the actions connectors and the core offer.
+//!
+//! An action is named once ([`ActionId`]) and reached in several ways: a
+//! `/command` in the bar, a key sequence, the help overlay. Connectors
+//! describe their actions with an [`ActionSpec`]; the app collects every
+//! spec into one registry, and running one sends a
+//! [`Command::Invoke`](crate::command::Command::Invoke) back to the
+//! connector with the [`Context`] it runs in.
+
+use crate::id::{ActionId, ProjectId};
+
+/// An action as a connector offers it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActionSpec {
+    /// Its name, such as `github.ci.rerun`.
+    pub id: ActionId,
+    /// What it does, for help, such as `re-run CI`.
+    pub summary: String,
+    /// What it needs to run.
+    pub scope: Scope,
+    /// The `/command` that runs it, without the slash, such as
+    /// `gh rerun`. Commands are namespaced by connector, so they don't
+    /// clash.
+    pub command: Option<String>,
+    /// Keys the connector suggests, as space-separated key names in
+    /// crokey's syntax (`g a r`, `ctrl-w l`). Keys belong to the user, so
+    /// a suggestion that clashes with a key already bound is left out.
+    pub keys: Option<String>,
+}
+
+/// What an action needs before it can run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    /// Nothing: it runs anywhere.
+    Anywhere,
+    /// A project: the open project room, or the project selected in the
+    /// lobby.
+    Project,
+}
+
+/// Where an action runs: what was open or selected, and what was typed
+/// after its `/command`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Context {
+    /// The project in play, if any.
+    pub project: Option<ProjectId>,
+    /// The rest of the command line, trimmed; empty from a key.
+    pub args: String,
+}

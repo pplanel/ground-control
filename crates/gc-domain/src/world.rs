@@ -61,6 +61,11 @@ impl World {
             DomainEvent::ProjectUpserted(project) => {
                 self.projects.insert(project.id.clone(), project);
             }
+            DomainEvent::CiChanged { project, ci } => {
+                if let Some(project) = self.projects.get_mut(&project) {
+                    project.ci = ci;
+                }
+            }
             DomainEvent::MemberUpserted(member) => {
                 self.members.insert(member.id.clone(), member);
             }

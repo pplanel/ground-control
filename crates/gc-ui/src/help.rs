@@ -15,7 +15,7 @@ pub struct HelpRow {
     /// The keys, as help writes them: `j/Down`, `ctrl-w l`, `:q`.
     pub keys: String,
     /// What they do.
-    pub text: &'static str,
+    pub text: String,
 }
 
 /// A centered box listing `rows`, keys in a column on the left. It clears
@@ -54,7 +54,7 @@ impl Widget for KeyHelp<'_> {
             .map(|row| {
                 Line::from(vec![
                     Span::styled(format!("{:<keys_width$}  ", row.keys), theme.text_strong),
-                    Span::styled(row.text, theme.text),
+                    Span::styled(row.text.as_str(), theme.text),
                 ])
             })
             .collect();

@@ -1,5 +1,7 @@
 //! What a key means, independent of which key it was.
 
+use gc_domain::id::ActionId;
+
 /// A direction on screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Direction {
@@ -13,9 +15,10 @@ pub enum Direction {
     Right,
 }
 
-/// Something the user means to do. Keys resolve to intents through the
-/// [`Keymap`](super::Keymap), and panels react to intents, never to raw
-/// keys, so a key means the same thing everywhere.
+/// Something the user means to do, handled by the app itself: the core's
+/// actions. Keys and `/commands` reach them by [`Intent::action`] through
+/// the registry, and panels react to intents, never to raw keys, so a key
+/// means the same thing everywhere.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Intent {
     /// Move the selection one item down.
@@ -38,4 +41,54 @@ pub enum Intent {
     Command,
     /// Show or hide the keys.
     Help,
+    /// Leave Ground Control.
+    Quit,
+}
+
+impl Intent {
+    /// Every intent, in the order help lists them.
+    pub const ALL: [Self; 14] = [
+        Self::Down,
+        Self::Up,
+        Self::Top,
+        Self::Bottom,
+        Self::Open,
+        Self::Back,
+        Self::Focus(Direction::Left),
+        Self::Focus(Direction::Down),
+        Self::Focus(Direction::Up),
+        Self::Focus(Direction::Right),
+        Self::Write,
+        Self::Command,
+        Self::Help,
+        Self::Quit,
+    ];
+
+    /// Its action's name, `core.` and what it does.
+    ///
+    /// ```
+    /// use gc_app::nav::{Direction, Intent};
+    ///
+    /// assert_eq!(Intent::Quit.action().to_string(), "core.quit");
+    /// assert_eq!(Intent::Focus(Direction::Left).action().to_string(), "core.focus.left");
+    /// ```
+    pub fn action(self) -> ActionId {
+        let name = match self {
+            Self::Down => "down",
+            Self::Up => "up",
+            Self::Top => "top",
+            Self::Bottom => "bottom",
+            Self::Open => "open",
+            Self::Back => "back",
+            Self::Focus(Direction::Left) => "focus.left",
+            Self::Focus(Direction::Down) => "focus.down",
+            Self::Focus(Direction::Up) => "focus.up",
+            Self::Focus(Direction::Right) => "focus.right",
+            Self::Write => "write",
+            Self::Command => "command",
+            Self::Help => "help",
+            Self::Quit => "quit",
+        };
+        ActionId::new(format!("core.{name}"))
+    }
 }

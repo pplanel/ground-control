@@ -2,7 +2,8 @@
 
 use crokey::KeyCombination;
 use gc_domain::World;
-use gc_domain::id::{MemberId, MessageId};
+use gc_domain::action::ActionSpec;
+use gc_domain::id::{MemberId, MessageId, ProjectId};
 use gc_domain::room::Room;
 use gc_ui::Theme;
 use gc_ui::logo::Logo;
@@ -10,7 +11,8 @@ use jiff::Timestamp;
 use ratatui::layout::Rect;
 use ratatui_textarea::TextArea;
 
-use crate::nav::{self, Keymap, Panel};
+use crate::nav::{self, Panel};
+use crate::registry::Registry;
 
 /// Which vim mode the app is in.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -51,7 +53,8 @@ pub struct Model {
     pub(crate) now: Timestamp,
     pub(crate) mode: Mode,
     pub(crate) status: Option<Status>,
-    pub(crate) keymap: Keymap,
+    /// Every action, its commands and its keys.
+    pub(crate) registry: Registry,
     /// The command bar's input.
     pub(crate) bar: TextArea<'static>,
     /// Keys of a sequence typed so far, such as the first `g` of `gg`.
@@ -80,7 +83,7 @@ impl Model {
             now,
             mode: Mode::default(),
             status: None,
-            keymap: Keymap::vim(),
+            registry: Registry::core(),
             bar: TextArea::default(),
             pending: Vec::new(),
             terminal: Rect::default(),
@@ -91,6 +94,24 @@ impl Model {
             screen: Screen::default(),
             help: false,
         }
+    }
+
+    /// Registers a connector's actions, so their commands and keys work
+    /// and help lists them. Whatever clashes with what is already there
+    /// is left out and reported on the bottom line.
+    pub fn plug(&mut self, connector: &str, actions: Vec<ActionSpec>) {
+        let problems = self.registry.plug(actions);
+        if !problems.is_empty() {
+            self.status = Some(Status::Error(format!(
+                "{connector}: {}",
+                problems.join("; ")
+            )));
+        }
+    }
+
+    /// Every action, its commands and its keys.
+    pub fn registry(&self) -> &Registry {
+        &self.registry
     }
 
     /// Everything known so far.
@@ -141,6 +162,19 @@ impl Model {
     /// Whether the keys overlay is open.
     pub fn help_open(&self) -> bool {
         self.help
+    }
+
+    /// The project an action runs on: the open project room's, or in the
+    /// lobby, the selected project's.
+    pub(crate) fn project_in_play(&self) -> Option<ProjectId> {
+        let room = match &self.screen {
+            Screen::Room(room) => Some(room),
+            Screen::Lobby => self.selected_room.as_ref(),
+        };
+        match room {
+            Some(Room::Project(project)) => Some(project.clone()),
+            _ => None,
+        }
     }
 
     /// The focusable panels, left to right. On a narrow screen only the

@@ -2,11 +2,14 @@
 
 use gc_app::nav::{Direction, Panel};
 use gc_app::{Effect, Model, Msg, Screen, update, view};
-use gc_backend::domain::id::{MemberId, MessageId, ProjectId};
+use gc_backend::connector::{Connector, Stamper};
+use gc_backend::domain::action::Context;
+use gc_backend::domain::id::{ActionId, MemberId, MessageId, ProjectId};
 use gc_backend::domain::message::About;
+use gc_backend::domain::project::CiState;
 use gc_backend::domain::room::Room;
 use gc_backend::domain::{Command, DomainEvent};
-use gc_backend::mock::{Responder, fixtures};
+use gc_backend::mock::{MockGithub, Responder, fixtures};
 use gc_ui::Theme;
 use jiff::Timestamp;
 use ratatui::Terminal;
@@ -401,15 +404,9 @@ fn a_post_comes_back_with_a_reply_and_the_open_room_stays_read() {
     let room = project("ground-control");
     select(&mut m, &room);
     enter(&mut m);
-    let mut mock = Responder::new(fixtures::me(), &fixtures::events(now()));
-    for effect in write(&mut m, "@liet run the tests") {
-        let Effect::Send(command) = effect else {
-            panic!("expected a command, got {effect:?}");
-        };
-        for timed in mock.handle(command, now()) {
-            update(&mut m, Msg::Domain(timed.event));
-        }
-    }
+    let mut chat = Responder::new(fixtures::me(), &fixtures::events(now()));
+    let effects = write(&mut m, "@liet run the tests");
+    deliver(&mut m, &mut chat, effects);
     let authors: Vec<_> = m
         .world()
         .messages(&room)
@@ -500,4 +497,108 @@ fn lobby_single_column_50x24() {
     insta::assert_snapshot!("navigator_50x24", render(&m, 50, 24));
     ctrl(&mut m, 'l');
     insta::assert_snapshot!("feed_50x24", render(&m, 50, 24));
+}
+
+/// Plays `effects` through `connector` at once, stamping what comes back
+/// as the runtime does.
+fn deliver(model: &mut Model, connector: &mut dyn Connector, effects: Vec<Effect>) {
+    let last = model.world().all_messages().map(|m| m.id.clone()).max();
+    let mut stamper = Stamper::after(last);
+    for effect in effects {
+        let Effect::Send(command) = effect else {
+            panic!("expected a command, got {effect:?}");
+        };
+        for timed in connector.handle(&command, now()) {
+            update(model, Msg::Domain(stamper.stamp(timed.emit, now())));
+        }
+    }
+}
+
+/// The fixture lobby with the mock GitHub plugged in.
+fn with_github(width: u16, height: u16) -> Model {
+    let mut m = lobby(width, height);
+    m.plug("github", MockGithub::default().actions());
+    m
+}
+
+fn rerun_on(project: &str) -> Vec<Effect> {
+    vec![Effect::Send(Command::Invoke {
+        action: ActionId::new("github.ci.rerun"),
+        context: Context {
+            project: Some(ProjectId::new(project)),
+            args: String::new(),
+        },
+    })]
+}
+
+#[test]
+fn a_connector_key_runs_on_the_selected_project() {
+    let mut m = with_github(120, 36);
+    assert_eq!(m.status(), None, "its keys and command fit");
+    select(&mut m, &project("claude-mesh"));
+    assert_eq!(press(&mut m, "gar"), rerun_on("claude-mesh"));
+}
+
+#[test]
+fn a_connector_command_runs_on_the_open_room_with_its_arguments() {
+    let mut m = with_github(120, 36);
+    select(&mut m, &project("airshell"));
+    enter(&mut m);
+    let effects = write(&mut m, "/gh rerun --failed");
+    let Some(Effect::Send(Command::Invoke { context, .. })) = effects.first() else {
+        panic!("expected an invoke, got {effects:?}");
+    };
+    assert_eq!(context.project, Some(ProjectId::new("airshell")));
+    assert_eq!(context.args, "--failed");
+}
+
+#[test]
+fn a_project_action_without_a_project_says_so() {
+    let mut m = with_github(120, 36);
+    select(&mut m, &Room::Alerts);
+    assert_eq!(press(&mut m, "gar"), vec![]);
+    assert!(
+        matches!(m.status(), Some(gc_app::Status::Info(s)) if s.contains("needs a project")),
+        "{:?}",
+        m.status()
+    );
+}
+
+#[test]
+fn a_rerun_comes_back_as_ci_state_and_feed_events() {
+    let mut m = with_github(120, 36);
+    select(&mut m, &project("claude-mesh"));
+    enter(&mut m);
+    let effects = write(&mut m, "/gh rerun");
+    deliver(&mut m, &mut MockGithub::default(), effects);
+    let mesh = ProjectId::new("claude-mesh");
+    assert_eq!(
+        m.world().project(&mesh).map(|p| p.ci),
+        Some(CiState::Passing)
+    );
+    let last: Vec<_> = m
+        .world()
+        .messages(&project("claude-mesh"))
+        .rev()
+        .take(2)
+        .map(|message| message.fallback_body())
+        .collect();
+    assert_eq!(last, ["#39 cargo test passed", "#39 re-run started"]);
+}
+
+#[test]
+fn unplugged_connectors_leave_no_command() {
+    let mut m = lobby(120, 36);
+    write(&mut m, "/gh rerun");
+    assert_eq!(
+        m.status(),
+        Some(&gc_app::Status::Error("not a command: gh".into()))
+    );
+}
+
+#[test]
+fn help_lists_connector_keys_and_commands_120x36() {
+    let mut m = with_github(120, 36);
+    press(&mut m, "?");
+    insta::assert_snapshot!(render(&m, 120, 36));
 }
