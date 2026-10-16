@@ -387,3 +387,21 @@ fn the_fixtures_fold_into_the_same_world_in_any_order() {
     assert_eq!(forward, backward);
     assert_eq!(forward, interleaved);
 }
+
+#[tokio::test(start_paused = true)]
+async fn speed_plays_scripted_time_faster() {
+    let (out, mut seen) = Outbox::channel(64);
+    let github = spawn(MockGithub::default(), out.with_speed(4.0));
+    let start = Instant::now();
+    github.send(rerun(Some("claude-mesh")));
+    let passed: Vec<String> = record(&mut seen, start)
+        .await
+        .into_iter()
+        .filter(|s| s.contains("passed"))
+        .collect();
+    assert_eq!(
+        passed,
+        ["1000ms event: #39 cargo test passed"],
+        "4 s at speed 4"
+    );
+}

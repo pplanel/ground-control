@@ -25,7 +25,8 @@ const SCRIPT: [(&str, Presence); 4] = [
 
 /// A pretend claude-mesh. When plugged, it reports the whole fixture
 /// world as its first picture (for now it stands in for every source,
-/// not just the agents), then agents start and stop work every [`PACE`],
+/// not just the agents), then agents start and stop work every [`PACE`]
+/// (scaled to the outbox's speed),
 /// on their own, without any command.
 ///
 /// ```
@@ -75,7 +76,7 @@ impl Connector for MockMesh {
                     .await;
             }
             for (member, presence) in SCRIPT.into_iter().cycle() {
-                tokio::time::sleep(PACE).await;
+                tokio::time::sleep(out.scaled(PACE)).await;
                 out.emit(Emit::Change(Change::Presence {
                     member: MemberId::new(member),
                     presence,

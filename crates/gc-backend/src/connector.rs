@@ -78,6 +78,7 @@
 use std::fmt::Display;
 use std::future::Future;
 use std::str::FromStr;
+use std::time::Duration;
 
 use gc_domain::action::{ActionSpec, Capabilities, Context, Scope};
 use gc_domain::command::Command;
@@ -259,9 +260,15 @@ impl Actions for NoActions {
 
 /// Where a connector sends what it makes happen. Cheap to clone, so a
 /// connector can hand it to work that goes on in the background.
+///
+/// It also carries the pace scripted connectors keep: at speed 4, a
+/// timeline plays four times faster, which `--speed` uses to watch the
+/// mock go by quickly. Real connectors report as things happen and pay
+/// it no mind.
 #[derive(Debug, Clone)]
 pub struct Outbox {
     tx: mpsc::Sender<Emit>,
+    speed: f64,
 }
 
 impl Outbox {
@@ -269,7 +276,31 @@ impl Outbox {
     /// `backlog` before senders wait.
     pub fn channel(backlog: usize) -> (Self, mpsc::Receiver<Emit>) {
         let (tx, rx) = mpsc::channel(backlog);
-        (Self { tx }, rx)
+        (Self { tx, speed: 1.0 }, rx)
+    }
+
+    /// The same outbox, with scripted time running `speed` times as fast.
+    /// Speeds that aren't positive and finite are taken as 1.
+    pub fn with_speed(mut self, speed: f64) -> Self {
+        self.speed = if speed.is_finite() && speed > 0.0 {
+            speed
+        } else {
+            1.0
+        };
+        self
+    }
+
+    /// How long `delay` of scripted time takes at this outbox's speed.
+    ///
+    /// ```
+    /// use std::time::Duration;
+    /// use gc_backend::connector::Outbox;
+    ///
+    /// let (out, _) = Outbox::channel(1);
+    /// assert_eq!(out.with_speed(4.0).scaled(Duration::from_secs(8)), Duration::from_secs(2));
+    /// ```
+    pub fn scaled(&self, delay: Duration) -> Duration {
+        delay.div_f64(self.speed)
     }
 
     /// Sends `emit`. If the app is gone, it goes nowhere.
@@ -277,14 +308,15 @@ impl Outbox {
         let _ = self.tx.send(emit).await;
     }
 
-    /// Sends each of `timeline` at its time, counted from now, in order,
-    /// in the background.
+    /// Sends each of `timeline` at its time, counted from now and scaled
+    /// to the outbox's speed, in order, in the background.
     pub fn play(&self, timeline: Vec<Timed>) {
         let out = self.clone();
         let start = Instant::now();
         tokio::spawn(async move {
             for timed in timeline {
-                tokio::time::sleep_until(start + timed.after.unsigned_abs()).await;
+                let at = start + out.scaled(timed.after.unsigned_abs());
+                tokio::time::sleep_until(at).await;
                 out.emit(timed.emit).await;
             }
         });

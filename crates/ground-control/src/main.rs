@@ -55,6 +55,19 @@ struct Args {
     /// Unicode otherwise, as over SSH.
     #[arg(long, value_enum, default_value_t = IconSet::Auto)]
     icons: IconSet,
+
+    /// How fast the mock's scripted time runs: 4 plays its replies, CI
+    /// runs and agents' comings and goings four times as fast.
+    #[arg(long, default_value_t = 1.0, value_parser = positive)]
+    speed: f64,
+}
+
+/// Parses a positive, finite number, for `--speed`.
+fn positive(text: &str) -> Result<f64, String> {
+    match text.parse::<f64>() {
+        Ok(n) if n.is_finite() && n > 0.0 => Ok(n),
+        _ => Err(format!("{text:?} isn't a positive number")),
+    }
 }
 
 /// The choice behind `--icons`.
@@ -96,7 +109,7 @@ async fn main() -> Result<()> {
         ..Theme::default()
     };
     let mut terminal = ratatui::init();
-    let result = run(&mut terminal, theme).await;
+    let result = run(&mut terminal, theme, args.speed).await;
     ratatui::restore();
     result
 }
@@ -107,12 +120,13 @@ async fn main() -> Result<()> {
 /// Backend events reach the model through one channel, so the model has a
 /// single owner and needs no lock. Everything waiting in the channel is
 /// applied before the next draw, so a burst of events costs one frame.
-async fn run(terminal: &mut DefaultTerminal, theme: Theme) -> Result<()> {
+async fn run(terminal: &mut DefaultTerminal, theme: Theme, speed: f64) -> Result<()> {
     let now = Timestamp::now();
     let mut model = Model::new(theme, env!("CARGO_PKG_VERSION"), fixtures::me(), now);
     // Pretend connectors stand in for real sources. The mesh reports the
     // fixture world first; the chat's agents need its members to reply.
     let (out, mut emits) = Outbox::channel(BACKLOG);
+    let out = out.with_speed(speed);
     let connectors = [
         spawn(MockMesh::new(fixtures::world(now)), out.clone()),
         spawn_chat(
