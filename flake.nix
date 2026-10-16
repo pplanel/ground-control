@@ -4,12 +4,16 @@
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
     flake-utils.url = "github:numtide/flake-utils";
+    # Only for Zig: the store path the three Macs already have, so a
+    # nixpkgs bump doesn't make each of them download Zig and LLVM again.
+    nixpkgs-zig.url = "https://api.flakehub.com/f/pinned/NixOS/nixpkgs/0.2605.1016276%2Brev-26f4107e47e3ad0ffd0db220469ba83b6f6d96e8/01a1433c-549b-7ac2-81f6-cad5d560ff29/source.tar.gz";
   };
 
   outputs = {
     self,
     nixpkgs,
     flake-utils,
+    nixpkgs-zig,
   }:
     flake-utils.lib.eachDefaultSystem (system: let
       pkgs = import nixpkgs {inherit system;};
@@ -35,7 +39,7 @@
 
       devShells.default = pkgs.mkShell {
         packages = [
-          pkgs.zig
+          nixpkgs-zig.legacyPackages.${system}.zig
         ];
       };
     });
