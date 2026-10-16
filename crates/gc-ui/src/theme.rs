@@ -27,6 +27,9 @@ pub struct Theme {
     pub text_subtle: Color,
     /// Rules and scrollbar tracks (charmtone Char).
     pub separator: Color,
+    /// Behind the selected item of the focused panel, between the
+    /// background and the separator.
+    pub selection: Color,
     /// Good news: additions, online, done (charmtone Guac).
     pub success: Color,
     /// Removals and error counts.
@@ -63,6 +66,7 @@ impl Default for Theme {
             text_strong: c("#ECEBF0"),
             text_subtle: c("#605F6B"),
             separator: c("#3A3943"),
+            selection: c("#2D2C35"),
             success: c("#12C78F"),
             deletion: c("#EB4268"),
             error: c("#FF577D"),

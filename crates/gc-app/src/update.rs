@@ -1,19 +1,27 @@
 //! The only place the model changes.
 
+use crokey::KeyCombination;
 use gc_domain::DomainEvent;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::layout::Rect;
 
 use crate::command::ExCommand;
 use crate::model::{Mode, Model, Status};
+use crate::nav::{Direction, Intent, Panel, Resolution, step};
+use crate::present;
 
 /// Something that happened, for [`update`] to react to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Msg {
     /// A key was pressed.
     Key(KeyEvent),
-    /// The terminal changed size; views lay out from the frame, so there is
-    /// nothing to store, but the runtime redraws.
-    Resize,
+    /// The terminal is this size now (sent once at start, then on resize).
+    Resize {
+        /// Columns.
+        width: u16,
+        /// Rows.
+        height: u16,
+    },
     /// Something happened in the world, reported by a backend.
     Domain(DomainEvent),
 }
@@ -23,6 +31,9 @@ pub enum Msg {
 pub enum Effect {
     /// Leave the app.
     Quit,
+    /// Focus went past the edge of the app in this direction; hand it to
+    /// whatever is there, such as the neighbouring tmux pane.
+    FocusPane(Direction),
 }
 
 /// Applies `msg` to `model` and returns what the runtime should do next.
@@ -49,7 +60,10 @@ pub fn update(model: &mut Model, msg: Msg) -> Vec<Effect> {
                 command(line, key).map_or_else(Vec::new, |done| finish(model, done))
             }
         },
-        Msg::Resize => vec![],
+        Msg::Resize { width, height } => {
+            model.screen = Rect::new(0, 0, width, height);
+            vec![]
+        }
         Msg::Domain(event) => {
             model.world.apply(event);
             vec![]
@@ -62,10 +76,52 @@ fn is_interrupt(key: KeyEvent) -> bool {
     key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c')
 }
 
+/// Adds `key` to the pending sequence and acts once it resolves. When a
+/// sequence goes nowhere (`g` then `j`), the last key is tried on its own,
+/// as vim does.
 fn normal(model: &mut Model, key: KeyEvent) -> Vec<Effect> {
-    if key.code == KeyCode::Char(':') {
-        model.status = None;
-        model.mode = Mode::Command(String::new());
+    model.pending.push(KeyCombination::from(key));
+    match model.keymap.resolve(&model.pending) {
+        Resolution::Intent(intent) => {
+            model.pending.clear();
+            act(model, intent)
+        }
+        Resolution::Pending => vec![],
+        Resolution::Unbound => {
+            let retry = model.pending.len() > 1;
+            model.pending.clear();
+            if retry { normal(model, key) } else { vec![] }
+        }
+    }
+}
+
+/// Carries out an intent in Normal mode.
+fn act(model: &mut Model, intent: Intent) -> Vec<Effect> {
+    match intent {
+        Intent::CommandLine => {
+            model.status = None;
+            model.mode = Mode::Command(String::new());
+        }
+        Intent::Focus(direction) => {
+            let panels = model.panels();
+            match panels.neighbour(panels.visible(model.focus), direction) {
+                Some(panel) => model.focus = panel,
+                None => return vec![Effect::FocusPane(direction)],
+            }
+        }
+        Intent::Down | Intent::Up | Intent::Top | Intent::Bottom => match model.focus() {
+            Panel::Navigator => {
+                let rooms = present::room_order(&model.world, &model.me);
+                model.selected_room = step(&rooms, model.selected_room.as_ref(), intent);
+            }
+            Panel::Feed => {
+                let messages = present::message_order(&model.world);
+                model.selected_message = step(&messages, model.selected_message.as_ref(), intent);
+            }
+        },
+        // Opening a room arrives with the room screen (HGR-220), help with
+        // the help overlay; Back has nothing to close yet.
+        Intent::Open | Intent::Back | Intent::Help => {}
     }
     vec![]
 }

@@ -1,10 +1,16 @@
 //! What the app knows and shows.
 
+use crokey::KeyCombination;
 use gc_domain::World;
-use gc_domain::id::MemberId;
+use gc_domain::id::{MemberId, MessageId};
+use gc_domain::room::Room;
 use gc_ui::Theme;
 use gc_ui::logo::Logo;
 use jiff::Timestamp;
+use ratatui::layout::Rect;
+
+use crate::lobby::LobbyRegions;
+use crate::nav::{self, Keymap, Panel};
 
 /// Which vim mode the app is in.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -33,6 +39,13 @@ pub struct Model {
     pub(crate) now: Timestamp,
     pub(crate) mode: Mode,
     pub(crate) status: Option<Status>,
+    pub(crate) keymap: Keymap,
+    /// Keys of a sequence typed so far, such as the first `g` of `gg`.
+    pub(crate) pending: Vec<KeyCombination>,
+    pub(crate) screen: Rect,
+    pub(crate) focus: Panel,
+    pub(crate) selected_room: Option<Room>,
+    pub(crate) selected_message: Option<MessageId>,
 }
 
 impl Model {
@@ -48,6 +61,12 @@ impl Model {
             now,
             mode: Mode::default(),
             status: None,
+            keymap: Keymap::vim(),
+            pending: Vec::new(),
+            screen: Rect::default(),
+            focus: Panel::default(),
+            selected_room: None,
+            selected_message: None,
         }
     }
 
@@ -64,5 +83,40 @@ impl Model {
     /// The message on the bottom line, if any.
     pub fn status(&self) -> Option<&Status> {
         self.status.as_ref()
+    }
+
+    /// The panel with focus, among those on screen.
+    pub fn focus(&self) -> Panel {
+        self.panels().visible(self.focus)
+    }
+
+    /// The selected room in the navigator, if any.
+    pub fn selected_room(&self) -> Option<&Room> {
+        self.selected_room.as_ref()
+    }
+
+    /// The selected message in the feed, if any.
+    pub fn selected_message(&self) -> Option<&MessageId> {
+        self.selected_message.as_ref()
+    }
+
+    /// Where the lobby goes: the screen minus the bottom line.
+    pub(crate) fn lobby_area(&self) -> Rect {
+        Rect {
+            height: self.screen.height.saturating_sub(1),
+            ..self.screen
+        }
+    }
+
+    /// The focusable panels on screen, left to right.
+    pub(crate) fn panels(&self) -> nav::Layout {
+        let regions = LobbyRegions::new(self.lobby_area());
+        nav::Layout::new(
+            regions
+                .rooms
+                .map(|_| Panel::Navigator)
+                .into_iter()
+                .chain([Panel::Feed]),
+        )
     }
 }

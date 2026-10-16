@@ -47,7 +47,8 @@ fn empty(model: &Model, frame: &mut Frame, area: Rect) {
     );
 }
 
-/// vim's bottom line: the command being typed, the last error, or a hint.
+/// vim's bottom line: the command being typed, a sequence being typed, the
+/// last error, or a hint.
 fn bottom_line(model: &Model, frame: &mut Frame, area: Rect) {
     let theme = &model.theme;
     let line = match (&model.mode, &model.status) {
@@ -58,6 +59,11 @@ fn bottom_line(model: &Model, frame: &mut Frame, area: Rect) {
                 Span::styled(":", theme.text_strong),
                 Span::styled(typed.clone(), theme.text_strong),
             ])
+        }
+        // vim's showcmd: the keys of a sequence typed so far.
+        (Mode::Normal, _) if !model.pending.is_empty() => {
+            let keys: Vec<String> = model.pending.iter().map(ToString::to_string).collect();
+            Line::styled(keys.join(" "), theme.text_strong).right_aligned()
         }
         (Mode::Normal, Some(Status::Error(err))) => Line::styled(err.clone(), theme.error),
         (Mode::Normal, None) => Line::from(vec![

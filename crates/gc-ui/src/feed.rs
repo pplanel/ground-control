@@ -5,7 +5,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span, Text};
-use ratatui::widgets::{List, ListDirection, ListItem, Widget};
+use ratatui::widgets::{List, ListDirection, ListItem, ListState, StatefulWidget, Widget};
 use unicode_width::UnicodeWidthStr;
 
 use crate::marker::Marker;
@@ -89,17 +89,38 @@ impl Author {
 /// just above whatever comes below, and older ones scroll off the top.
 ///
 /// Each row starts with the time and, when rows carry one, the room; the
-/// text wraps under itself, never under the time.
+/// text wraps under itself, never under the time. The selected row is
+/// highlighted while the feed has focus, and the feed scrolls to keep it in
+/// view.
 #[derive(Debug, Clone, Copy)]
 pub struct Feed<'a> {
     rows: &'a [FeedRow],
+    selected: Option<usize>,
+    focused: bool,
     theme: &'a Theme,
 }
 
 impl<'a> Feed<'a> {
     /// A feed of `rows`, oldest first, in `theme`.
     pub fn new(rows: &'a [FeedRow], theme: &'a Theme) -> Self {
-        Self { rows, theme }
+        Self {
+            rows,
+            selected: None,
+            focused: false,
+            theme,
+        }
+    }
+
+    /// Selects the row at `index`, counted from the oldest.
+    pub fn selected(mut self, index: Option<usize>) -> Self {
+        self.selected = index;
+        self
+    }
+
+    /// Whether the feed has focus, which shows the selection.
+    pub fn focused(mut self, focused: bool) -> Self {
+        self.focused = focused;
+        self
     }
 
     fn room_column(&self) -> usize {
@@ -183,16 +204,27 @@ impl Widget for Feed<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
         let width = area.width as usize;
         let room_column = self.room_column();
+        // Drawn bottom up, so the list holds the newest row first.
         let items: Vec<ListItem> = self
             .rows
             .iter()
             .rev()
             .map(|row| self.item(row, width, room_column))
             .collect();
-        Widget::render(
-            List::new(items).direction(ListDirection::BottomToTop),
+        let selected = self.selected.map(|i| self.rows.len().saturating_sub(1 + i));
+        let highlight = if self.focused {
+            Style::new().bg(self.theme.selection)
+        } else {
+            Style::new()
+        };
+        let list = List::new(items)
+            .direction(ListDirection::BottomToTop)
+            .highlight_style(highlight);
+        StatefulWidget::render(
+            list,
             area,
             buf,
+            &mut ListState::default().with_selected(selected),
         );
     }
 }

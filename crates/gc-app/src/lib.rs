@@ -18,6 +18,7 @@
 mod command;
 mod lobby;
 mod model;
+pub mod nav;
 mod present;
 mod update;
 mod view;

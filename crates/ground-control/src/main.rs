@@ -27,6 +27,7 @@
 use clap::{Parser, ValueEnum};
 use color_eyre::Result;
 use futures::StreamExt;
+use gc_app::nav::Direction;
 use gc_app::{Effect, Model, Msg, update, view};
 use gc_backend::domain::DomainEvent;
 use gc_backend::mock::fixtures;
@@ -102,6 +103,14 @@ async fn run(terminal: &mut DefaultTerminal, theme: Theme) -> Result<()> {
         &mut model,
         Msg::Domain(DomainEvent::Snapshot(Box::new(fixtures::world(now)))),
     );
+    let size = terminal.size()?;
+    update(
+        &mut model,
+        Msg::Resize {
+            width: size.width,
+            height: size.height,
+        },
+    );
     let mut events = EventStream::new();
     loop {
         terminal.draw(|frame| view(&model, frame))?;
@@ -110,11 +119,35 @@ async fn run(terminal: &mut DefaultTerminal, theme: Theme) -> Result<()> {
         };
         let msg = match event? {
             Event::Key(key) if key.kind == KeyEventKind::Press => Msg::Key(key),
-            Event::Resize(..) => Msg::Resize,
+            Event::Resize(width, height) => Msg::Resize { width, height },
             _ => continue,
         };
-        if update(&mut model, msg).contains(&Effect::Quit) {
-            return Ok(());
+        for effect in update(&mut model, msg) {
+            match effect {
+                Effect::Quit => return Ok(()),
+                Effect::FocusPane(direction) => focus_tmux_pane(direction),
+            }
         }
     }
+}
+
+/// Moves focus to the tmux pane in `direction`, as vim-tmux-navigator does
+/// from vim. Outside tmux there is nowhere to go, so nothing happens; a
+/// failed `tmux` call is ignored for the same reason.
+fn focus_tmux_pane(direction: Direction) {
+    if std::env::var_os("TMUX").is_none() {
+        return;
+    }
+    let flag = match direction {
+        Direction::Left => "-L",
+        Direction::Down => "-D",
+        Direction::Up => "-U",
+        Direction::Right => "-R",
+    };
+    // Wait on a thread so the child is reaped without blocking the UI.
+    std::thread::spawn(move || {
+        std::process::Command::new("tmux")
+            .args(["select-pane", flag])
+            .status()
+    });
 }

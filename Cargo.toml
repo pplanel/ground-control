@@ -27,6 +27,7 @@ jiff = "0.2"
 derive_more = { version = "2", features = ["display", "from"] }
 textwrap = "0.16"
 nerdle = "1"
+crokey = "1.5"
 has-nerd-font = "0.20260228"
 palette = "0.7"
 unicode-segmentation = "1"

@@ -3,13 +3,13 @@
 
 use gc_ui::feed::Feed;
 use gc_ui::hosts::HostList;
-use gc_ui::projects::ProjectList;
-use gc_ui::rooms::RoomList;
+use gc_ui::navigator::Navigator;
 use gc_ui::section::Section;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 
 use crate::model::Model;
+use crate::nav::Panel;
 use crate::present;
 
 /// Width of the projects and rooms column.
@@ -66,49 +66,37 @@ pub(crate) fn render(model: &Model, frame: &mut Frame, area: Rect) {
     }
 }
 
-/// Projects as cards, then the views across them, then direct rooms.
+/// Projects as cards, then the views across them, then direct rooms, as
+/// one list that scrolls to keep the selection in view.
 fn render_rooms(model: &Model, frame: &mut Frame, area: Rect) {
-    let theme = &model.theme;
-    let projects = present::projects(&model.world, &model.me);
-    let views = present::views(&model.world, &model.me);
-    let directs = present::directs(&model.world, &model.me);
-    let cards = ProjectList::new(&projects, theme);
-    let [
-        projects_title,
-        projects_list,
-        _,
-        views_title,
-        views_list,
-        _,
-        directs_title,
-        directs_list,
-    ] = Layout::vertical([
-        Constraint::Length(1),
-        Constraint::Length(cards.height()),
-        Constraint::Length(1),
-        Constraint::Length(1),
-        Constraint::Length(views.len() as u16),
-        Constraint::Length(1),
-        Constraint::Length(1),
-        Constraint::Fill(1),
-    ])
-    .areas(area);
-    frame.render_widget(Section::new("Projects", theme), projects_title);
-    frame.render_widget(cards, projects_list);
-    frame.render_widget(Section::new("Rooms", theme), views_title);
-    frame.render_widget(RoomList::new(&views, theme), views_list);
-    if !directs.is_empty() {
-        frame.render_widget(Section::new("Direct", theme), directs_title);
-        frame.render_widget(RoomList::new(&directs, theme), directs_list);
-    }
+    let sections = present::navigator(&model.world, &model.me);
+    let selected = model.selected_room.as_ref().and_then(|room| {
+        present::room_order(&model.world, &model.me)
+            .iter()
+            .position(|r| r == room)
+    });
+    let navigator = Navigator::new(&sections, &model.theme)
+        .selected(selected)
+        .focused(model.focus() == Panel::Navigator);
+    frame.render_widget(navigator, area);
 }
 
 fn render_feed(model: &Model, frame: &mut Frame, area: Rect) {
     let theme = &model.theme;
     let rows = present::lobby_feed(&model.world, &model.me, model.now);
+    let selected = model.selected_message.as_ref().and_then(|id| {
+        present::message_order(&model.world)
+            .iter()
+            .position(|m| m == id)
+    });
     let [title, feed] = Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(area);
     frame.render_widget(Section::new("Lobby", theme), title);
-    frame.render_widget(Feed::new(&rows, theme), feed);
+    frame.render_widget(
+        Feed::new(&rows, theme)
+            .selected(selected)
+            .focused(model.focus() == Panel::Feed),
+        feed,
+    );
 }
 
 /// The wordmark and the machines.

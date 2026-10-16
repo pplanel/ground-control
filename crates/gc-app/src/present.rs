@@ -1,77 +1,105 @@
 //! Presenters: the world, turned into the view models `gc_ui` draws.
 //!
 //! Everything a screen needs to decide (counts, ordering, names, relative
-//! times) is worked out here, so widgets only draw.
+//! times) is worked out here, so widgets only draw. The order of rooms and
+//! messages comes from one place ([`room_order`], [`message_order`]), used
+//! both to draw and to move the selection, so the two can't disagree.
 
 use gc_domain::World;
-use gc_domain::id::MemberId;
+use gc_domain::id::{MemberId, MessageId};
 use gc_domain::member::{AgentRole, MemberKind};
 use gc_domain::message::{About, Content, Message};
 use gc_domain::room::Room;
 use gc_ui::feed::{Author, AuthorKind, FeedLine, FeedRow};
 use gc_ui::hosts::HostRow;
+use gc_ui::navigator::{NavEntry, NavSection};
 use gc_ui::projects::ProjectCard;
 use gc_ui::rooms::{RoomKind, RoomRow};
 use jiff::Timestamp;
 
-/// Every project as a card, as `me` sees it.
-pub(crate) fn projects(world: &World, me: &MemberId) -> Vec<ProjectCard> {
+/// Every room in navigator order: projects, then views, then direct
+/// conversations.
+pub(crate) fn room_order(world: &World, me: &MemberId) -> Vec<Room> {
     world
         .projects()
-        .map(|project| {
-            let room = Room::Project(project.id.clone());
+        .map(|p| Room::Project(p.id.clone()))
+        .chain([Room::Alerts])
+        .chain(world.directs(me).cloned().map(Room::Direct))
+        .collect()
+}
+
+/// Every message in feed order, oldest first.
+pub(crate) fn message_order(world: &World) -> Vec<MessageId> {
+    sorted_messages(world)
+        .into_iter()
+        .map(|m| m.id.clone())
+        .collect()
+}
+
+/// The navigator's sections, built from [`room_order`].
+pub(crate) fn navigator(world: &World, me: &MemberId) -> Vec<NavSection> {
+    let mut sections = [
+        ("Projects", Vec::new()),
+        ("Rooms", Vec::new()),
+        ("Direct", Vec::new()),
+    ]
+    .map(|(title, entries)| NavSection { title, entries });
+    for room in room_order(world, me) {
+        let section = match room {
+            Room::Project(_) => 0,
+            Room::Alerts => 1,
+            Room::Direct(_) => 2,
+        };
+        sections[section].entries.push(entry(world, me, &room));
+    }
+    sections.into()
+}
+
+/// One room as the navigator shows it.
+fn entry(world: &World, me: &MemberId, room: &Room) -> NavEntry {
+    let unread = world.unread(room, me).count();
+    let needs_you = world.pending(Some(room)).count();
+    match room {
+        Room::Project(id) => {
+            let project = world.project(id);
             // A coordinator is always there; the card lists who is working.
             let agents = world
-                .members_of(&project.id)
+                .members_of(id)
                 .filter_map(|m| {
                     m.agent()
                         .filter(|a| a.role != AgentRole::Coordinator)
                         .map(|a| (m.name.clone(), a.presence))
                 })
                 .collect();
-            ProjectCard {
-                name: project.id.to_string(),
-                ci: project.ci,
-                branch: project.branch.clone(),
+            NavEntry::Project(ProjectCard {
+                name: id.to_string(),
+                ci: project.map(|p| p.ci).unwrap_or_default(),
+                branch: project.and_then(|p| p.branch.clone()),
                 agents,
-                unread: world.unread(&room, me).count(),
-                needs_you: world.pending(Some(&room)).count(),
-            }
-        })
-        .collect()
-}
-
-/// The views across projects.
-pub(crate) fn views(world: &World, me: &MemberId) -> Vec<RoomRow> {
-    let alerts = Room::Alerts;
-    vec![RoomRow {
-        name: "Alerts".into(),
-        kind: RoomKind::Alerts,
-        unread: world.unread(&alerts, me).count(),
-        needs_you: world.pending(Some(&alerts)).count(),
-    }]
-}
-
-/// The direct conversations `me` takes part in.
-pub(crate) fn directs(world: &World, me: &MemberId) -> Vec<RoomRow> {
-    world
-        .directs(me)
-        .map(|direct| RoomRow {
+                unread,
+                needs_you,
+            })
+        }
+        Room::Alerts => NavEntry::Room(RoomRow {
+            name: "Alerts".into(),
+            kind: RoomKind::Alerts,
+            unread,
+            needs_you,
+        }),
+        Room::Direct(direct) => NavEntry::Room(RoomRow {
             name: direct
                 .other(me)
                 .map_or_else(|| "?".into(), |m| author(world, m).name),
             kind: RoomKind::Direct,
-            unread: world.unread(&Room::Direct(direct.clone()), me).count(),
-            needs_you: 0,
-        })
-        .collect()
+            unread,
+            needs_you,
+        }),
+    }
 }
 
-/// Every message merged into one feed, oldest first.
+/// Every message merged into one feed, in [`message_order`].
 pub(crate) fn lobby_feed(world: &World, me: &MemberId, now: Timestamp) -> Vec<FeedRow> {
-    let mut messages: Vec<&Message> = world.all_messages().collect();
-    messages.sort_by_key(|m| (m.at, m.id.clone()));
-    messages
+    sorted_messages(world)
         .into_iter()
         .map(|message| FeedRow {
             time: ago(now, message.at),
@@ -90,6 +118,13 @@ pub(crate) fn hosts(world: &World) -> Vec<HostRow> {
             online: h.online,
         })
         .collect()
+}
+
+/// Messages by time, then id.
+fn sorted_messages(world: &World) -> Vec<&Message> {
+    let mut messages: Vec<&Message> = world.all_messages().collect();
+    messages.sort_by_key(|m| (m.at, m.id.clone()));
+    messages
 }
 
 fn feed_line(world: &World, content: &Content) -> FeedLine {
