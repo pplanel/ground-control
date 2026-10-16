@@ -10,6 +10,9 @@ use tokio::net::UnixStream;
 
 use crate::protocol::{ClientLink, Error, FromHolder, Info};
 
+/// How long a holder has to say who it is.
+const HELLO: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// Where holders keep their sockets: `$XDG_STATE_HOME/ground-control/pty`,
 /// or `~/.local/state/ground-control/pty`.
 pub fn default_dir() -> Option<PathBuf> {
@@ -36,11 +39,11 @@ pub fn socket(dir: &Path, name: &str) -> PathBuf {
 pub async fn connect(dir: &Path, name: &str) -> Result<(Info, ClientLink<UnixStream>), Error> {
     let stream = UnixStream::connect(socket(dir, name)).await?;
     let mut link = ClientLink::new(stream);
-    match link.recv().await? {
-        Some(FromHolder::Hello(info)) => Ok((info, link)),
-        _ => Err(Error::Io(std::io::Error::other(
-            "the holder didn't say hello",
-        ))),
+    let silent = || Error::Io(std::io::Error::other("the holder didn't say hello"));
+    match tokio::time::timeout(HELLO, link.recv()).await {
+        Ok(Ok(Some(FromHolder::Hello(info)))) => Ok((info, link)),
+        Ok(Err(e)) => Err(e),
+        _ => Err(silent()),
     }
 }
 
@@ -67,6 +70,8 @@ pub async fn list(dir: &Path) -> Vec<Info> {
             Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::ConnectionRefused => {
                 let _ = std::fs::remove_file(socket(dir, &name));
             }
+            // Something else answers there, or nothing says hello: not
+            // a holder, but not surely dead either.
             Err(_) => {}
         }
     }

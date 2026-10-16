@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use gc_term::client;
 use gc_term::holder::{self, Spec};
-use gc_term::protocol::{FromHolder, ToHolder};
+use gc_term::protocol::{FromHolder, Kind, ToHolder};
 use gc_term::screen::Screen;
 use tokio::net::UnixListener;
 
@@ -29,6 +29,8 @@ async fn attach_type_and_see_the_program_end() {
         cwd: dir.clone(),
         cols: 40,
         rows: 10,
+        kind: Kind::Pty,
+        first: None,
     };
     let listener = UnixListener::bind(client::socket(&dir, "sh")).unwrap();
     let held = tokio::spawn(holder::serve(listener, spec));
@@ -79,6 +81,8 @@ async fn listing_finds_holders_and_clears_dead_sockets() {
         cwd: dir.clone(),
         cols: 80,
         rows: 24,
+        kind: Kind::Pty,
+        first: None,
     };
     let listener = UnixListener::bind(client::socket(&dir, "sleeper")).unwrap();
     let held = tokio::spawn(holder::serve(listener, spec));
@@ -91,6 +95,16 @@ async fn listing_finds_holders_and_clears_dead_sockets() {
         .map(|i| i.name)
         .collect();
     assert_eq!(names, ["sleeper"]);
+    // A program another test starts at the moment the dead socket is made
+    // can inherit it for an instant (macOS has no SOCK_CLOEXEC); once that
+    // passes, listing removes it.
+    for _ in 0..20 {
+        if !client::socket(&dir, "dead").exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        client::list(&dir).await;
+    }
     assert!(!client::socket(&dir, "dead").exists());
 
     let (_, mut link) = client::connect(&dir, "sleeper").await.unwrap();
@@ -115,6 +129,8 @@ async fn whoever_types_last_sets_the_size() {
         cwd: dir.clone(),
         cols: 80,
         rows: 24,
+        kind: Kind::Pty,
+        first: None,
     };
     let listener = UnixListener::bind(client::socket(&dir, "size")).unwrap();
     let held = tokio::spawn(holder::serve(listener, spec));
@@ -176,6 +192,8 @@ async fn resizing_tells_the_program() {
         cwd: dir.clone(),
         cols: 80,
         rows: 24,
+        kind: Kind::Pty,
+        first: None,
     };
     let listener = UnixListener::bind(client::socket(&dir, "winch")).unwrap();
     let held = tokio::spawn(holder::serve(listener, spec));
@@ -224,6 +242,8 @@ async fn full_screen_programs_redraw_when_resized() {
         cwd: dir.clone(),
         cols: 80,
         rows: 24,
+        kind: Kind::Pty,
+        first: None,
     };
     let listener = UnixListener::bind(client::socket(&dir, "vim")).unwrap();
     let held = tokio::spawn(holder::serve(listener, spec));
@@ -273,6 +293,55 @@ async fn full_screen_programs_redraw_when_resized() {
         seen.text().unwrap()
     );
 
+    link.send(&ToHolder::Kill).await.unwrap();
+    held.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn a_lines_program_keeps_its_log_for_whoever_attaches() {
+    let dir = dir("lines");
+    let spec = Spec {
+        name: "json".into(),
+        command: vec![
+            "sh".into(),
+            "-c".into(),
+            r#"read hello; printf '{"hello":"%s"}\n' "$hello"; while read line; do printf '{"echo":%s}\n' "$line"; done"#.into(),
+        ],
+        cwd: dir.clone(),
+        cols: 80,
+        rows: 24,
+        kind: Kind::Lines,
+        first: Some("hi".into()),
+    };
+    let listener = UnixListener::bind(client::socket(&dir, "json")).unwrap();
+    let held = tokio::spawn(holder::serve(listener, spec));
+
+    // Wait for the greeting's answer to be in the log, then attach late.
+    let log = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let (info, mut link) = client::connect(&dir, "json").await.unwrap();
+            assert_eq!(info.kind, Kind::Lines);
+            link.send(&ToHolder::Attach { cols: 80, rows: 24 })
+                .await
+                .unwrap();
+            if let Some(FromHolder::Screen(log)) = link.recv().await.unwrap()
+                && !log.is_empty()
+            {
+                return (log, link);
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let (log, mut link) = log;
+    assert_eq!(log, b"{\"hello\":\"hi\"}\n");
+
+    link.send(&ToHolder::Input(b"42\n".to_vec())).await.unwrap();
+    let Some(FromHolder::Output(line)) = link.recv().await.unwrap() else {
+        panic!("expected a line");
+    };
+    assert_eq!(line, b"{\"echo\":42}\n");
     link.send(&ToHolder::Kill).await.unwrap();
     held.await.unwrap().unwrap();
 }

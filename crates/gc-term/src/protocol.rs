@@ -43,7 +43,8 @@ pub enum ToHolder {
 pub enum FromHolder {
     /// Who this is, sent first to every client.
     Hello(Info),
-    /// The whole screen as VT sequences, sent once on attaching.
+    /// What the program has shown so far, sent once on attaching: the
+    /// screen as VT sequences, or every line (see [`Kind`]).
     Screen(Vec<u8>),
     /// The program's output since.
     Output(Vec<u8>),
@@ -51,11 +52,25 @@ pub enum FromHolder {
     Exited(u32),
 }
 
+/// What a held program talks through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Kind {
+    /// A PTY: the program is a terminal program, and what it shows is a
+    /// screen ([`FromHolder::Screen`] is the screen as VT sequences).
+    Pty,
+    /// Pipes, one JSON value per line, such as Claude Code's stream-json:
+    /// [`FromHolder::Screen`] is every line so far, and
+    /// [`FromHolder::Output`] carries whole lines only.
+    Lines,
+}
+
 /// What a holder holds.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Info {
     /// The holder's name, also its socket's.
     pub name: String,
+    /// What the program talks through.
+    pub kind: Kind,
     /// The program and its arguments.
     pub command: Vec<String>,
     /// Where the program runs.

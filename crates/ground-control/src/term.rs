@@ -8,7 +8,7 @@ use color_eyre::Result;
 use color_eyre::eyre::eyre;
 use gc_term::client;
 use gc_term::holder::{self, Spec};
-use gc_term::protocol::{FromHolder, ToHolder};
+use gc_term::protocol::{FromHolder, Kind, ToHolder};
 use jiff::Timestamp;
 use ratatui::crossterm::terminal;
 use tokio::signal::unix::{SignalKind, signal};
@@ -62,6 +62,22 @@ pub async fn list() -> Result<()> {
             info.command.join(" "),
             info.cwd.display(),
         );
+    }
+    Ok(())
+}
+
+/// `kill`: ends `name`'s program, and with it its holder.
+pub async fn kill(name: &str) -> Result<()> {
+    let (_, mut link) = client::connect(&dir()?, name)
+        .await
+        .map_err(|e| eyre!("{name}: {e}"))?;
+    link.send(&ToHolder::Kill).await?;
+    // The holder says how the program ended, then leaves.
+    while let Some(message) = link.recv().await? {
+        if let FromHolder::Exited(code) = message {
+            println!("{name} ended ({code})");
+            break;
+        }
     }
     Ok(())
 }
@@ -152,8 +168,8 @@ async fn session(
 pub fn spec(
     name: String,
     cwd: Option<&Path>,
-    cols: u16,
-    rows: u16,
+    (cols, rows): (u16, u16),
+    (lines, first): (bool, Option<String>),
     command: Vec<String>,
 ) -> Result<Spec> {
     let cwd = match cwd {
@@ -166,5 +182,7 @@ pub fn spec(
         cwd,
         cols,
         rows,
+        kind: if lines { Kind::Lines } else { Kind::Pty },
+        first,
     })
 }
