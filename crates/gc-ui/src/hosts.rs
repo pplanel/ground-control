@@ -16,7 +16,8 @@ pub struct HostRow {
     pub online: bool,
 }
 
-/// Machines one per line, `●` when online and `○ offline` when not.
+/// Machines one per line, with the online icon, or the offline icon and
+/// the word `offline`.
 #[derive(Debug, Clone, Copy)]
 pub struct HostList<'a> {
     rows: &'a [HostRow],
@@ -39,13 +40,13 @@ impl Widget for HostList<'_> {
             .map(|row| {
                 let line = if row.online {
                     Line::from(vec![
-                        Span::styled("●", theme.success),
+                        Span::styled(theme.icons.online, theme.success),
                         Span::raw(" "),
                         Span::styled(row.name.clone(), theme.text),
                     ])
                 } else {
                     Line::from(vec![
-                        Span::styled("○", theme.offline),
+                        Span::styled(theme.icons.offline, theme.offline),
                         Span::raw(" "),
                         Span::styled(row.name.clone(), theme.text_subtle),
                         Span::styled(" offline", theme.text_subtle),

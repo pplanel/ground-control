@@ -13,6 +13,7 @@
 pub mod feed;
 pub mod gradient;
 pub mod hosts;
+pub mod icons;
 pub mod logo;
 pub mod marker;
 pub mod needs;

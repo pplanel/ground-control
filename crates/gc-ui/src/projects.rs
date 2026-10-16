@@ -34,7 +34,7 @@ pub struct ProjectCard {
 ///
 /// ```text
 /// ✗ claude-mesh        !1 3
-///   fix/tail-race
+///   ⎇ fix/tail-race
 ///   ● Duncan ● tail-fix
 /// ```
 ///
@@ -67,9 +67,13 @@ impl<'a> ProjectList<'a> {
         let theme = self.theme;
         let mut lines = vec![self.title(card, width)];
         if let Some(branch) = &card.branch {
+            let icon = theme.icons.branch;
+            let room = width.saturating_sub(3 + icon.width());
             lines.push(Line::from(vec![
                 Span::raw("  "),
-                Span::styled(truncate(branch, width.saturating_sub(2)), theme.text_subtle),
+                Span::styled(icon, theme.text_subtle),
+                Span::raw(" "),
+                Span::styled(truncate(branch, room), theme.text_subtle),
             ]));
         }
         if !card.agents.is_empty() {

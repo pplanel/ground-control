@@ -7,6 +7,7 @@ publish.workspace = true
 repository.workspace = true
 
 [dependencies]
+nerdle.workspace = true
 textwrap.workspace = true
 gc-domain.workspace = true
 ratatui.workspace = true

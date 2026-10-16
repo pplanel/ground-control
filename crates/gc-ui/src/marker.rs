@@ -1,7 +1,8 @@
 //! How semantic states look: one glyph and one style each.
 //!
-//! Widgets never pick colors for a state themselves; they ask the state's
-//! [`Marker`]. Changing how "CI failing" looks is a change here only.
+//! Widgets never pick a glyph or a color for a state themselves; they ask
+//! the state's [`Marker`], which takes both from the theme. Changing how
+//! "CI failing" looks is a change here or in the theme only.
 
 use gc_domain::member::Presence;
 use gc_domain::message::{PermissionState, Source};
@@ -13,25 +14,26 @@ use crate::theme::Theme;
 
 /// A state that knows how it is drawn.
 pub trait Marker {
-    /// The glyph that stands for it.
-    fn glyph(&self) -> &'static str;
+    /// The glyph that stands for it, from `theme`'s icons.
+    fn glyph(&self, theme: &Theme) -> &'static str;
 
     /// Its style in `theme`.
     fn style(&self, theme: &Theme) -> Style;
 
     /// The glyph, styled.
     fn span(&self, theme: &Theme) -> Span<'static> {
-        Span::styled(self.glyph(), self.style(theme))
+        Span::styled(self.glyph(theme), self.style(theme))
     }
 }
 
 impl Marker for CiState {
-    fn glyph(&self) -> &'static str {
+    fn glyph(&self, theme: &Theme) -> &'static str {
+        let icons = &theme.icons;
         match self {
-            Self::Unknown => "·",
-            Self::Running => "◐",
-            Self::Passing => "✓",
-            Self::Failing => "✗",
+            Self::Unknown => icons.ci_unknown,
+            Self::Running => icons.ci_running,
+            Self::Passing => icons.ci_passing,
+            Self::Failing => icons.ci_failing,
         }
     }
 
@@ -47,14 +49,15 @@ impl Marker for CiState {
 }
 
 impl Marker for Source {
-    fn glyph(&self) -> &'static str {
+    fn glyph(&self, theme: &Theme) -> &'static str {
+        let icons = &theme.icons;
         match self {
-            Self::Git => "↑",
-            Self::GitHub => "◆",
-            Self::Linear => "◇",
-            Self::Ci => "⚙",
-            Self::Host => "▣",
-            Self::Process => "▶",
+            Self::Git => icons.git,
+            Self::GitHub => icons.github,
+            Self::Linear => icons.linear,
+            Self::Ci => icons.ci,
+            Self::Host => icons.host,
+            Self::Process => icons.process,
         }
     }
 
@@ -64,11 +67,12 @@ impl Marker for Source {
 }
 
 impl Marker for PermissionState {
-    fn glyph(&self) -> &'static str {
+    fn glyph(&self, theme: &Theme) -> &'static str {
+        let icons = &theme.icons;
         match self {
-            Self::Pending => "?",
-            Self::Approved => "✓",
-            Self::Denied => "✗",
+            Self::Pending => icons.pending,
+            Self::Approved => icons.approved,
+            Self::Denied => icons.denied,
         }
     }
 
@@ -84,11 +88,12 @@ impl Marker for PermissionState {
 }
 
 impl Marker for Presence {
-    fn glyph(&self) -> &'static str {
+    fn glyph(&self, theme: &Theme) -> &'static str {
+        let icons = &theme.icons;
         match self {
-            Self::Working | Self::Waiting => "●",
-            Self::Idle => "○",
-            Self::Done => "✓",
+            Self::Working | Self::Waiting => icons.active,
+            Self::Idle => icons.idle,
+            Self::Done => icons.done,
         }
     }
 

@@ -24,20 +24,20 @@ pub struct RoomRow {
     pub needs_you: usize,
 }
 
-/// What kind of room a [`RoomRow`] is.
+/// Which room a [`RoomRow`] is, for its icon.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RoomKind {
-    /// A view: a saved question over every project, such as Alerts.
-    View,
+    /// The Alerts view: what calls for attention in every project.
+    Alerts,
     /// A conversation with one other member.
     Direct,
 }
 
 impl RoomKind {
-    fn glyph(self) -> &'static str {
+    fn glyph(self, theme: &Theme) -> &'static str {
         match self {
-            Self::View => "»",
-            Self::Direct => "@",
+            Self::Alerts => theme.icons.alerts,
+            Self::Direct => theme.icons.direct,
         }
     }
 }
@@ -86,7 +86,7 @@ impl<'a> RoomList<'a> {
         let gap = width.saturating_sub(2 + name.width() + badges_width);
 
         let mut spans = vec![
-            Span::styled(row.kind.glyph(), theme.text_subtle),
+            Span::styled(row.kind.glyph(theme), theme.text_subtle),
             Span::raw(" "),
             Span::styled(name, name_style),
             Span::raw(" ".repeat(gap)),

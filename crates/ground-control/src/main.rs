@@ -24,13 +24,14 @@
 //! - `gc-app` keeps the state, decides, and lays out the screens.
 //! - `gc-ui` draws view models in the charmtone theme.
 
-use clap::Parser;
+use clap::{Parser, ValueEnum};
 use color_eyre::Result;
 use futures::StreamExt;
 use gc_app::{Effect, Model, Msg, update, view};
 use gc_backend::domain::DomainEvent;
 use gc_backend::mock::fixtures;
 use gc_ui::Theme;
+use gc_ui::icons::Icons;
 use jiff::Timestamp;
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{Event, EventStream, KeyEventKind};
@@ -38,28 +39,63 @@ use ratatui::crossterm::event::{Event, EventStream, KeyEventKind};
 /// Command-line options.
 #[derive(Debug, Parser)]
 #[command(version, about)]
-struct Args {}
+struct Args {
+    /// Which icons to draw. `auto` uses Nerd Font glyphs when the terminal
+    /// is known to render them (set `NERD_FONT=1` to force it) and plain
+    /// Unicode otherwise, as over SSH.
+    #[arg(long, value_enum, default_value_t = IconSet::Auto)]
+    icons: IconSet,
+}
+
+/// The choice behind `--icons`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum IconSet {
+    /// Detect the terminal.
+    Auto,
+    /// Nerd Font glyphs.
+    Nerd,
+    /// Plain Unicode.
+    Unicode,
+}
+
+impl IconSet {
+    /// The icons to draw with, detecting the terminal for `Auto`. Only a
+    /// clear yes picks Nerd Font glyphs; an unknown terminal gets Unicode.
+    fn resolve(self) -> Icons {
+        let nerd = match self {
+            Self::Nerd => true,
+            Self::Unicode => false,
+            Self::Auto => {
+                has_nerd_font::detect(&std::env::vars().collect::<Vec<_>>()).detected == Some(true)
+            }
+        };
+        if nerd {
+            Icons::nerd()
+        } else {
+            Icons::unicode()
+        }
+    }
+}
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     color_eyre::install()?;
-    Args::parse();
+    let args = Args::parse();
+    let theme = Theme {
+        icons: args.icons.resolve(),
+        ..Theme::default()
+    };
     let mut terminal = ratatui::init();
-    let result = run(&mut terminal).await;
+    let result = run(&mut terminal, theme).await;
     ratatui::restore();
     result
 }
 
 /// Draws, waits for the next event, updates, and carries out effects until
 /// one of them is [`Effect::Quit`].
-async fn run(terminal: &mut DefaultTerminal) -> Result<()> {
+async fn run(terminal: &mut DefaultTerminal, theme: Theme) -> Result<()> {
     let now = Timestamp::now();
-    let mut model = Model::new(
-        Theme::default(),
-        env!("CARGO_PKG_VERSION"),
-        fixtures::me(),
-        now,
-    );
+    let mut model = Model::new(theme, env!("CARGO_PKG_VERSION"), fixtures::me(), now);
     // Until the backend boundary lands (HGR-223), the mock's fixtures stand
     // in for it as one snapshot.
     update(

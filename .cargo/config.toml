@@ -1,0 +1,6 @@
+[env]
+# nerdle-proc-macro generates one large lookup table from the Nerd Fonts
+# glyph list, and rustc overflows its default stack compiling it (SIGBUS on
+# macOS). A bigger stack for rustc makes it build; drop this if nerdle
+# splits the table.
+RUST_MIN_STACK = "268435456"

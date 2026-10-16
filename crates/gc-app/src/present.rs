@@ -46,7 +46,7 @@ pub(crate) fn views(world: &World, me: &MemberId) -> Vec<RoomRow> {
     let alerts = Room::Alerts;
     vec![RoomRow {
         name: "Alerts".into(),
-        kind: RoomKind::View,
+        kind: RoomKind::Alerts,
         unread: world.unread(&alerts, me).count(),
         needs_you: world.pending(Some(&alerts)).count(),
     }]

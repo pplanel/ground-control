@@ -130,3 +130,17 @@ fn domain_events_reach_the_world() {
     assert_eq!(m.world().projects().count(), 6);
     assert_eq!(m.world().pending(None).count(), 2);
 }
+
+#[test]
+fn lobby_with_nerd_font_icons_160x48() {
+    let theme = Theme {
+        icons: gc_ui::icons::Icons::nerd(),
+        ..Theme::default()
+    };
+    let mut model = Model::new(theme, "0.1.0", fixtures::me(), now());
+    update(
+        &mut model,
+        Msg::Domain(DomainEvent::Snapshot(Box::new(fixtures::world(now())))),
+    );
+    insta::assert_snapshot!(render(&model, 160, 48));
+}

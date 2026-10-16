@@ -1,13 +1,16 @@
-//! Color tokens of the default theme, charmtone as Crush uses it.
+//! Tokens of the default theme: charmtone colors as Crush uses them, and
+//! the icon set.
 //!
-//! Each field names the role it plays, and its doc names the charmtone
-//! color or Crush style it comes from.
+//! Each color field names the role it plays, and its doc names the
+//! charmtone color or Crush style it comes from.
 
 use std::str::FromStr;
 
 use ratatui::style::Color;
 
-/// The colors every widget draws with.
+use crate::icons::Icons;
+
+/// The colors and icons every widget draws with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Theme {
     /// Terminal background (charmtone Pepper).
@@ -44,6 +47,9 @@ pub struct Theme {
     pub hint: Color,
     /// Information (charmtone Malibu).
     pub info: Color,
+    /// The glyph for each role; plain Unicode unless the terminal is known
+    /// to render Nerd Font glyphs.
+    pub icons: Icons,
 }
 
 impl Default for Theme {
@@ -67,6 +73,7 @@ impl Default for Theme {
             warning: c("#E8FE96"),
             hint: c("#BFBCC8"),
             info: c("#00A4FF"),
+            icons: Icons::default(),
         }
     }
 }
