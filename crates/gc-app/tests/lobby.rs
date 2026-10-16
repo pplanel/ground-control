@@ -100,15 +100,18 @@ fn ctrl_c_quits_from_any_mode() {
 }
 
 #[test]
-fn unknown_command_reports_and_returns_to_normal() {
+fn unknown_command_reports_and_stays_in_the_bar() {
     let mut m = empty();
     type_str(&mut m, ":frob");
     assert_eq!(update(&mut m, key(KeyCode::Enter)), vec![]);
-    assert_eq!(m.mode(), &Mode::Normal);
+    assert_eq!(m.mode(), &Mode::Insert);
+    assert_eq!(m.draft(), "");
     assert_eq!(
         m.status(),
         Some(&Status::Error("not a command: frob".into()))
     );
+    type_str(&mut m, "/");
+    assert_eq!(m.status(), None, "typing again clears it");
 }
 
 #[test]

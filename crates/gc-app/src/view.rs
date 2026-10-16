@@ -75,7 +75,7 @@ fn bottom_line(model: &Model, frame: &mut Frame, area: Rect) {
         Some(Status::Error(err)) => Line::styled(err.clone(), theme.error),
         Some(Status::Info(info)) => Line::styled(info.clone(), theme.text_subtle),
         None => {
-            let hints = present::hints(&model.keymap);
+            let hints = present::hints(&model.keymap, &model.mode);
             frame.render_widget(HintBar::new(&hints, theme), area);
             return;
         }

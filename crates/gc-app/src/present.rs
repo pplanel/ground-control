@@ -22,6 +22,7 @@ use gc_ui::state::{StateRow, StateValue};
 use jiff::Timestamp;
 
 use crate::command::SlashCommand;
+use crate::model::Mode;
 use crate::nav::Keymap;
 
 /// Every room in navigator order: projects, then views, then direct
@@ -275,8 +276,20 @@ pub(crate) fn room_state(world: &World, room: &Room, me: &MemberId) -> Vec<State
     }
 }
 
-/// The bar's hints: the bindings the table marks for it.
-pub(crate) fn hints(keymap: &Keymap) -> Vec<Hint> {
+/// The bar's hints: in Normal, the bindings the table marks for it; in
+/// Insert, how to send and how to leave.
+pub(crate) fn hints(keymap: &Keymap, mode: &Mode) -> Vec<Hint> {
+    if *mode == Mode::Insert {
+        // Insert's keys live in `update` for now; they join the keymap
+        // with the action registry (HGR-223).
+        return [("enter", "send"), ("esc", "normal")]
+            .into_iter()
+            .map(|(keys, label)| Hint {
+                keys: keys.into(),
+                label,
+            })
+            .collect();
+    }
     keymap
         .bindings()
         .iter()

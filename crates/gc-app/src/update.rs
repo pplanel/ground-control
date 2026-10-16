@@ -207,8 +207,9 @@ fn open_room(model: &mut Model, room: Room) {
     model.selected_member = None;
 }
 
-/// A key in Insert mode: Enter sends, Esc goes back to Normal keeping the
-/// draft, anything else edits the bar.
+/// A key in Insert mode: Enter sends and stays here for the next line, as
+/// a chat does; Esc goes back to Normal keeping the draft; anything else
+/// edits the bar, clearing what the bottom line said about the last one.
 fn insert(model: &mut Model, key: KeyEvent) -> Vec<Effect> {
     match key.code {
         KeyCode::Enter => submit(model),
@@ -217,6 +218,7 @@ fn insert(model: &mut Model, key: KeyEvent) -> Vec<Effect> {
             vec![]
         }
         _ => {
+            model.status = None;
             model.bar.input(key);
             vec![]
         }
@@ -224,11 +226,10 @@ fn insert(model: &mut Model, key: KeyEvent) -> Vec<Effect> {
 }
 
 /// Sends what the bar holds: a `/command` anywhere, otherwise a message to
-/// the open room. The bar empties and the keyboard goes back to Normal.
+/// the open room. The bar empties and keeps the keyboard.
 fn submit(model: &mut Model) -> Vec<Effect> {
     let text = model.bar.lines().join("\n").trim().to_string();
     model.bar = TextArea::default();
-    model.mode = Mode::Normal;
     if text.is_empty() {
         return vec![];
     }

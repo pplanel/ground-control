@@ -1,5 +1,6 @@
 ---
 source: crates/gc-app/tests/navigation.rs
+assertion_line: 474
 expression: "render(&m, 120, 36)"
 ---
 "                                                                                                                        "
@@ -37,4 +38,4 @@ expression: "render(&m, 120, 36)"
 "╭ ground-control ──────────────────────────────────────────────────────────────────────────────────────────────────────╮"
 "│ ❯ @liet run the tests                                                                                                │"
 "╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
-"                                       j/down move · enter open · ctrl-h/ctrl-w h panes · i write · / : command · ? keys"
+"                                                                                                 enter send · esc normal"

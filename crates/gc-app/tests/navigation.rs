@@ -350,10 +350,18 @@ fn direct_room_120x36() {
     insta::assert_snapshot!(render(&m, 120, 36));
 }
 
-fn write(model: &mut Model, text: &str) -> Vec<Effect> {
+/// Opens the bar, types `text` and sends it, staying in the bar.
+fn send(model: &mut Model, text: &str) -> Vec<Effect> {
     press(model, "i");
     press(model, text);
     enter(model)
+}
+
+/// Sends `text` and leaves the bar.
+fn write(model: &mut Model, text: &str) -> Vec<Effect> {
+    let effects = send(model, text);
+    esc(model);
+    effects
 }
 
 #[test]
@@ -362,7 +370,7 @@ fn writing_in_a_project_room_sends_a_post_and_changes_nothing_yet() {
     select(&mut m, &project("ground-control"));
     enter(&mut m);
     let before = m.world().clone();
-    let effects = write(&mut m, "@liet run the tests");
+    let effects = send(&mut m, "@liet run the tests");
     assert_eq!(
         effects,
         vec![Effect::Send(Command::Post {
@@ -372,10 +380,12 @@ fn writing_in_a_project_room_sends_a_post_and_changes_nothing_yet() {
     );
     assert_eq!(
         m.mode(),
-        &gc_app::Mode::Normal,
-        "sending goes back to Normal"
+        &gc_app::Mode::Insert,
+        "sending stays in Insert, ready for the next line"
     );
     assert_eq!(m.draft(), "", "and empties the bar");
+    esc(&mut m);
+    assert_eq!(m.mode(), &gc_app::Mode::Normal, "Esc leaves it");
     assert_eq!(
         m.world(),
         &before,
