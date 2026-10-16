@@ -1051,3 +1051,21 @@ fn switcher_120x36() {
     press(&mut m, " gro");
     insta::assert_snapshot!(render(&m, 120, 36));
 }
+
+#[test]
+fn metrics_count_commands_events_and_frames_and_show_on_slash_metrics() {
+    let mut m = in_ground_control();
+    let before = m.metrics().clone();
+    assert_eq!(before.events.get("snapshot"), Some(&1));
+    send(&mut m, "hello");
+    esc(&mut m);
+    assert_eq!(m.metrics().commands, before.commands + 1);
+    update(&mut m, Msg::Drawn(std::time::Duration::from_millis(4)));
+    assert_eq!(m.metrics().frames, 1);
+    write(&mut m, "/metrics");
+    let screen = format!("{:?}", render(&m, 120, 36).buffer());
+    assert!(screen.contains("metrics") && screen.contains("connectors"));
+    esc(&mut m);
+    let screen = format!("{:?}", render(&m, 120, 36).buffer());
+    assert!(!screen.contains("uptime"), "Esc closes it");
+}

@@ -502,6 +502,51 @@ pub(crate) fn tab_rows(model: &crate::model::Model) -> &[Row] {
     }
 }
 
+/// What `/metrics` shows: uptime, frames, events by kind, commands,
+/// what the world holds and what is plugged.
+pub(crate) fn metrics(model: &crate::model::Model) -> Vec<HelpRow> {
+    let m = &model.metrics;
+    let ms = |d: std::time::Duration| format!("{:.1} ms", d.as_secs_f64() * 1000.0);
+    let up = model.now.duration_since(model.started).as_secs().max(0);
+    let mut rows = vec![
+        (
+            "uptime".to_string(),
+            format!("{}m {:02}s", up / 60, up % 60),
+        ),
+        (
+            "frames".into(),
+            format!(
+                "{} · mean {} · slowest {} · last {}",
+                m.frames,
+                ms(m.mean_frame()),
+                ms(m.slowest),
+                ms(m.latest)
+            ),
+        ),
+        ("commands".into(), m.commands.to_string()),
+    ];
+    let total: u64 = m.events.values().sum();
+    let by_kind: Vec<String> = m.events.iter().map(|(k, n)| format!("{k} {n}")).collect();
+    rows.push((
+        "events".into(),
+        format!("{total} · {}", by_kind.join(" · ")),
+    ));
+    rows.push((
+        "world".into(),
+        format!(
+            "{} messages · {} members · {} projects",
+            model.world.all_messages().count(),
+            model.world.members().count(),
+            model.world.projects().count()
+        ),
+    ));
+    let plugged: Vec<&str> = model.plugged.iter().map(|p| p.name.as_str()).collect();
+    rows.push(("connectors".into(), plugged.join(" · ")));
+    rows.into_iter()
+        .map(|(keys, text)| HelpRow { keys, text })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

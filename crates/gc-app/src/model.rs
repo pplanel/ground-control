@@ -15,6 +15,7 @@ use ratatui::layout::Rect;
 use ratatui_textarea::TextArea;
 
 use crate::complete::Completion;
+use crate::metrics::Metrics;
 use crate::nav::{self, Panel};
 use crate::registry::Registry;
 use crate::switcher::Switcher;
@@ -89,6 +90,12 @@ pub struct Model {
     pub(crate) help: bool,
     /// The room switcher, while it is open.
     pub(crate) switcher: Option<Switcher>,
+    /// What the app counts about itself.
+    pub(crate) metrics: Metrics,
+    /// Whether the metrics overlay is open.
+    pub(crate) metrics_open: bool,
+    /// When the app started, for its uptime.
+    pub(crate) started: Timestamp,
 }
 
 impl Model {
@@ -122,6 +129,9 @@ impl Model {
             screen: Screen::default(),
             help: false,
             switcher: None,
+            metrics: Metrics::default(),
+            metrics_open: false,
+            started: now,
         }
     }
 
@@ -213,6 +223,11 @@ impl Model {
     /// Whether the keys overlay is open.
     pub fn help_open(&self) -> bool {
         self.help
+    }
+
+    /// What the app has counted about itself.
+    pub fn metrics(&self) -> &Metrics {
+        &self.metrics
     }
 
     /// Whether the room switcher is open.

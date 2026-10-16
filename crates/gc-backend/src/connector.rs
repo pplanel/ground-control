@@ -594,6 +594,7 @@ fn run<A: Actor>(mut actor: A, plug: Plug, out: Outbox) -> Plugged {
     let prefix = format!("{}.", plug.name);
     tokio::spawn(async move {
         while let Some(command) = commands.recv().await {
+            tracing::debug!(connector = %prefix.trim_end_matches('.'), ?command, "command");
             match command {
                 Command::Post { about, text } => actor.post(about, text, &out).await,
                 Command::Resolve {

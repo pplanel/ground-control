@@ -50,6 +50,13 @@ pub fn view(model: &Model, frame: &mut Frame) {
             frame.area(),
         );
     }
+    if model.metrics_open {
+        let rows = present::metrics(model);
+        frame.render_widget(
+            KeyHelp::new(&rows, theme).titled("metrics", "esc to close"),
+            frame.area(),
+        );
+    }
     if model.help {
         let rows = present::help(&model.registry);
         frame.render_widget(KeyHelp::new(&rows, theme), frame.area());

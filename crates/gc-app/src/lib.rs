@@ -19,6 +19,7 @@ mod columns;
 mod complete;
 mod fuzzy;
 mod lobby;
+mod metrics;
 mod model;
 pub mod nav;
 mod present;
@@ -28,6 +29,7 @@ mod switcher;
 mod update;
 mod view;
 
+pub use metrics::Metrics;
 pub use model::{Mode, Model, Screen, Status};
 pub use registry::{CommandError, Entry, Registry, Run};
 pub use update::{Effect, Msg, update};

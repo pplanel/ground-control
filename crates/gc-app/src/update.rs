@@ -37,6 +37,8 @@ pub enum Msg {
     /// The time is now this, for showing how long ago things happened.
     /// The runtime sends it every so often and before new events.
     Now(Timestamp),
+    /// The last frame took this long to draw, for `/metrics`.
+    Drawn(std::time::Duration),
 }
 
 /// Work for the runtime, returned by [`update`] instead of done inside it.
@@ -68,6 +70,16 @@ pub enum Effect {
 /// assert_eq!(update(&mut model, Msg::Key(KeyEvent::from(KeyCode::Enter))), vec![Effect::Quit]);
 /// ```
 pub fn update(model: &mut Model, msg: Msg) -> Vec<Effect> {
+    let effects = step_model(model, msg);
+    model.metrics.commands += effects
+        .iter()
+        .filter(|e| matches!(e, Effect::Send(_)))
+        .count() as u64;
+    effects
+}
+
+/// [`update`] before counting the commands it sends.
+fn step_model(model: &mut Model, msg: Msg) -> Vec<Effect> {
     match msg {
         Msg::Key(key) if is_interrupt(key) => vec![Effect::Quit],
         Msg::Key(key) if model.switcher.is_some() => {
@@ -84,7 +96,12 @@ pub fn update(model: &mut Model, msg: Msg) -> Vec<Effect> {
             model.terminal = Rect::new(0, 0, width, height);
             vec![]
         }
+        Msg::Drawn(took) => {
+            model.metrics.frame(took);
+            vec![]
+        }
         Msg::Domain(event) => {
+            model.metrics.event(&event);
             let arrived = match &event {
                 DomainEvent::Posted(message) => Some(message.clone()),
                 _ => None,
@@ -274,6 +291,8 @@ fn act(model: &mut Model, intent: Intent, origin: Origin) -> Vec<Effect> {
         Intent::Quit => return vec![Effect::Quit],
         Intent::Approve => return decide(model, Decision::Approve, origin),
         Intent::Deny => return decide(model, Decision::Deny, origin),
+        Intent::Metrics => model.metrics_open = !model.metrics_open,
+        Intent::Back if model.metrics_open => model.metrics_open = false,
         Intent::Switch => {
             model.status = None;
             model.mode = Mode::Normal;

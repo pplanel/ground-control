@@ -25,6 +25,8 @@
 //! - `gc-ui` draws view models in the charmtone theme.
 
 use std::ops::ControlFlow;
+use std::path::PathBuf;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use clap::{Parser, ValueEnum};
@@ -41,6 +43,7 @@ use jiff::Timestamp;
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{Event, EventStream, KeyEventKind};
 use tokio::time::{Instant, MissedTickBehavior};
+use tracing_subscriber::EnvFilter;
 
 /// How many backend events may wait before senders have to.
 const BACKLOG: usize = 1024;
@@ -67,6 +70,36 @@ struct Args {
     /// No transitions: screens change at once.
     #[arg(long)]
     reduced_motion: bool,
+
+    /// Where to write the log; how much goes in it follows `RUST_LOG`
+    /// (`info` by default, `debug` for every command a connector takes).
+    /// Default: `~/Library/Logs/ground-control.log`.
+    #[arg(long)]
+    log: Option<PathBuf>,
+}
+
+/// Sends tracing to `path` (or the default log), never to the screen the
+/// app draws on. A log that can't be opened leaves logging off.
+fn start_logging(path: Option<PathBuf>) -> Option<PathBuf> {
+    let path = path.or_else(|| {
+        std::env::var_os("HOME")
+            .map(|home| PathBuf::from(home).join("Library/Logs/ground-control.log"))
+    })?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).ok()?;
+    }
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .ok()?;
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    tracing_subscriber::fmt()
+        .with_writer(Mutex::new(file))
+        .with_ansi(false)
+        .with_env_filter(filter)
+        .init();
+    Some(path)
 }
 
 /// Parses a positive, finite number, for `--speed`.
@@ -111,6 +144,8 @@ impl IconSet {
 async fn main() -> Result<()> {
     color_eyre::install()?;
     let args = Args::parse();
+    let log = start_logging(args.log.clone());
+    tracing::info!(version = env!("CARGO_PKG_VERSION"), speed = args.speed, log = ?log, "starting");
     let theme = Theme {
         icons: args.icons.resolve(),
         ..Theme::default()
@@ -118,6 +153,7 @@ async fn main() -> Result<()> {
     let mut terminal = ratatui::init();
     let motion = Motion::new(!args.reduced_motion);
     let result = run(&mut terminal, theme, args.speed, motion).await;
+    tracing::info!(ok = result.is_ok(), "leaving");
     ratatui::restore();
     result
 }
@@ -159,6 +195,13 @@ async fn run(
         spawn(MockLinear::new(projects), out),
     ];
     for Plugged { plug, .. } in &connectors {
+        tracing::info!(
+            connector = %plug.name,
+            actions = plug.actions.len(),
+            signals = plug.signals.len(),
+            tabs = plug.tabs.len(),
+            "plugged"
+        );
         model.plug(plug.clone());
     }
     let mut stamper = Stamper::default();
@@ -180,11 +223,13 @@ async fn run(
     loop {
         let elapsed = last_frame.elapsed();
         last_frame = Instant::now();
+        let drawing = Instant::now();
         terminal.draw(|frame| {
             view(&model, frame);
             let area = frame.area();
             motion.apply(elapsed, frame.buffer_mut(), area);
         })?;
+        update(&mut model, Msg::Drawn(drawing.elapsed()));
         let msgs = tokio::select! {
             event = terminal_events.next() => {
                 let Some(event) = event else { return Ok(()) };
@@ -228,6 +273,7 @@ fn carry_out(effect: Effect, connectors: &[Plugged]) -> ControlFlow<()> {
         Effect::Quit => return ControlFlow::Break(()),
         Effect::FocusPane(direction) => focus_tmux_pane(direction),
         Effect::Send(command) => {
+            tracing::info!(?command, "sending");
             for connector in connectors {
                 connector.send(command.clone());
             }

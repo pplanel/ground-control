@@ -24,12 +24,27 @@ pub struct HelpRow {
 pub struct KeyHelp<'a> {
     rows: &'a [HelpRow],
     theme: &'a Theme,
+    title: &'a str,
+    footer: &'a str,
 }
 
 impl<'a> KeyHelp<'a> {
-    /// The overlay for `rows` in `theme`.
+    /// The keys overlay for `rows` in `theme`.
     pub fn new(rows: &'a [HelpRow], theme: &'a Theme) -> Self {
-        Self { rows, theme }
+        Self {
+            rows,
+            theme,
+            title: "keys",
+            footer: "? or esc to close",
+        }
+    }
+
+    /// The same box for other pairs, titled `title`, with `footer` saying
+    /// how to close it.
+    pub fn titled(mut self, title: &'a str, footer: &'a str) -> Self {
+        self.title = title;
+        self.footer = footer;
+        self
     }
 }
 
@@ -61,8 +76,10 @@ impl Widget for KeyHelp<'_> {
         let block = Block::bordered()
             .border_type(BorderType::Rounded)
             .border_style(theme.separator)
-            .title(Line::styled(" keys ", theme.text_subtle))
-            .title_bottom(Line::styled(" ? or esc to close ", theme.text_subtle).right_aligned())
+            .title(Line::styled(format!(" {} ", self.title), theme.text_subtle))
+            .title_bottom(
+                Line::styled(format!(" {} ", self.footer), theme.text_subtle).right_aligned(),
+            )
             .padding(Padding::new(2, 2, 1, 1))
             .style(Style::new().bg(theme.background));
         Clear.render(boxed, buf);

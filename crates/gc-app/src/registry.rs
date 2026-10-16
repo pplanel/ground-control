@@ -38,6 +38,14 @@ pub struct Entry {
     pub commands: Vec<String>,
 }
 
+/// What a core action without keys does, for help.
+fn unbound_summary(intent: Intent) -> &'static str {
+    match intent {
+        Intent::Metrics => "app metrics",
+        _ => "quit",
+    }
+}
+
 /// Why a command line didn't run.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum CommandError {
@@ -87,7 +95,7 @@ impl Registry {
                     .bindings()
                     .iter()
                     .find(|b| b.action == id)
-                    .map_or("quit", |b| b.help.as_str())
+                    .map_or(unbound_summary(intent), |b| b.help.as_str())
                     .to_string();
                 let commands: &[&str] = match intent {
                     Intent::Quit => &["quit", "q", "qa", "qall"],
@@ -95,6 +103,7 @@ impl Registry {
                     Intent::Approve => &["approve"],
                     Intent::Deny => &["deny"],
                     Intent::Switch => &["rooms"],
+                    Intent::Metrics => &["metrics"],
                     _ => &[],
                 };
                 Entry {

@@ -67,11 +67,13 @@ pub fn key_label(key: KeyCombination) -> String {
 /// use gc_app::nav::sequence_label;
 ///
 /// assert_eq!(sequence_label(&[key!(g), key!(g)]), "gg");
+/// assert_eq!(sequence_label(&[key!(g), key!(shift - t)]), "gT");
 /// assert_eq!(sequence_label(&[key!(ctrl - w), key!(l)]), "ctrl-w l");
 /// ```
 pub fn sequence_label(keys: &[KeyCombination]) -> String {
     let labels: Vec<String> = keys.iter().copied().map(key_label).collect();
-    let plain = keys.iter().all(|k| k.as_letter().is_some());
+    // Single characters run together, capitals included (`gT`).
+    let plain = labels.iter().all(|l| l.chars().count() == 1);
     labels.join(if plain { "" } else { " " })
 }
 

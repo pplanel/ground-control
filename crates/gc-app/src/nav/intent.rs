@@ -57,11 +57,13 @@ pub enum Intent {
     PreviousTab,
     /// Open the room switcher.
     Switch,
+    /// Show or hide what the app counts about itself.
+    Metrics,
 }
 
 impl Intent {
     /// Every intent, in the order help lists them.
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 22] = [
         Self::Down,
         Self::Up,
         Self::Top,
@@ -83,6 +85,7 @@ impl Intent {
         Self::NextTab,
         Self::PreviousTab,
         Self::Switch,
+        Self::Metrics,
     ];
 
     /// Its action's name, `core.` and what it does.
@@ -116,6 +119,7 @@ impl Intent {
             Self::NextTab => "tab.next",
             Self::PreviousTab => "tab.previous",
             Self::Switch => "switch",
+            Self::Metrics => "metrics",
         };
         ActionId::new(format!("core.{name}"))
     }
