@@ -62,6 +62,8 @@ pub struct Model {
     pub(crate) capabilities: Capabilities,
     /// The signals the plugged connectors keep, in the order plugged.
     pub(crate) signals: Vec<SignalSpec>,
+    /// The plugged connectors, in the order plugged.
+    pub(crate) plugged: Vec<Plug>,
     /// The command bar's input.
     pub(crate) bar: TextArea<'static>,
     /// A round of Tab completion under way in the bar.
@@ -95,6 +97,7 @@ impl Model {
             registry: Registry::core(),
             capabilities: Capabilities::default(),
             signals: Vec::new(),
+            plugged: Vec::new(),
             bar: TextArea::default(),
             completion: None,
             pending: Vec::new(),
@@ -114,14 +117,12 @@ impl Model {
     /// there is left out and reported on the bottom line.
     pub fn plug(&mut self, plug: Plug) {
         self.capabilities = self.capabilities.union(plug.capabilities);
-        self.signals.extend(plug.signals);
-        let problems = self.registry.plug(plug.actions);
+        self.signals.extend(plug.signals.iter().cloned());
+        let problems = self.registry.plug(plug.actions.clone());
+        let name = plug.name.clone();
+        self.plugged.push(plug);
         if !problems.is_empty() {
-            self.status = Some(Status::Error(format!(
-                "{}: {}",
-                plug.name,
-                problems.join("; ")
-            )));
+            self.status = Some(Status::Error(format!("{name}: {}", problems.join("; "))));
         }
     }
 

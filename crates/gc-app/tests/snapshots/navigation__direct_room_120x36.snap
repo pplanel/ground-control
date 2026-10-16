@@ -1,5 +1,6 @@
 ---
 source: crates/gc-app/tests/navigation.rs
+assertion_line: 376
 expression: "render(&m, 120, 36)"
 ---
 "                                                                                                                        "
@@ -7,8 +8,8 @@ expression: "render(&m, 120, 36)"
 "  @ Ana                                                                                    with    @ana                 "
 "    @ana                                                                                   unread  0                    "
 "  @ Pedro                                                                                                               "
-"    @pplanel                                                                                                            "
-"                                                                                                                        "
+"    @pplanel                                                                               Actions ──────────────────── "
+"                                                                                           gar  re-run CI               "
 "                                                                                                                        "
 "                                                                                                                        "
 "                                                                                                                        "

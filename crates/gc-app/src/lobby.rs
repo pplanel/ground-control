@@ -2,8 +2,9 @@
 //! feed.
 
 use gc_ui::feed::Feed;
-use gc_ui::hosts::HostList;
+use gc_ui::hosts::{HostList, HostRow};
 use gc_ui::navigator::Navigator;
+use gc_ui::pairs::Pairs;
 use gc_ui::section::Section;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -68,18 +69,64 @@ fn render_feed(model: &Model, frame: &mut Frame, area: Rect) {
     );
 }
 
-/// The wordmark and the machines.
+/// The wordmark, the machines with their agents, the plugged connectors
+/// and what they let you do; sections that don't fit are left out from
+/// the bottom.
 fn render_sidebar(model: &Model, frame: &mut Frame, area: Rect) {
     let theme = &model.theme;
     let hosts = present::hosts(&model.world);
-    let [logo, _, hosts_title, hosts_list] = Layout::vertical([
+    let connectors = present::connectors(&model.plugged);
+    let actions = present::actions(&model.registry);
+    let height = |n: usize| u16::try_from(n).unwrap_or(u16::MAX);
+    let [logo, rest] = Layout::vertical([
         Constraint::Length(model.logo.size().height),
-        Constraint::Length(1),
-        Constraint::Length(1),
-        Constraint::Length(hosts.len() as u16),
+        Constraint::Fill(1),
     ])
     .areas(area);
     frame.render_widget(&model.logo, logo);
-    frame.render_widget(Section::new("Hosts", theme), hosts_title);
-    frame.render_widget(HostList::new(&hosts, theme), hosts_list);
+    let mut below = rest;
+    let hosts_height = hosts.iter().map(HostRow::height).sum();
+    if let Some(list) = section(frame, &mut below, "Hosts", hosts_height, theme) {
+        frame.render_widget(HostList::new(&hosts, theme), list);
+    }
+    if !connectors.is_empty()
+        && let Some(list) = section(
+            frame,
+            &mut below,
+            "Connectors",
+            height(connectors.len()),
+            theme,
+        )
+    {
+        frame.render_widget(Pairs::new(&connectors, theme), list);
+    }
+    if !actions.is_empty()
+        && let Some(list) = section(frame, &mut below, "Actions", height(actions.len()), theme)
+    {
+        frame.render_widget(Pairs::new(&actions, theme), list);
+    }
+}
+
+/// Takes a titled section of `rows` lines off the top of `area`, after a
+/// blank line, and returns where its body goes; `None` if it doesn't fit.
+pub(crate) fn section(
+    frame: &mut Frame,
+    area: &mut Rect,
+    title: &str,
+    rows: u16,
+    theme: &gc_ui::Theme,
+) -> Option<Rect> {
+    if area.height < rows + 2 {
+        return None;
+    }
+    let [_, heading, body, rest] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Length(rows),
+        Constraint::Fill(1),
+    ])
+    .areas(*area);
+    frame.render_widget(Section::new(title, theme), heading);
+    *area = rest;
+    Some(body)
 }

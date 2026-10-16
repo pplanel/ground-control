@@ -3,12 +3,14 @@
 use gc_domain::room::Room;
 use gc_ui::feed::Feed;
 use gc_ui::members::MemberList;
+use gc_ui::pairs::Pairs;
 use gc_ui::section::Section;
 use gc_ui::state::StatePanel;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 
 use crate::columns::Columns;
+use crate::lobby;
 use crate::model::Model;
 use crate::nav::Panel;
 use crate::present;
@@ -47,10 +49,22 @@ pub(crate) fn render(model: &Model, room: &Room, frame: &mut Frame, area: Rect) 
 
     if let Some(area) = placed.extra {
         let rows = present::room_state(&model.world, room, &model.me, &model.signals);
-        let [title, panel] =
-            Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(area);
+        let actions = present::actions(&model.registry);
+        let state_height = u16::try_from(rows.len()).unwrap_or(u16::MAX);
+        let [title, panel, mut rest] = Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Length(state_height),
+            Constraint::Fill(1),
+        ])
+        .areas(area);
         frame.render_widget(Section::new("State", theme), title);
         frame.render_widget(StatePanel::new(&rows, theme), panel);
+        let actions_height = u16::try_from(actions.len()).unwrap_or(u16::MAX);
+        if !actions.is_empty()
+            && let Some(list) = lobby::section(frame, &mut rest, "Actions", actions_height, theme)
+        {
+            frame.render_widget(Pairs::new(&actions, theme), list);
+        }
     }
 }
 

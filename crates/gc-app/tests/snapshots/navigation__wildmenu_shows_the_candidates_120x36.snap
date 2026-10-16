@@ -1,6 +1,6 @@
 ---
 source: crates/gc-app/tests/navigation.rs
-assertion_line: 736
+assertion_line: 737
 expression: "render(&m, 120, 36)"
 ---
 "                                                                                                                        "
@@ -11,8 +11,8 @@ expression: "render(&m, 120, 36)"
 "    host agent · arrakis                                                                   needs you  1                 "
 "  ● rooms                                                                                  unread     0                 "
 "    worker · arrakis                                                                                                    "
-"  @ Pedro                                                                                                               "
-"    @pplanel                                                                                                            "
+"  @ Pedro                                                                                  Actions ──────────────────── "
+"    @pplanel                                                                               gar  re-run CI               "
 "                                                                                                                        "
 "                                                                                                                        "
 "                                                                                                                        "

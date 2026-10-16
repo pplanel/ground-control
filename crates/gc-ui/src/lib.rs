@@ -23,6 +23,7 @@ pub mod marker;
 pub mod members;
 pub mod navigator;
 pub mod needs;
+pub mod pairs;
 pub mod projects;
 pub mod rooms;
 pub mod section;

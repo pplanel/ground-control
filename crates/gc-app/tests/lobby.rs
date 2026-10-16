@@ -181,3 +181,29 @@ fn without_github_plugged_cards_have_no_ci_marker() {
         "the CI value is known, but no plugged connector declares it"
     );
 }
+
+/// The screen's text, row by row.
+fn screen_text(model: &Model, width: u16, height: u16) -> String {
+    let screen = render(model, width, height);
+    let buffer = screen.buffer();
+    (0..height)
+        .map(|y| {
+            (0..width)
+                .map(|x| buffer[(x, y)].symbol().to_string())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn the_sidebar_shows_agents_by_host_and_what_plugged_connectors_bring() {
+    let plugged = screen_text(&populated(), 160, 48);
+    assert!(plugged.contains("● Duncan ● tail-fix"), "caladan's agents");
+    assert!(plugged.contains("github  ci · /gh rerun"));
+    assert!(plugged.contains("gar  re-run CI"));
+
+    let bare = screen_text(&unplugged(), 160, 48);
+    assert!(bare.contains("Hosts"));
+    assert!(!bare.contains("Connectors") && !bare.contains("Actions"));
+}

@@ -9,6 +9,7 @@ use gc_domain::World;
 use gc_domain::id::{MemberId, MessageId, ProjectId};
 use gc_domain::member::{AgentRole, MemberKind, Presence};
 use gc_domain::message::{About, Content, Message};
+use gc_domain::plug::Plug;
 use gc_domain::room::Room;
 use gc_domain::signal::{SignalSpec, Subject, SubjectKind, Tone, Value};
 use gc_ui::feed::{Author, AuthorKind, FeedLine, FeedRow};
@@ -17,13 +18,14 @@ use gc_ui::hints::Hint;
 use gc_ui::hosts::HostRow;
 use gc_ui::members::MemberRow;
 use gc_ui::navigator::{NavEntry, NavSection};
+use gc_ui::pairs::Pair;
 use gc_ui::projects::ProjectCard;
 use gc_ui::rooms::{RoomKind, RoomRow};
 use gc_ui::state::{StateRow, StateValue};
 use jiff::Timestamp;
 
 use crate::model::Mode;
-use crate::registry::Registry;
+use crate::registry::{Registry, Run};
 
 /// Every room in navigator order: projects, then views, then direct
 /// conversations.
@@ -357,6 +359,60 @@ pub(crate) fn hosts(world: &World) -> Vec<HostRow> {
         .map(|h| HostRow {
             name: h.id.to_string(),
             online: h.online,
+            // Coordinators, one per project, would crowd their machine.
+            agents: world
+                .members()
+                .filter_map(|m| {
+                    m.agent()
+                        .filter(|a| a.host == h.id && a.role != AgentRole::Coordinator)
+                        .map(|a| (m.name.clone(), a.presence))
+                })
+                .collect(),
+        })
+        .collect()
+}
+
+/// The connectors' actions, each by its keys (or its `/command` when it
+/// has none) and what it does.
+pub(crate) fn actions(registry: &Registry) -> Vec<Pair> {
+    registry
+        .entries()
+        .iter()
+        .filter(|e| matches!(e.run, Run::Connector(_)))
+        .filter_map(|e| {
+            let key = registry
+                .keymap()
+                .keys_for(&e.id)
+                .or_else(|| e.commands.first().map(|c| format!("/{c}")))?;
+            Some(Pair {
+                key,
+                value: e.summary.clone(),
+            })
+        })
+        .collect()
+}
+
+/// The plugged connectors, each with what it brings.
+pub(crate) fn connectors(plugged: &[Plug]) -> Vec<Pair> {
+    plugged
+        .iter()
+        .map(|plug| {
+            let mut brings: Vec<String> = plug.signals.iter().map(|s| s.label.clone()).collect();
+            brings.extend(
+                plug.actions
+                    .iter()
+                    .filter_map(|a| a.command.as_ref().map(|c| format!("/{c}"))),
+            );
+            if plug.capabilities.chat {
+                brings.push("messages".into());
+            }
+            if plug.capabilities.agents {
+                brings.push("permissions".into());
+            }
+            Pair {
+                key: plug.name.clone(),
+                value: brings.join(" · "),
+            }
         })
         .collect()
 }
