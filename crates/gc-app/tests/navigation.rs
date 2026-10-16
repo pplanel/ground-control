@@ -1220,10 +1220,11 @@ fn a_new_request_pops_up_and_y_approves_it() {
     assert!(m.form_open(), "it asks at once");
     let screen = format!("{:?}", render(&m, 120, 36).buffer());
     assert!(screen.contains("rooms asks to use Bash"), "titled");
-    press(&mut m, "d");
     let screen = format!("{:?}", render(&m, 120, 36).buffer());
-    assert!(screen.contains("cargo test -p gc-app"), "details show");
-    assert!(m.form_open(), "details don't answer");
+    assert!(
+        screen.contains("cargo test -p gc-app"),
+        "what it's for, in a line"
+    );
     assert_eq!(
         press(&mut m, "y"),
         vec![Effect::Send(Command::Resolve {
@@ -1276,4 +1277,24 @@ fn one_overlay_at_a_time_the_one_on_top_takes_the_keys() {
     assert!(!screen.contains("uptime"), "metrics closed under the keys");
     update(&mut m, Msg::Domain(new_request(79)));
     assert!(!m.form_open(), "a request waits while something is open");
+}
+
+#[test]
+fn details_go_to_the_request_in_its_room() {
+    let mut m = lobby(120, 36);
+    update(&mut m, Msg::Domain(new_request(80)));
+    press(&mut m, "d");
+    assert!(!m.form_open(), "the popup gives way to the room");
+    assert_eq!(m.screen(), &Screen::Room(project("ground-control")));
+    assert_eq!(m.focus(), Panel::Feed);
+    assert_eq!(m.selected_message(), Some(&MessageId::new(10_080u64)));
+    let permission = PermissionId::new(80u64);
+    assert_eq!(
+        press(&mut m, "a"),
+        vec![Effect::Send(Command::Resolve {
+            permission,
+            decision: Decision::Approve,
+        })],
+        "and a answers it there"
+    );
 }

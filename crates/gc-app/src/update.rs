@@ -5,8 +5,8 @@ use gc_domain::action::{Context, Scope};
 use std::collections::BTreeSet;
 
 use gc_domain::form::FormSpec;
-use gc_domain::id::{ActionId, MessageId, TabId};
-use gc_domain::message::{Content, Decision, Message, PermissionRequest, PermissionState};
+use gc_domain::id::{ActionId, MessageId, PermissionId, TabId};
+use gc_domain::message::{About, Content, Decision, Message, PermissionRequest, PermissionState};
 use gc_domain::room::Room;
 use gc_domain::{Command, DomainEvent};
 use jiff::Timestamp;
@@ -15,7 +15,7 @@ use ratatui::layout::Rect;
 use ratatui_textarea::TextArea;
 
 use crate::complete::{Step, accept, cancel, complete};
-use crate::form::{self, OpenForm};
+use crate::form::{self, OpenForm, Outcome};
 use crate::model::{Mode, Model, Screen, Status};
 use crate::nav::{Direction, Intent, Panel, Resolution, step};
 use crate::present;
@@ -84,10 +84,14 @@ pub fn update(model: &mut Model, msg: Msg) -> Vec<Effect> {
 fn step_model(model: &mut Model, msg: Msg) -> Vec<Effect> {
     match msg {
         Msg::Key(key) if is_interrupt(key) => vec![Effect::Quit],
-        Msg::Key(key) if model.form.is_some() => form::key(&mut model.form, key)
-            .map(Effect::Send)
-            .into_iter()
-            .collect(),
+        Msg::Key(key) if model.form.is_some() => match form::key(&mut model.form, key) {
+            Some(Outcome::Send(command)) => vec![Effect::Send(command)],
+            Some(Outcome::Show(permission)) => {
+                show_request(model, &permission);
+                vec![]
+            }
+            None => vec![],
+        },
         Msg::Key(key) if model.switcher.is_some() => {
             if let Some(room) = switcher::key(model, key) {
                 open_room(model, room);
@@ -255,11 +259,32 @@ fn permission_popup(model: &Model, request: &PermissionRequest) -> OpenForm {
         .find(|m| matches!(&m.content, Content::Permission(r) if r.id == request.id))
         .map(|m| present::label(&model.world, &m.about, &model.me))
         .unwrap_or_default();
-    let details = vec![
-        format!("{} in {room}", request.tool),
-        request.summary.clone(),
-    ];
-    OpenForm::permission(request, &who, details)
+    let what = format!("{} · in {room}", request.summary);
+    OpenForm::permission(request, &who, &what)
+}
+
+/// Opens the room `permission`'s request was posted in (Alerts, for one
+/// about a machine) with the request selected in the feed, to read it in
+/// context and answer with a or d.
+fn show_request(model: &mut Model, permission: &PermissionId) {
+    let found = model.world.all_messages().find_map(|m| match &m.content {
+        Content::Permission(r) if r.id == *permission => Some((m.id.clone(), m.about.clone())),
+        _ => None,
+    });
+    let Some((message, about)) = found else {
+        return;
+    };
+    let room = match about {
+        About::Project(project) => Room::Project(project),
+        About::Direct(direct) => Room::Direct(direct),
+        About::Host(_) => Room::Alerts,
+    };
+    if model.screen != Screen::Room(room.clone()) {
+        open_room(model, room);
+    }
+    model.tab = None;
+    model.focus = Panel::Feed;
+    model.selected_message = Some(message);
 }
 
 /// Where an action was asked for.

@@ -83,6 +83,11 @@ pub fn request_from_hook(agent: &str, input: &str) -> Option<Request> {
         tool_input: Option<serde_json::Value>,
     }
     let input: Input = serde_json::from_str(input).ok()?;
+    // Questions to you and plan approvals are conversations, not
+    // permissions: they stay in the agent's own terminal for now.
+    if CONVERSATIONS.contains(&input.tool_name.as_str()) {
+        return None;
+    }
     let tool_input = input.tool_input.unwrap_or_default();
     let field = |name: &str| {
         tool_input
@@ -94,7 +99,8 @@ pub fn request_from_hook(agent: &str, input: &str) -> Option<Request> {
         .or_else(|| field("file_path"))
         .or_else(|| field("url"))
         .or_else(|| field("pattern"))
-        .unwrap_or_else(|| tool_input.to_string());
+        .or_else(|| field("description"))
+        .unwrap_or_else(|| readable(&tool_input));
     let summary: String = summary.chars().take(200).collect();
     Some(Request {
         agent: agent.into(),
@@ -103,6 +109,25 @@ pub fn request_from_hook(agent: &str, input: &str) -> Option<Request> {
         tool: input.tool_name,
         summary,
     })
+}
+
+/// Tools that ask you something rather than ask to do something; the
+/// hook leaves them to the agent's terminal.
+const CONVERSATIONS: &[&str] = &["AskUserQuestion", "ExitPlanMode"];
+
+/// A tool's input in a line: `key: value` pairs, strings as they are.
+fn readable(input: &serde_json::Value) -> String {
+    match input {
+        serde_json::Value::Object(fields) => fields
+            .iter()
+            .map(|(key, value)| match value {
+                serde_json::Value::String(s) => format!("{key}: {s}"),
+                other => format!("{key}: {other}"),
+            })
+            .collect::<Vec<_>>()
+            .join(" · "),
+        other => other.to_string(),
+    }
 }
 
 /// Asks the app listening on `socket` about `request`, waiting up to
@@ -290,10 +315,15 @@ mod tests {
             request_from_hook("claude", edit).unwrap().summary,
             "src/main.rs"
         );
-        let other = r#"{"session_id":"s","cwd":"/x","tool_name":"Mystery","tool_input":{"n":1}}"#;
+        let other = r#"{"session_id":"s","cwd":"/x","tool_name":"Mystery","tool_input":{"n":1,"name":"x"}}"#;
+        let question = r#"{"session_id":"s","cwd":"/x","tool_name":"AskUserQuestion","tool_input":{"questions":[]}}"#;
+        assert!(
+            request_from_hook("claude", question).is_none(),
+            "left to the terminal"
+        );
         assert_eq!(
             request_from_hook("claude", other).unwrap().summary,
-            r#"{"n":1}"#
+            "n: 1 · name: x"
         );
         assert!(request_from_hook("claude", "nope").is_none());
     }

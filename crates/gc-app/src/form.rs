@@ -22,10 +22,8 @@ pub(crate) struct OpenForm {
     target: Target,
     /// The form's title: the action's summary, or the question.
     pub(crate) summary: String,
-    /// What a permission request asks for, in full.
+    /// What a permission request is for, in a line.
     details: Vec<String>,
-    /// Whether the details show.
-    details_shown: bool,
     pub(crate) fields: Vec<Field>,
     pub(crate) answers: Vec<Answer>,
     pub(crate) focus: usize,
@@ -76,8 +74,9 @@ impl OpenForm {
     }
 
     /// The popup for a permission request: `who` asks to use the
-    /// request's tool; Yes, No, or Details, which shows `details` above.
-    pub(crate) fn permission(request: &PermissionRequest, who: &str, details: Vec<String>) -> Self {
+    /// request's tool, for `what`; Yes, No, or Details, which goes to the
+    /// request in its room.
+    pub(crate) fn permission(request: &PermissionRequest, who: &str, what: &str) -> Self {
         let target = Target::Permission {
             id: request.id.clone(),
         };
@@ -85,24 +84,20 @@ impl OpenForm {
             fields: vec![Field::choice("answer", "Allow", &PERMISSION)],
         };
         let mut form = Self::open(target, format!("{who} asks to use {}", request.tool), spec);
-        form.details = details;
+        form.details = vec![what.to_string()];
         form
     }
 
-    /// The lines to show above the fields: a permission request's details,
-    /// once asked for.
+    /// The lines to show above the fields: what a permission request is
+    /// for, in a line.
     pub(crate) fn detail(&self) -> &[String] {
-        if self.details_shown {
-            &self.details
-        } else {
-            &[]
-        }
+        &self.details
     }
 
     /// The keys line the popup shows.
     pub(crate) fn keys(&self) -> &'static str {
         match self.target {
-            Target::Permission { .. } => "y yes · n no · d details · ←→ enter · esc later",
+            Target::Permission { .. } => "y yes · n no · d details in the room · esc later",
             _ => "tab next · ←→ pick · space flip · enter run · esc cancel",
         }
     }
@@ -130,7 +125,6 @@ impl OpenForm {
             target,
             summary,
             details: Vec::new(),
-            details_shown: false,
             fields: spec.fields,
             answers,
             focus: 0,
@@ -164,9 +158,18 @@ impl OpenForm {
     }
 }
 
-/// What a key does while a form is open: the command to send when Enter
-/// sends it.
-pub(crate) fn key(open: &mut Option<OpenForm>, key: KeyEvent) -> Option<Command> {
+/// What a form does when a key closes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Outcome {
+    /// Send this.
+    Send(Command),
+    /// Go to this permission request in its room.
+    Show(PermissionId),
+}
+
+/// What a key does while a form is open: what comes of it when it
+/// closes the form.
+pub(crate) fn key(open: &mut Option<OpenForm>, key: KeyEvent) -> Option<Outcome> {
     let form = open.as_mut()?;
     let count = form.fields.len();
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
@@ -178,10 +181,10 @@ pub(crate) fn key(open: &mut Option<OpenForm>, key: KeyEvent) -> Option<Command>
         };
         let decide = |open: &mut Option<OpenForm>, decision| {
             *open = None;
-            Some(Command::Resolve {
+            Some(Outcome::Send(Command::Resolve {
                 permission: id.clone(),
                 decision,
-            })
+            }))
         };
         match (key.code, chosen) {
             (KeyCode::Char('y'), _) | (KeyCode::Enter, Some("yes")) => {
@@ -191,8 +194,8 @@ pub(crate) fn key(open: &mut Option<OpenForm>, key: KeyEvent) -> Option<Command>
                 return decide(open, Decision::Deny);
             }
             (KeyCode::Char('d'), _) | (KeyCode::Enter, Some("details")) => {
-                form.details_shown = !form.details_shown;
-                return None;
+                *open = None;
+                return Some(Outcome::Show(id));
             }
             _ => {}
         }
@@ -202,7 +205,7 @@ pub(crate) fn key(open: &mut Option<OpenForm>, key: KeyEvent) -> Option<Command>
         KeyCode::Enter => match form.answers() {
             Ok(answers) => {
                 let form = open.take()?;
-                return Some(match form.target {
+                return Some(Outcome::Send(match form.target {
                     Target::Action {
                         action,
                         project,
@@ -222,7 +225,7 @@ pub(crate) fn key(open: &mut Option<OpenForm>, key: KeyEvent) -> Option<Command>
                     },
                     // Enter is handled above for permissions.
                     Target::Permission { .. } => return None,
-                });
+                }));
             }
             Err(why) => form.error = Some(why),
         },
