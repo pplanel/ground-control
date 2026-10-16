@@ -2,7 +2,7 @@
 
 use gc_app::nav::{Direction, Panel};
 use gc_app::{Effect, Model, Msg, Screen, update, view};
-use gc_backend::connector::{Connector, Stamper};
+use gc_backend::connector::{AnyConnector, Stamper};
 use gc_backend::domain::action::Context;
 use gc_backend::domain::id::{ActionId, MemberId, MessageId, ProjectId};
 use gc_backend::domain::message::About;
@@ -501,14 +501,14 @@ fn lobby_single_column_50x24() {
 
 /// Plays `effects` through `connector` at once, stamping what comes back
 /// as the runtime does.
-fn deliver(model: &mut Model, connector: &mut dyn Connector, effects: Vec<Effect>) {
+fn deliver(model: &mut Model, connector: &mut dyn AnyConnector, effects: Vec<Effect>) {
     let last = model.world().all_messages().map(|m| m.id.clone()).max();
     let mut stamper = Stamper::after(last);
     for effect in effects {
         let Effect::Send(command) = effect else {
             panic!("expected a command, got {effect:?}");
         };
-        for timed in connector.handle(&command, now()) {
+        for timed in connector.handle(&command) {
             update(model, Msg::Domain(stamper.stamp(timed.emit, now())));
         }
     }

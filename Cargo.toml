@@ -25,6 +25,8 @@ color-eyre = "0.6"
 thiserror = "2"
 jiff = "0.2"
 derive_more = { version = "2", features = ["display", "from"] }
+# The version ratatui itself uses, so there is only one copy.
+strum = { version = "0.28", features = ["derive"] }
 textwrap = "0.16"
 nerdle = "1"
 crokey = "1.5"

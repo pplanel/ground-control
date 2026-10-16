@@ -1,39 +1,51 @@
 //! The mock's GitHub: CI runs that can be started again.
 
-use gc_domain::action::{ActionSpec, Scope};
-use gc_domain::command::Command;
+use gc_domain::action::{Context, Scope};
 use gc_domain::event::DomainEvent;
-use gc_domain::id::{ActionId, ProjectId};
+use gc_domain::id::ProjectId;
 use gc_domain::message::{About, Content, Event, Level, Source};
 use gc_domain::project::CiState;
-use jiff::{SignedDuration, Timestamp};
+use jiff::SignedDuration;
+use strum::{Display, EnumString, VariantArray};
 
-use crate::connector::{Connector, Emit, Timed};
+use crate::connector::{Actions, Connector, Emit, Spec, Timed};
 
-/// The one action: re-run a project's CI.
-const RERUN: &str = "github.ci.rerun";
 /// How long a run takes.
 const RUN_TIME: SignedDuration = SignedDuration::from_secs(4);
+
+/// What the mock GitHub can do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Display, EnumString, VariantArray)]
+pub enum Github {
+    /// Re-run the project's CI.
+    #[strum(serialize = "ci.rerun")]
+    RerunCi,
+}
+
+impl Actions for Github {
+    fn spec(self) -> Spec {
+        match self {
+            Github::RerunCi => Spec::new("re-run CI", Scope::Project)
+                .command("gh rerun")
+                .keys("g a r"),
+        }
+    }
+}
 
 /// A pretend GitHub that re-runs CI on request: the run starts at once
 /// and passes a few seconds later. It owns only its run numbers.
 ///
 /// ```
 /// use gc_backend::connector::{Connector, Emit};
-/// use gc_backend::mock::MockGithub;
+/// use gc_backend::mock::{Github, MockGithub};
 /// use gc_domain::action::Context;
-/// use gc_domain::command::Command;
 /// use gc_domain::event::DomainEvent;
-/// use gc_domain::id::{ActionId, ProjectId};
+/// use gc_domain::id::ProjectId;
 /// use gc_domain::project::CiState;
 ///
 /// let mut github = MockGithub::default();
-/// let rerun = Command::Invoke {
-///     action: ActionId::new("github.ci.rerun"),
-///     context: Context { project: Some(ProjectId::new("claude-mesh")), ..Context::default() },
-/// };
+/// let context = Context { project: Some(ProjectId::new("claude-mesh")), ..Context::default() };
 /// let states: Vec<_> = github
-///     .handle(&rerun, "2026-10-16T12:00:00Z".parse().unwrap())
+///     .invoke(Github::RerunCi, &context)
 ///     .into_iter()
 ///     .filter_map(|t| match t.emit {
 ///         Emit::Event(DomainEvent::CiChanged { ci, .. }) => Some(ci),
@@ -86,28 +98,19 @@ impl MockGithub {
 }
 
 impl Connector for MockGithub {
+    type Action = Github;
+
     fn name(&self) -> &str {
         "github"
     }
 
-    fn actions(&self) -> Vec<ActionSpec> {
-        vec![ActionSpec {
-            id: ActionId::new(RERUN),
-            summary: "re-run CI".into(),
-            scope: Scope::Project,
-            command: Some("gh rerun".into()),
-            keys: Some("g a r".into()),
-        }]
-    }
-
-    fn handle(&mut self, command: &Command, _now: Timestamp) -> Vec<Timed> {
-        match command {
-            Command::Invoke { action, context } if action.to_string() == RERUN => context
-                .project
-                .as_ref()
-                .map(|project| self.rerun(project))
-                .unwrap_or_default(),
-            _ => Vec::new(),
+    fn invoke(&mut self, action: Github, context: &Context) -> Vec<Timed> {
+        match action {
+            // The registry checks the scope; without a project, nothing.
+            Github::RerunCi => match &context.project {
+                Some(project) => self.rerun(project),
+                None => Vec::new(),
+            },
         }
     }
 }

@@ -32,7 +32,7 @@ use color_eyre::Result;
 use futures::StreamExt;
 use gc_app::nav::Direction;
 use gc_app::{Effect, Model, Msg, update, view};
-use gc_backend::connector::{Connector, Emit, Stamper, Timed};
+use gc_backend::connector::{AnyConnector, Emit, Stamper, Timed};
 use gc_backend::domain::{Command, DomainEvent, World};
 use gc_backend::mock::{MockGithub, Responder, fixtures};
 use gc_ui::Theme;
@@ -115,7 +115,7 @@ async fn run(terminal: &mut DefaultTerminal, theme: Theme) -> Result<()> {
     // The mock stands in for real sources: its fixtures as one snapshot,
     // and two pretend connectors.
     let events = fixtures::events(now);
-    let mut connectors: Vec<Box<dyn Connector>> = vec![
+    let mut connectors: Vec<Box<dyn AnyConnector>> = vec![
         Box::new(Responder::new(fixtures::me(), &events)),
         Box::new(MockGithub::default()),
     ];
@@ -176,7 +176,7 @@ async fn run(terminal: &mut DefaultTerminal, theme: Theme) -> Result<()> {
 /// Does what an effect asks, outside the model. Breaks on [`Effect::Quit`].
 fn carry_out(
     effect: Effect,
-    connectors: &mut [Box<dyn Connector>],
+    connectors: &mut [Box<dyn AnyConnector>],
     tx: &mpsc::Sender<Emit>,
 ) -> ControlFlow<()> {
     match effect {
@@ -189,12 +189,11 @@ fn carry_out(
 
 /// Hands `command` to every connector and plays back what follows, each
 /// thing at its time, in order, on a task of its own.
-fn send(command: &Command, connectors: &mut [Box<dyn Connector>], tx: mpsc::Sender<Emit>) {
+fn send(command: &Command, connectors: &mut [Box<dyn AnyConnector>], tx: mpsc::Sender<Emit>) {
     let sent = Instant::now();
-    let now = Timestamp::now();
     let mut timeline: Vec<Timed> = connectors
         .iter_mut()
-        .flat_map(|c| c.handle(command, now))
+        .flat_map(|c| c.handle(command))
         .collect();
     // Stable, so each connector's order holds at the same moment.
     timeline.sort_by_key(|t| t.after);

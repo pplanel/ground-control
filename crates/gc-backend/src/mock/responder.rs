@@ -2,16 +2,15 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use gc_domain::action::ActionSpec;
-use gc_domain::command::Command;
+use gc_domain::action::Context;
 use gc_domain::event::DomainEvent;
 use gc_domain::id::{MemberId, ProjectId};
 use gc_domain::member::{AgentRole, Member, Presence};
 use gc_domain::message::{About, Chat, Content, mentions};
-use jiff::{SignedDuration, Timestamp};
+use jiff::SignedDuration;
 use textwrap::{Options, WordSplitter};
 
-use crate::connector::{Connector, Emit, Timed};
+use crate::connector::{Connector, Emit, NoActions, Timed};
 
 /// When an agent starts working on a message, after it is posted.
 const PICKUP: SignedDuration = SignedDuration::from_millis(300);
@@ -40,18 +39,13 @@ const QUOTE_WIDTH: usize = 40;
 /// ```
 /// use gc_backend::connector::{Connector, Emit};
 /// use gc_backend::mock::{Responder, fixtures};
-/// use gc_domain::command::Command;
 /// use gc_domain::id::{MemberId, ProjectId};
 /// use gc_domain::message::About;
 ///
 /// let now = "2026-10-16T12:00:00Z".parse().unwrap();
 /// let mut chat = Responder::new(fixtures::me(), &fixtures::events(now));
-/// let post = Command::Post {
-///     about: About::Project(ProjectId::new("ground-control")),
-///     text: "@liet run the tests".into(),
-/// };
-/// let authors: Vec<_> = chat
-///     .handle(&post, now)
+/// let about = About::Project(ProjectId::new("ground-control"));
+/// let authors: Vec<_> = Connector::post(&mut chat, &about, "@liet run the tests")
 ///     .into_iter()
 ///     .filter_map(|t| match t.emit {
 ///         Emit::Post { content, .. } => content.author().cloned(),
@@ -99,7 +93,7 @@ impl Responder {
 
     /// The post itself, at once, then each replying agent at work and its
     /// reply.
-    fn post(&mut self, about: &About, text: &str) -> Vec<Timed> {
+    fn answer(&mut self, about: &About, text: &str) -> Vec<Timed> {
         let responders = self.responders(about, text);
         let quote = quote(text);
         let mut timeline = vec![Timed::new(
@@ -217,20 +211,19 @@ impl Responder {
 }
 
 impl Connector for Responder {
+    /// None: writing in the bar is the chat's only way in.
+    type Action = NoActions;
+
     fn name(&self) -> &str {
         "chat"
     }
 
-    /// None: writing in the bar is the chat's only way in.
-    fn actions(&self) -> Vec<ActionSpec> {
-        Vec::new()
+    fn invoke(&mut self, action: NoActions, _context: &Context) -> Vec<Timed> {
+        match action {}
     }
 
-    fn handle(&mut self, command: &Command, _now: Timestamp) -> Vec<Timed> {
-        match command {
-            Command::Post { about, text } => self.post(about, text),
-            Command::Invoke { .. } => Vec::new(),
-        }
+    fn post(&mut self, about: &About, text: &str) -> Vec<Timed> {
+        self.answer(about, text)
     }
 }
 

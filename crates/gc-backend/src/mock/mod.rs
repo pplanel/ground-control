@@ -10,5 +10,5 @@ pub mod fixtures;
 mod github;
 mod responder;
 
-pub use github::MockGithub;
+pub use github::{Github, MockGithub};
 pub use responder::Responder;

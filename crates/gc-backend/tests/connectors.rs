@@ -1,7 +1,7 @@
 //! The mock's connectors: who replies in the chat and when, CI re-runs,
 //! and how what they emit is stamped.
 
-use gc_backend::connector::{Connector, Emit, Stamper, Timed};
+use gc_backend::connector::{AnyConnector, Emit, Stamper, Timed};
 use gc_backend::domain::action::Context;
 use gc_backend::domain::command::Command;
 use gc_backend::domain::event::DomainEvent;
@@ -22,7 +22,7 @@ fn post(about: About, text: &str) -> Vec<Timed> {
         about,
         text: text.into(),
     };
-    Responder::new(fixtures::me(), &fixtures::events(now())).handle(&command, now())
+    Responder::new(fixtures::me(), &fixtures::events(now())).handle(&command)
 }
 
 fn in_project(text: &str) -> Vec<Timed> {
@@ -153,7 +153,7 @@ fn rerun(project: Option<&str>) -> Command {
 fn github_reruns_ci_and_reports_it_in_the_project() {
     let mut github = MockGithub::default();
     assert_eq!(
-        steps(github.handle(&rerun(Some("claude-mesh")), now())),
+        steps(github.handle(&rerun(Some("claude-mesh")))),
         [
             "0ms claude-mesh ci Running",
             "0ms event: #39 re-run started",
@@ -161,24 +161,21 @@ fn github_reruns_ci_and_reports_it_in_the_project() {
             "4000ms event: #39 cargo test passed",
         ]
     );
-    let again = steps(github.handle(&rerun(Some("airshell")), now()));
+    let again = steps(github.handle(&rerun(Some("airshell"))));
     assert_eq!(again[1], "0ms event: #40 re-run started", "runs count up");
 }
 
 #[test]
 fn connectors_ignore_what_isnt_theirs() {
     let mut github = MockGithub::default();
-    assert!(github.handle(&rerun(None), now()).is_empty(), "no project");
+    assert!(github.handle(&rerun(None)).is_empty(), "no project");
     let post = Command::Post {
         about: About::Project(ProjectId::new("airshell")),
         text: "hi".into(),
     };
-    assert!(
-        github.handle(&post, now()).is_empty(),
-        "posts are the chat's"
-    );
+    assert!(github.handle(&post).is_empty(), "posts are the chat's");
     let mut chat = Responder::new(fixtures::me(), &fixtures::events(now()));
-    assert!(chat.handle(&rerun(Some("airshell")), now()).is_empty());
+    assert!(chat.handle(&rerun(Some("airshell"))).is_empty());
 }
 
 #[test]
@@ -189,7 +186,7 @@ fn one_stamper_numbers_every_connectors_posts_in_delivery_order() {
         .max();
     let mut stamper = Stamper::after(last.clone());
     let chat = in_project("@liet go");
-    let ci = MockGithub::default().handle(&rerun(Some("ground-control")), now());
+    let ci = MockGithub::default().handle(&rerun(Some("ground-control")));
     let mut delivered: Vec<Timed> = chat.into_iter().chain(ci).collect();
     delivered.sort_by_key(|t| t.after);
     let ids: Vec<MessageId> = delivered
@@ -205,4 +202,36 @@ fn one_stamper_numbers_every_connectors_posts_in_delivery_order() {
         .collect();
     assert_eq!(ids, expected, "one sequence, no gaps, no collisions");
     assert_eq!(ids.len(), 4, "post, CI start, Liet's reply, CI result");
+}
+
+#[test]
+fn actions_come_from_the_enum_with_the_connector_name_in_front() {
+    let specs = MockGithub::default().actions();
+    let ids: Vec<String> = specs.iter().map(|s| s.id.to_string()).collect();
+    assert_eq!(ids, ["github.ci.rerun"]);
+    assert_eq!(specs[0].command.as_deref(), Some("gh rerun"));
+    assert_eq!(specs[0].keys.as_deref(), Some("g a r"));
+    let chat = Responder::new(fixtures::me(), &fixtures::events(now()));
+    assert!(chat.actions().is_empty(), "the chat offers none");
+}
+
+#[test]
+fn ids_of_other_connectors_or_unknown_actions_are_ignored() {
+    let invoke = |id: &str| Command::Invoke {
+        action: ActionId::new(id),
+        context: Context {
+            project: Some(ProjectId::new("airshell")),
+            args: String::new(),
+        },
+    };
+    let mut github = MockGithub::default();
+    for id in [
+        "linear.ci.rerun",
+        "github.ci.nope",
+        "githubx.ci.rerun",
+        "github",
+    ] {
+        assert!(github.handle(&invoke(id)).is_empty(), "{id}");
+    }
+    assert!(!github.handle(&invoke("github.ci.rerun")).is_empty());
 }

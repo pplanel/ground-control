@@ -772,6 +772,7 @@ dependencies = [
  "gc-domain",
  "jiff",
  "pretty_assertions",
+ "strum",
  "textwrap",
 ]
 
