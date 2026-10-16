@@ -1,8 +1,9 @@
 //! The mock's GitHub: CI runs that can be started again.
 
 use gc_domain::action::{Context, Scope};
-use gc_domain::form::Field;
-use gc_domain::id::ProjectId;
+use gc_domain::event::DomainEvent;
+use gc_domain::form::{Answers, Field, FormSpec, Question};
+use gc_domain::id::{ProjectId, QuestionId};
 use gc_domain::message::{About, Content, Event, Level, Source};
 use gc_domain::signal::{Subject, SubjectKind, Tone, Value};
 use gc_domain::tab::Row;
@@ -187,7 +188,7 @@ impl MockGithub {
                 level: Level::Info,
             }),
         };
-        vec![
+        let mut timeline = vec![
             Timed::new(
                 SignedDuration::ZERO,
                 event(format!("#{run} {workflow} on {branch} started{dry}")),
@@ -196,7 +197,26 @@ impl MockGithub {
                 RUN_TIME,
                 event(format!("#{run} {workflow} on {branch} passed{dry}")),
             ),
-        ]
+        ];
+        // A real release asks before it goes out.
+        if workflow == "release.yml" && dry.is_empty() {
+            let question = Question {
+                id: QuestionId::new(format!("github.deploy-{run}-{project}")),
+                connector: "github".into(),
+                title: format!("Deploy {project} #{run} to production?"),
+                form: FormSpec {
+                    fields: vec![
+                        Field::choice("deploy", "Deploy", &["now", "hold"]),
+                        Field::text("note", "Note", "", false),
+                    ],
+                },
+            };
+            timeline.push(Timed::new(
+                RUN_TIME,
+                Emit::Event(DomainEvent::Asked(question)),
+            ));
+        }
+        timeline
     }
 
     /// A run of `project`'s CI, from start to finish.
@@ -259,6 +279,38 @@ impl Connector for MockGithub {
                 out.emit(emit).await;
             }
         }
+    }
+
+    /// A deploy question answered: deployed or held, said in the project's
+    /// room.
+    async fn answered(&mut self, question: QuestionId, answers: Answers, out: &Outbox) {
+        let id = question.to_string();
+        let Some(rest) = id.strip_prefix("github.deploy-") else {
+            return;
+        };
+        let Some((run, project)) = rest.split_once('-') else {
+            return;
+        };
+        let note = answers
+            .get("note")
+            .filter(|n| !n.is_empty())
+            .map(|n| format!(": {n}"))
+            .unwrap_or_default();
+        let text = match answers.get("deploy").map(String::as_str) {
+            Some("now") => format!("#{run} deployed to production{note}"),
+            _ => format!("#{run} held, not deployed{note}"),
+        };
+        out.emit(Emit::Event(DomainEvent::Answered { question }))
+            .await;
+        out.emit(Emit::Post {
+            about: About::Project(ProjectId::new(project)),
+            content: Content::Event(Event {
+                source: Source::Ci,
+                text,
+                level: Level::Info,
+            }),
+        })
+        .await;
     }
 
     async fn invoke(&mut self, action: Github, context: Context, out: &Outbox) {

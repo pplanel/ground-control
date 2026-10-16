@@ -59,11 +59,13 @@ pub enum Intent {
     Switch,
     /// Show or hide what the app counts about itself.
     Metrics,
+    /// Answer the oldest question a connector asked.
+    Answer,
 }
 
 impl Intent {
     /// Every intent, in the order help lists them.
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 23] = [
         Self::Down,
         Self::Up,
         Self::Top,
@@ -86,6 +88,7 @@ impl Intent {
         Self::PreviousTab,
         Self::Switch,
         Self::Metrics,
+        Self::Answer,
     ];
 
     /// Its action's name, `core.` and what it does.
@@ -120,6 +123,7 @@ impl Intent {
             Self::PreviousTab => "tab.previous",
             Self::Switch => "switch",
             Self::Metrics => "metrics",
+            Self::Answer => "answer",
         };
         ActionId::new(format!("core.{name}"))
     }

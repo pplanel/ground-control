@@ -108,6 +108,12 @@ fn step_model(model: &mut Model, msg: Msg) -> Vec<Effect> {
         }
         Msg::Domain(event) => {
             model.metrics.event(&event);
+            if let DomainEvent::Asked(question) = &event {
+                model.status = Some(Status::Info(format!(
+                    "{} asks: {} · A to answer",
+                    question.connector, question.title
+                )));
+            }
             let arrived = match &event {
                 DomainEvent::Posted(message) => Some(message.clone()),
                 _ => None,
@@ -319,6 +325,14 @@ fn act(model: &mut Model, intent: Intent, origin: Origin) -> Vec<Effect> {
         Intent::Approve => return decide(model, Decision::Approve, origin),
         Intent::Deny => return decide(model, Decision::Deny, origin),
         Intent::Metrics => model.metrics_open = !model.metrics_open,
+        Intent::Answer => match model.world.questions().next() {
+            Some(question) => {
+                model.status = None;
+                model.mode = Mode::Normal;
+                model.form = Some(OpenForm::question(question));
+            }
+            None => model.status = Some(Status::Info("no questions waiting".into())),
+        },
         Intent::Back if model.metrics_open => model.metrics_open = false,
         Intent::Switch => {
             model.status = None;

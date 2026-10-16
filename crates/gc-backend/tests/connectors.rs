@@ -89,6 +89,8 @@ fn show(emit: Emit) -> String {
         | Emit::Event(DomainEvent::Table {
             subject, tab, rows, ..
         }) => format!("{subject:?} {tab} {} rows", rows.len()),
+        Emit::Event(DomainEvent::Asked(q)) => format!("asks {}: {}", q.id, q.title),
+        Emit::Event(DomainEvent::Answered { question }) => format!("answered {question}"),
         Emit::Event(DomainEvent::Snapshot(_)) => "snapshot".into(),
         Emit::Event(other) => format!("{other:?}"),
     }
@@ -523,5 +525,57 @@ async fn a_workflow_runs_with_the_forms_answers() {
             "0ms event: #39 release.yml on dev started (dry run)",
             "4000ms event: #39 release.yml on dev passed (dry run)",
         ]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_real_release_asks_to_deploy_and_the_answer_goes_back_to_github_only() {
+    let (out, mut seen) = Outbox::channel(64);
+    let github = spawn(MockGithub::default(), out.clone());
+    let linear = spawn(MockLinear::default(), out);
+    let start = Instant::now();
+    let answers = [
+        ("workflow", "release.yml"),
+        ("branch", "main"),
+        ("dry_run", "false"),
+    ]
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .into_iter()
+    .collect();
+    github.send(Command::Invoke {
+        action: ActionId::new("github.workflow.run"),
+        context: Context {
+            project: Some(ProjectId::new("airshell")),
+            args: String::new(),
+            answers,
+        },
+    });
+    let asked: Vec<String> = record(&mut seen, start)
+        .await
+        .into_iter()
+        .filter(|s| s.contains("asks"))
+        .collect();
+    assert_eq!(
+        asked,
+        ["4000ms asks github.deploy-39-airshell: Deploy airshell #39 to production?"]
+    );
+    let answer = Command::Answer {
+        question: gc_backend::domain::id::QuestionId::new("github.deploy-39-airshell"),
+        connector: "github".into(),
+        answers: [("deploy", "now"), ("note", "ship it")]
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .into_iter()
+            .collect(),
+    };
+    linear.send(answer.clone());
+    github.send(answer);
+    let start = Instant::now();
+    assert_eq!(
+        record(&mut seen, start).await,
+        [
+            "0ms answered github.deploy-39-airshell",
+            "0ms event: #39 deployed to production: ship it",
+        ],
+        "linear ignores what github asked"
     );
 }

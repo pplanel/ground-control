@@ -53,24 +53,39 @@ impl Widget for KeyHelp<'_> {
         let theme = self.theme;
         let keys_width = self.rows.iter().map(|r| r.keys.width()).max().unwrap_or(0);
         let text_width = self.rows.iter().map(|r| r.text.width()).max().unwrap_or(0);
-        // Two columns with a gap, plus border and padding on each side.
-        let width = (keys_width + 2 + text_width + 6) as u16;
-        let height = self.rows.len() as u16 + 4;
-        let [column] = Layout::horizontal([Constraint::Length(width)])
+        let column_width = keys_width + 2 + text_width;
+        // Border and padding: 4 lines, 6 columns. When the rows don't fit
+        // the screen's height, they flow into a second column.
+        let fits = self.rows.len() + 4 <= usize::from(area.height);
+        let columns = if fits { 1 } else { 2 };
+        let per_column = self.rows.len().div_ceil(columns);
+        let width = (column_width * columns + 4 * (columns - 1) + 6) as u16;
+        let height = per_column as u16 + 4;
+        let [column] = Layout::horizontal([Constraint::Length(width.min(area.width))])
             .flex(Flex::Center)
             .areas(area);
-        let [boxed] = Layout::vertical([Constraint::Length(height)])
+        let [boxed] = Layout::vertical([Constraint::Length(height.min(area.height))])
             .flex(Flex::Center)
             .areas(column);
 
-        let lines: Vec<Line> = self
-            .rows
-            .iter()
-            .map(|row| {
-                Line::from(vec![
-                    Span::styled(format!("{:<keys_width$}  ", row.keys), theme.text_strong),
-                    Span::styled(row.text.as_str(), theme.text),
-                ])
+        let row = |r: &HelpRow| {
+            vec![
+                Span::styled(format!("{:<keys_width$}  ", r.keys), theme.text_strong),
+                Span::styled(format!("{:<text_width$}", r.text), theme.text),
+            ]
+        };
+        let lines: Vec<Line> = (0..per_column)
+            .map(|i| {
+                let mut spans = Vec::new();
+                for c in 0..columns {
+                    if let Some(r) = self.rows.get(c * per_column + i) {
+                        if c > 0 {
+                            spans.push(Span::raw("    "));
+                        }
+                        spans.extend(row(r));
+                    }
+                }
+                Line::from(spans)
             })
             .collect();
         let block = Block::bordered()

@@ -1,14 +1,15 @@
 //! A connector's form, while it is open over the screen.
 //!
-//! An action that declares a form asks it before it runs: the app shows
-//! the fields in its own popup, and Enter sends the action with the
-//! answers. Keys: Tab and the arrows move between fields; Left and Right
+//! An action that declares a form asks it before it runs, and a connector
+//! may ask a question while it works: either way the app shows the fields
+//! in its own popup, and Enter sends the action, or the answer, with
+//! them. Keys: Tab and the arrows move between fields; Left and Right
 //! pick a choice; Space flips a toggle; typing edits text; Esc cancels.
 
 use gc_domain::Command;
 use gc_domain::action::Context;
-use gc_domain::form::{Answers, Field, FieldKind, FormSpec};
-use gc_domain::id::{ActionId, ProjectId};
+use gc_domain::form::{Answers, Field, FieldKind, FormSpec, Question};
+use gc_domain::id::{ActionId, ProjectId, QuestionId};
 use gc_ui::form::{FormRow, FormValue};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
@@ -16,14 +17,27 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 /// far.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct OpenForm {
-    pub(crate) action: ActionId,
+    /// What the answers go to.
+    target: Target,
+    /// The form's title: the action's summary, or the question.
     pub(crate) summary: String,
-    project: Option<ProjectId>,
-    args: String,
     pub(crate) fields: Vec<Field>,
     pub(crate) answers: Vec<Answer>,
     pub(crate) focus: usize,
     pub(crate) error: Option<String>,
+}
+
+/// What a form's answers go to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Target {
+    /// An action that asks before it runs.
+    Action {
+        action: ActionId,
+        project: Option<ProjectId>,
+        args: String,
+    },
+    /// A question a connector asked while it works.
+    Question { id: QuestionId, connector: String },
 }
 
 /// One field's answer so far.
@@ -43,6 +57,24 @@ impl OpenForm {
         project: Option<ProjectId>,
         args: String,
     ) -> Self {
+        let target = Target::Action {
+            action,
+            project,
+            args,
+        };
+        Self::open(target, summary, spec)
+    }
+
+    /// `question`'s form, every field at its default.
+    pub(crate) fn question(question: &Question) -> Self {
+        let target = Target::Question {
+            id: question.id.clone(),
+            connector: question.connector.clone(),
+        };
+        Self::open(target, question.title.clone(), question.form.clone())
+    }
+
+    fn open(target: Target, summary: String, spec: FormSpec) -> Self {
         let answers = spec
             .fields
             .iter()
@@ -53,10 +85,8 @@ impl OpenForm {
             })
             .collect();
         Self {
-            action,
+            target,
             summary,
-            project,
-            args,
             fields: spec.fields,
             answers,
             focus: 0,
@@ -101,11 +131,22 @@ pub(crate) fn key(open: &mut Option<OpenForm>, key: KeyEvent) -> Option<Command>
         KeyCode::Enter => match form.answers() {
             Ok(answers) => {
                 let form = open.take()?;
-                return Some(Command::Invoke {
-                    action: form.action,
-                    context: Context {
-                        project: form.project,
-                        args: form.args,
+                return Some(match form.target {
+                    Target::Action {
+                        action,
+                        project,
+                        args,
+                    } => Command::Invoke {
+                        action,
+                        context: Context {
+                            project,
+                            args,
+                            answers,
+                        },
+                    },
+                    Target::Question { id, connector } => Command::Answer {
+                        question: id,
+                        connector,
                         answers,
                     },
                 });

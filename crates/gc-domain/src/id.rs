@@ -63,6 +63,12 @@ id! {
     TabId(String)
 }
 
+id! {
+    /// A question a connector asks, named `connector.thing`, such as
+    /// `github.deploy-39`: unique across connectors.
+    QuestionId(String)
+}
+
 impl MessageId {
     /// The id after this one. Provisional, like the single sequence it
     /// assumes (see the crate's draft notes).

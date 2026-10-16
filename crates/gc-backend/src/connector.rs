@@ -87,8 +87,8 @@ use std::time::Duration;
 use gc_domain::action::{ActionSpec, Capabilities, Context, Scope};
 use gc_domain::command::Command;
 use gc_domain::event::DomainEvent;
-use gc_domain::form::{Field, FormSpec};
-use gc_domain::id::{ActionId, MemberId, MessageId, PermissionId, SignalId, TabId};
+use gc_domain::form::{Answers, Field, FormSpec};
+use gc_domain::id::{ActionId, MemberId, MessageId, PermissionId, QuestionId, SignalId, TabId};
 use gc_domain::member::Presence;
 use gc_domain::message::{About, Content, Decision, Message};
 use gc_domain::plug::Plug;
@@ -299,6 +299,20 @@ pub trait Connector: Send + 'static {
     /// the connector: it takes what it needs along. By default, nothing.
     fn watch(&mut self, out: Outbox) -> impl Future<Output = ()> + Send + 'static {
         drop(out);
+        async {}
+    }
+
+    /// The answer to a question this connector asked (with
+    /// [`DomainEvent::Asked`]); it should report the question
+    /// [`DomainEvent::Answered`] and whatever follows. Connectors that
+    /// never ask keep this default, which does nothing.
+    fn answered(
+        &mut self,
+        question: QuestionId,
+        answers: Answers,
+        out: &Outbox,
+    ) -> impl Future<Output = ()> + Send {
+        let _ = (question, answers, out);
         async {}
     }
 }
@@ -613,6 +627,14 @@ fn run<A: Actor>(mut actor: A, plug: Plug, out: Outbox) -> Plugged {
                     permission,
                     decision,
                 } => actor.resolve(permission, decision, &out).await,
+                Command::Answer {
+                    question,
+                    connector,
+                    answers,
+                } if format!("{connector}.") == prefix => {
+                    actor.connector().answered(question, answers, &out).await;
+                }
+                Command::Answer { .. } => {}
                 Command::Invoke { action, context } => {
                     let parsed = action
                         .to_string()

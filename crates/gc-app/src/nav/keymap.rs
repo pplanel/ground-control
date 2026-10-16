@@ -242,6 +242,12 @@ impl Keymap {
                     "find a room",
                     Some("rooms"),
                 ),
+                bind(
+                    vec![vec![key!(shift - a)]],
+                    Intent::Answer,
+                    "answer a connector's question",
+                    None,
+                ),
                 bind(vec![vec![key!('?')]], Intent::Help, "keys", Some("keys")),
             ],
         }

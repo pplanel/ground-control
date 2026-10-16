@@ -17,7 +17,9 @@
 //! - permission decisions are kept by request, so a decision that
 //!   arrives before its request still applies; of two conflicting
 //!   decisions, Deny wins;
-//! - memberships only grow, and read markers only move forward.
+//! - memberships only grow, and read markers only move forward;
+//! - questions are kept by id, and an answer closes one even if it
+//!   arrives first.
 //!
 //! Nothing is ever removed: there are no deletions yet.
 
@@ -26,8 +28,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use jiff::Timestamp;
 
 use crate::event::DomainEvent;
+use crate::form::Question;
 use crate::host::Host;
-use crate::id::{HostId, MemberId, MessageId, PermissionId, ProjectId, SignalId, TabId};
+use crate::id::{
+    HostId, MemberId, MessageId, PermissionId, ProjectId, QuestionId, SignalId, TabId,
+};
 use crate::member::{Member, Presence};
 use crate::message::{About, Content, Decision, Message, PermissionRequest, PermissionState};
 use crate::project::Project;
@@ -72,6 +77,8 @@ pub struct World {
     joined: BTreeMap<ProjectId, BTreeSet<MemberId>>,
     messages: BTreeMap<MessageId, Message>,
     decisions: BTreeMap<PermissionId, Decision>,
+    questions: BTreeMap<QuestionId, Question>,
+    answered: BTreeSet<QuestionId>,
     read: BTreeMap<(MemberId, Room), MessageId>,
     /// Members as shown: with their latest presence.
     shown_members: BTreeMap<MemberId, Member>,
@@ -153,6 +160,14 @@ impl World {
                 member,
                 up_to,
             } => self.read(room, member, up_to),
+            DomainEvent::Asked(question) => {
+                self.questions
+                    .entry(question.id.clone())
+                    .or_insert(question);
+            }
+            DomainEvent::Answered { question } => {
+                self.answered.insert(question);
+            }
         }
     }
 
@@ -186,6 +201,10 @@ impl World {
         for (permission, decision) in other.decisions {
             self.decide(permission, decision);
         }
+        for (id, question) in other.questions {
+            self.questions.entry(id).or_insert(question);
+        }
+        self.answered.extend(other.answered);
         for ((member, room), up_to) in other.read {
             self.read(room, member, up_to);
         }
@@ -262,6 +281,14 @@ impl World {
         self.tables
             .get(&(subject.clone(), tab.clone()))
             .map(|latest| latest.value.as_slice())
+    }
+
+    /// Questions from connectors not answered yet, oldest id first. An
+    /// answer that arrives before its question still closes it.
+    pub fn questions(&self) -> impl Iterator<Item = &Question> {
+        self.questions
+            .values()
+            .filter(|q| !self.answered.contains(&q.id))
     }
 
     /// All machines, by id.

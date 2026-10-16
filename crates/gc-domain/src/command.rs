@@ -9,7 +9,8 @@
 //! [`DomainEvent`]: crate::event::DomainEvent
 
 use crate::action::Context;
-use crate::id::{ActionId, PermissionId};
+use crate::form::Answers;
+use crate::id::{ActionId, PermissionId, QuestionId};
 use crate::message::{About, Decision};
 
 /// Something to do on behalf of the person using the app. Who that is is
@@ -32,6 +33,15 @@ pub enum Command {
         permission: PermissionId,
         /// Approve or deny.
         decision: Decision,
+    },
+    /// Answer a connector's question; it goes to the connector that asked.
+    Answer {
+        /// The question.
+        question: QuestionId,
+        /// The connector that asked.
+        connector: String,
+        /// The answers to its form.
+        answers: Answers,
     },
     /// Run a connector's action, from its key or its `/command`.
     Invoke {

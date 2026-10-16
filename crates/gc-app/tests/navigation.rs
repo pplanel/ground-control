@@ -1138,3 +1138,53 @@ fn form_120x36() {
     send(&mut m, "/gh run");
     insta::assert_snapshot!(render(&m, 120, 36));
 }
+
+fn deploy_question() -> gc_backend::domain::form::Question {
+    use gc_backend::domain::form::{Field, FormSpec, Question};
+    Question {
+        id: gc_backend::domain::id::QuestionId::new("github.deploy-39-airshell"),
+        connector: "github".into(),
+        title: "Deploy airshell #39 to production?".into(),
+        form: FormSpec {
+            fields: vec![Field::choice("deploy", "Deploy", &["now", "hold"])],
+        },
+    }
+}
+
+#[test]
+fn a_question_says_so_and_a_opens_it_and_enter_answers_the_connector() {
+    let mut m = lobby(120, 36);
+    update(&mut m, Msg::Domain(DomainEvent::Asked(deploy_question())));
+    assert_eq!(
+        m.status(),
+        Some(&gc_app::Status::Info(
+            "github asks: Deploy airshell #39 to production? · A to answer".into()
+        ))
+    );
+    press(&mut m, "A");
+    assert!(m.form_open());
+    key_code(&mut m, KeyCode::Right);
+    let effects = update(&mut m, Msg::Key(KeyEvent::from(KeyCode::Enter)));
+    let Some(Effect::Send(Command::Answer {
+        question,
+        connector,
+        answers,
+    })) = effects.first()
+    else {
+        panic!("expected an answer, got {effects:?}");
+    };
+    assert_eq!(question.to_string(), "github.deploy-39-airshell");
+    assert_eq!(connector, "github");
+    assert_eq!(answers.get("deploy").map(String::as_str), Some("hold"));
+}
+
+#[test]
+fn with_no_question_waiting_a_says_so() {
+    let mut m = lobby(120, 36);
+    press(&mut m, "A");
+    assert!(!m.form_open());
+    assert_eq!(
+        m.status(),
+        Some(&gc_app::Status::Info("no questions waiting".into()))
+    );
+}

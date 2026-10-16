@@ -8,8 +8,9 @@
 
 use jiff::Timestamp;
 
+use crate::form::Question;
 use crate::host::Host;
-use crate::id::{MemberId, MessageId, PermissionId, ProjectId, SignalId, TabId};
+use crate::id::{MemberId, MessageId, PermissionId, ProjectId, QuestionId, SignalId, TabId};
 use crate::member::{Member, Presence};
 use crate::message::{Decision, Message};
 use crate::project::Project;
@@ -91,6 +92,13 @@ pub enum DomainEvent {
         permission: PermissionId,
         /// The decision.
         decision: Decision,
+    },
+    /// A connector asks something and waits for the answer.
+    Asked(Question),
+    /// A question was answered (or dropped by the connector that asked).
+    Answered {
+        /// The question.
+        question: QuestionId,
     },
     /// A member has seen a room up to a message.
     Read {

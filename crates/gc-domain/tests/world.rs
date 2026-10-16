@@ -446,3 +446,26 @@ proptest! {
         prop_assert_eq!(world(shuffled), world(many_events()));
     }
 }
+
+fn question(id: &str) -> gc_domain::form::Question {
+    gc_domain::form::Question {
+        id: gc_domain::id::QuestionId::new(id),
+        connector: "github".into(),
+        title: "Deploy?".into(),
+        form: gc_domain::form::FormSpec::default(),
+    }
+}
+
+#[test]
+fn questions_wait_until_answered_even_when_the_answer_comes_first() {
+    let answered = DomainEvent::Answered {
+        question: gc_domain::id::QuestionId::new("github.a"),
+    };
+    let w = world([
+        answered,
+        DomainEvent::Asked(question("github.a")),
+        DomainEvent::Asked(question("github.b")),
+    ]);
+    let waiting: Vec<String> = w.questions().map(|q| q.id.to_string()).collect();
+    assert_eq!(waiting, ["github.b"]);
+}

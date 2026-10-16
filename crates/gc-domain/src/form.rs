@@ -8,6 +8,8 @@
 
 use std::collections::BTreeMap;
 
+use crate::id::QuestionId;
+
 /// What an action asks, in order.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct FormSpec {
@@ -87,4 +89,18 @@ impl Field {
             kind: FieldKind::Toggle { default },
         }
     }
+}
+
+/// A question a connector asks while it works, waiting for an answer:
+/// a title and a form.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Question {
+    /// Its id; the answer goes back with it.
+    pub id: QuestionId,
+    /// The connector asking, which gets the answer.
+    pub connector: String,
+    /// What it asks, in a line, such as `Deploy release.yml to production?`.
+    pub title: String,
+    /// What it needs to know.
+    pub form: FormSpec,
 }
