@@ -141,7 +141,13 @@ impl<'a> Feed<'a> {
             .min(ROOM_COLUMN_MAX)
     }
 
-    fn item(&self, row: &FeedRow, width: usize, room_column: usize) -> ListItem<'static> {
+    fn item(
+        &self,
+        row: &FeedRow,
+        width: usize,
+        room_column: usize,
+        height: usize,
+    ) -> ListItem<'static> {
         let theme = self.theme;
         let mut prefix = vec![Span::styled(format!("{:>3} ", row.time), theme.text_subtle)];
         if room_column > 0 {
@@ -162,12 +168,34 @@ impl<'a> Feed<'a> {
             lines.first().cloned().unwrap_or_default(),
             body_style,
         ));
-        let rest = lines.iter().skip(1).map(|line| {
-            Line::from(vec![
-                Span::raw(" ".repeat(indent)),
-                Span::styled(line.clone(), body_style),
-            ])
-        });
+        // A row taller than the feed can't be drawn at all, and would blank
+        // the feed when it scrolls into view: it shows what fits, and says
+        // how much more there is.
+        let fits = height.saturating_sub(2).max(1);
+        let cut = lines.len() > fits;
+        let rest = lines
+            .iter()
+            .skip(1)
+            .take(if cut {
+                fits.saturating_sub(1)
+            } else {
+                usize::MAX
+            })
+            .map(|line| {
+                Line::from(vec![
+                    Span::raw(" ".repeat(indent)),
+                    Span::styled(line.clone(), body_style),
+                ])
+            })
+            .chain(cut.then(|| {
+                Line::from(vec![
+                    Span::raw(" ".repeat(indent)),
+                    Span::styled(
+                        format!("… {} more lines", lines.len() - fits),
+                        theme.text_subtle,
+                    ),
+                ])
+            }));
         // A request waiting is a card: it says how to answer it.
         let keys = matches!(
             row.line,
@@ -242,7 +270,7 @@ impl Widget for Feed<'_> {
             .rows
             .iter()
             .rev()
-            .map(|row| self.item(row, width, room_column))
+            .map(|row| self.item(row, width, room_column, area.height as usize))
             .collect();
         let selected = self.selected.map(|i| self.rows.len().saturating_sub(1 + i));
         let highlight = if self.focused {
@@ -259,5 +287,72 @@ impl Widget for Feed<'_> {
             buf,
             &mut ListState::default().with_selected(selected),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    fn chat(text: &str) -> FeedRow {
+        FeedRow {
+            time: "now".into(),
+            room: None,
+            line: FeedLine::Chat {
+                author: Author {
+                    name: "claude".into(),
+                    kind: AuthorKind::Agent,
+                },
+                text: text.into(),
+            },
+        }
+    }
+
+    /// What a feed of `rows` shows in `width` × `height` with `selected`.
+    fn shown(rows: &[FeedRow], selected: Option<usize>, width: u16, height: u16) -> String {
+        let theme = Theme::default();
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal
+            .draw(|f| {
+                f.render_widget(
+                    Feed::new(rows, &theme).selected(selected).focused(true),
+                    f.area(),
+                )
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        (0..height)
+            .map(|y| {
+                (0..width)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn the_selected_row_is_always_on_screen() {
+        let long = "palavra ".repeat(60);
+        let mut rows: Vec<FeedRow> = (0..20).map(|i| chat(&format!("msg {i}"))).collect();
+        rows.insert(5, chat(&format!("LONGA {long}")));
+        rows.push(chat(&format!("ULTIMA {long}")));
+        for selected in [0, 4, 5, 6, 12, rows.len() - 1] {
+            let screen = shown(&rows, Some(selected), 40, 10);
+            let want = match &rows[selected].line {
+                FeedLine::Chat { text, .. } => text
+                    .split_whitespace()
+                    .take(2)
+                    .collect::<Vec<_>>()
+                    .join(" "),
+                _ => unreachable!(),
+            };
+            assert!(
+                screen.contains(&want),
+                "row {selected} ({want:?}) not shown:\n{screen}"
+            );
+        }
     }
 }

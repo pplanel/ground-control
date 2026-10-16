@@ -57,6 +57,10 @@ pub fn command() -> Vec<String> {
         "--include-partial-messages",
         "--permission-prompt-tool",
         "stdio",
+        // Whatever the config's default, you decide: nothing runs that
+        // would ask without asking here.
+        "--permission-mode",
+        "default",
     ]
     .map(str::to_string)
     .to_vec()
