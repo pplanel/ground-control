@@ -85,7 +85,7 @@ fn render_feed(model: &Model, frame: &mut Frame, area: Rect) {
     let theme = &model.theme;
     let rows = present::lobby_feed(&model.world, &model.me, model.now);
     let selected = model.selected_message.as_ref().and_then(|id| {
-        present::message_order(&model.world)
+        present::message_order(&model.world, None)
             .iter()
             .position(|m| m == id)
     });

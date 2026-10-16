@@ -20,10 +20,11 @@ mod lobby;
 mod model;
 pub mod nav;
 mod present;
+mod room;
 mod update;
 mod view;
 
 pub use command::{ExCommand, ExError};
-pub use model::{Mode, Model, Status};
+pub use model::{Mode, Model, Screen, Status};
 pub use update::{Effect, Msg, update};
 pub use view::view;

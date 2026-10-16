@@ -2,11 +2,12 @@
 
 use crokey::KeyCombination;
 use gc_domain::DomainEvent;
+use gc_domain::room::Room;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Rect;
 
 use crate::command::ExCommand;
-use crate::model::{Mode, Model, Status};
+use crate::model::{Mode, Model, Screen, Status};
 use crate::nav::{Direction, Intent, Panel, Resolution, step};
 use crate::present;
 
@@ -61,7 +62,7 @@ pub fn update(model: &mut Model, msg: Msg) -> Vec<Effect> {
             }
         },
         Msg::Resize { width, height } => {
-            model.screen = Rect::new(0, 0, width, height);
+            model.terminal = Rect::new(0, 0, width, height);
             vec![]
         }
         Msg::Domain(event) => {
@@ -109,22 +110,69 @@ fn act(model: &mut Model, intent: Intent) -> Vec<Effect> {
                 None => return vec![Effect::FocusPane(direction)],
             }
         }
-        Intent::Down | Intent::Up | Intent::Top | Intent::Bottom => match model.focus() {
-            Panel::Navigator => {
-                let rooms = present::room_order(&model.world, &model.me);
-                model.selected_room = step(&rooms, model.selected_room.as_ref(), intent);
-            }
-            Panel::Feed => {
-                let messages = present::message_order(&model.world);
-                model.selected_message = step(&messages, model.selected_message.as_ref(), intent);
-            }
-        },
+        Intent::Down | Intent::Up | Intent::Top | Intent::Bottom => move_selection(model, intent),
         Intent::Help => model.help = !model.help,
-        Intent::Back => model.help = false,
-        // Opening a room arrives with the room screen (HGR-220).
-        Intent::Open => {}
+        Intent::Back if model.help => model.help = false,
+        Intent::Back => {
+            if let Screen::Room(room) = std::mem::take(&mut model.screen) {
+                // Back where you came from, with the room still selected.
+                model.selected_room = Some(room);
+                model.focus = Panel::Navigator;
+                model.selected_message = None;
+            }
+        }
+        Intent::Open => {
+            if let (Screen::Lobby, Panel::Navigator, Some(room)) =
+                (&model.screen, model.focus(), model.selected_room.clone())
+            {
+                open_room(model, room);
+            }
+        }
     }
     vec![]
+}
+
+/// Moves the selection of the focused panel.
+fn move_selection(model: &mut Model, intent: Intent) {
+    let room = match &model.screen {
+        Screen::Room(room) => Some(room.clone()),
+        Screen::Lobby => None,
+    };
+    match model.focus() {
+        Panel::Navigator => {
+            let rooms = present::room_order(&model.world, &model.me);
+            model.selected_room = step(&rooms, model.selected_room.as_ref(), intent);
+        }
+        Panel::Members => {
+            if let Some(room) = &room {
+                let members = present::member_order(&model.world, room, &model.me);
+                model.selected_member = step(&members, model.selected_member.as_ref(), intent);
+            }
+        }
+        Panel::Feed => {
+            let messages = present::message_order(&model.world, room.as_ref());
+            model.selected_message = step(&messages, model.selected_message.as_ref(), intent);
+        }
+    }
+}
+
+/// Opens `room`, focused on its feed, and marks what it shows as read.
+fn open_room(model: &mut Model, room: Room) {
+    if let Some(last) = present::message_order(&model.world, Some(&room))
+        .last()
+        .cloned()
+    {
+        // Until commands reach a backend, reading is folded in locally.
+        model.world.apply(DomainEvent::Read {
+            room: room.clone(),
+            member: model.me.clone(),
+            up_to: last,
+        });
+    }
+    model.screen = Screen::Room(room);
+    model.focus = Panel::Feed;
+    model.selected_message = None;
+    model.selected_member = None;
 }
 
 /// How editing the command line ended.

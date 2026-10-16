@@ -1,7 +1,7 @@
 //! Moving around the lobby with the keyboard: sequences, focus, selection.
 
 use gc_app::nav::{Direction, Panel};
-use gc_app::{Effect, Model, Msg, update, view};
+use gc_app::{Effect, Model, Msg, Screen, update, view};
 use gc_backend::domain::DomainEvent;
 use gc_backend::domain::id::{MessageId, ProjectId};
 use gc_backend::domain::room::Room;
@@ -245,4 +245,106 @@ fn ctrl_w_shows_as_pending_until_its_second_key() {
         bottom.trim_end().ends_with("ctrl-w"),
         "bottom line: {bottom:?}"
     );
+}
+
+fn enter(model: &mut Model) -> Vec<Effect> {
+    update(model, Msg::Key(KeyEvent::from(KeyCode::Enter)))
+}
+
+fn esc(model: &mut Model) -> Vec<Effect> {
+    update(model, Msg::Key(KeyEvent::from(KeyCode::Esc)))
+}
+
+/// Selects `room` in the navigator by walking to it.
+fn select(model: &mut Model, room: &Room) {
+    press(model, "gg");
+    for _ in 0..20 {
+        if model.selected_room() == Some(room) {
+            return;
+        }
+        press(model, "j");
+    }
+    panic!("{room:?} not in the navigator");
+}
+
+#[test]
+fn enter_opens_the_selected_room_and_esc_comes_back() {
+    let mut m = lobby(120, 36);
+    select(&mut m, &project("claude-mesh"));
+    enter(&mut m);
+    assert_eq!(m.screen(), &Screen::Room(project("claude-mesh")));
+    assert_eq!(m.focus(), Panel::Feed);
+    esc(&mut m);
+    assert_eq!(m.screen(), &Screen::Lobby);
+    assert_eq!(m.focus(), Panel::Navigator);
+    assert_eq!(
+        m.selected_room(),
+        Some(&project("claude-mesh")),
+        "back on the room you left"
+    );
+}
+
+#[test]
+fn opening_a_room_reads_it_but_not_the_views_that_share_its_messages() {
+    let mut m = lobby(120, 36);
+    let me = fixtures::me();
+    let unread = |m: &Model, room: &Room| m.world().unread(room, &me).count();
+    assert!(unread(&m, &project("claude-mesh")) > 0);
+    let alerts_before = unread(&m, &Room::Alerts);
+
+    select(&mut m, &project("claude-mesh"));
+    enter(&mut m);
+    assert_eq!(unread(&m, &project("claude-mesh")), 0);
+    assert_eq!(
+        unread(&m, &Room::Alerts),
+        alerts_before,
+        "Alerts keeps its own read marker"
+    );
+}
+
+#[test]
+fn members_take_focus_and_walk_with_j_and_k() {
+    let mut m = lobby(120, 36);
+    select(&mut m, &project("ground-control"));
+    enter(&mut m);
+    ctrl(&mut m, 'h');
+    assert_eq!(m.focus(), Panel::Members);
+    press(&mut m, "j");
+    let first = m.selected_member().cloned().expect("a member");
+    assert_eq!(
+        first.to_string(),
+        "coord-ground-control",
+        "coordinators first"
+    );
+    press(&mut m, "G");
+    assert_eq!(
+        m.selected_member().map(ToString::to_string),
+        Some("pedro".into()),
+        "people last"
+    );
+}
+
+#[test]
+fn project_room_120x36() {
+    let mut m = lobby(120, 36);
+    select(&mut m, &project("claude-mesh"));
+    enter(&mut m);
+    insta::assert_snapshot!(render(&m, 120, 36));
+}
+
+#[test]
+fn alerts_room_120x36() {
+    let mut m = lobby(120, 36);
+    select(&mut m, &Room::Alerts);
+    enter(&mut m);
+    insta::assert_snapshot!(render(&m, 120, 36));
+}
+
+#[test]
+fn direct_room_120x36() {
+    let mut m = lobby(120, 36);
+    press(&mut m, "G");
+    enter(&mut m);
+    assert!(matches!(m.screen(), Screen::Room(Room::Direct(_))));
+    insta::assert_snapshot!(render(&m, 120, 36));
 }

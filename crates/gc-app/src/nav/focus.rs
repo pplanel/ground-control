@@ -5,10 +5,12 @@ use super::intent::Direction;
 /// A panel that can take focus.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Panel {
-    /// The column of projects and rooms.
+    /// The lobby's column of projects and rooms.
     #[default]
     Navigator,
-    /// The feed of messages.
+    /// A room's members.
+    Members,
+    /// The feed of messages, in the lobby or a room.
     Feed,
 }
 

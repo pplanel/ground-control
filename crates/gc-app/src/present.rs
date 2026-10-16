@@ -7,16 +7,18 @@
 
 use gc_domain::World;
 use gc_domain::id::{MemberId, MessageId};
-use gc_domain::member::{AgentRole, MemberKind};
+use gc_domain::member::{AgentRole, MemberKind, Presence};
 use gc_domain::message::{About, Content, Message};
 use gc_domain::room::Room;
 use gc_ui::feed::{Author, AuthorKind, FeedLine, FeedRow};
 use gc_ui::help::HelpRow;
 use gc_ui::hints::Hint;
 use gc_ui::hosts::HostRow;
+use gc_ui::members::MemberRow;
 use gc_ui::navigator::{NavEntry, NavSection};
 use gc_ui::projects::ProjectCard;
 use gc_ui::rooms::{RoomKind, RoomRow};
+use gc_ui::state::{StateRow, StateValue};
 use jiff::Timestamp;
 
 use crate::command::ExCommand;
@@ -33,9 +35,10 @@ pub(crate) fn room_order(world: &World, me: &MemberId) -> Vec<Room> {
         .collect()
 }
 
-/// Every message in feed order, oldest first.
-pub(crate) fn message_order(world: &World) -> Vec<MessageId> {
-    sorted_messages(world)
+/// The messages in `room`, or every message for the lobby, in feed order
+/// (oldest first).
+pub(crate) fn message_order(world: &World, room: Option<&Room>) -> Vec<MessageId> {
+    sorted_messages(world, room)
         .into_iter()
         .map(|m| m.id.clone())
         .collect()
@@ -104,14 +107,172 @@ fn entry(world: &World, me: &MemberId, room: &Room) -> NavEntry {
 
 /// Every message merged into one feed, in [`message_order`].
 pub(crate) fn lobby_feed(world: &World, me: &MemberId, now: Timestamp) -> Vec<FeedRow> {
-    sorted_messages(world)
+    feed(world, me, now, None, true)
+}
+
+/// The messages `room` shows, in [`message_order`]. Only a view that mixes
+/// projects, such as Alerts, shows which room each came from.
+pub(crate) fn room_feed(world: &World, me: &MemberId, now: Timestamp, room: &Room) -> Vec<FeedRow> {
+    feed(world, me, now, Some(room), matches!(room, Room::Alerts))
+}
+
+fn feed(
+    world: &World,
+    me: &MemberId,
+    now: Timestamp,
+    room: Option<&Room>,
+    labelled: bool,
+) -> Vec<FeedRow> {
+    sorted_messages(world, room)
         .into_iter()
         .map(|message| FeedRow {
             time: ago(now, message.at),
-            room: Some(label(world, &message.about, me)),
+            room: labelled.then(|| label(world, &message.about, me)),
             line: feed_line(world, &message.content),
         })
         .collect()
+}
+
+/// A room's name: the project, `Alerts`, or `@` and the other member.
+pub(crate) fn room_title(world: &World, room: &Room, me: &MemberId) -> String {
+    match room {
+        Room::Project(project) => project.to_string(),
+        Room::Alerts => "Alerts".into(),
+        Room::Direct(direct) => label(world, &About::Direct(direct.clone()), me),
+    }
+}
+
+/// Who is in `room`, in list order: agents (coordinators first, then the
+/// machines' own agents, then workers), then people. Alerts lists the
+/// agents waiting on a decision; a direct room, its two members.
+pub(crate) fn member_order(world: &World, room: &Room, me: &MemberId) -> Vec<MemberId> {
+    let mut ids: Vec<MemberId> = match room {
+        Room::Project(project) => world.members_of(project).map(|m| m.id.clone()).collect(),
+        Room::Alerts => world
+            .pending(Some(room))
+            .map(|(_, r)| r.from.clone())
+            .collect(),
+        Room::Direct(direct) => direct
+            .other(me)
+            .cloned()
+            .into_iter()
+            .chain([me.clone()])
+            .collect(),
+    };
+    ids.dedup();
+    let rank = |id: &MemberId| match world.member(id).map(|m| &m.kind) {
+        Some(MemberKind::Agent(agent)) => match agent.role {
+            AgentRole::Coordinator => 0,
+            AgentRole::HostAgent => 1,
+            AgentRole::Worker => 2,
+        },
+        Some(MemberKind::Human { .. }) | None => 3,
+    };
+    ids.sort_by_key(|id| (rank(id), id.clone()));
+    ids
+}
+
+/// The members of `room` as the list shows them, in [`member_order`].
+pub(crate) fn room_members(world: &World, room: &Room, me: &MemberId) -> Vec<MemberRow> {
+    member_order(world, room, me)
+        .iter()
+        .map(|id| {
+            let member = world.member(id);
+            let (presence, detail) = match member.map(|m| &m.kind) {
+                Some(MemberKind::Agent(agent)) => {
+                    let role = match agent.role {
+                        AgentRole::Coordinator => "coordinator",
+                        AgentRole::HostAgent => "host agent",
+                        AgentRole::Worker => "worker",
+                    };
+                    (Some(agent.presence), format!("{role} · {}", agent.host))
+                }
+                Some(MemberKind::Human { handle }) => (None, format!("@{handle}")),
+                None => (None, String::new()),
+            };
+            MemberRow {
+                author: author(world, id),
+                presence,
+                detail,
+            }
+        })
+        .collect()
+}
+
+/// What `room` is about, at a glance.
+pub(crate) fn room_state(world: &World, room: &Room, me: &MemberId) -> Vec<StateRow> {
+    let unread = StateRow {
+        label: "unread",
+        value: StateValue::Count {
+            n: world.unread(room, me).count(),
+            attention: false,
+        },
+    };
+    let needs_you = StateRow {
+        label: "needs you",
+        value: StateValue::Count {
+            n: world.pending(Some(room)).count(),
+            attention: true,
+        },
+    };
+    match room {
+        Room::Project(id) => {
+            let project = world.project(id);
+            let branch = project
+                .and_then(|p| p.branch.clone())
+                .unwrap_or_else(|| "none".into());
+            let working = world
+                .members_of(id)
+                .filter_map(|m| m.agent())
+                .filter(|a| a.presence == Presence::Working)
+                .count();
+            vec![
+                StateRow {
+                    label: "branch",
+                    value: StateValue::Text(branch),
+                },
+                StateRow {
+                    label: "ci",
+                    value: StateValue::Ci(project.map(|p| p.ci).unwrap_or_default()),
+                },
+                StateRow {
+                    label: "working",
+                    value: StateValue::Count {
+                        n: working,
+                        attention: false,
+                    },
+                },
+                needs_you,
+                unread,
+            ]
+        }
+        Room::Alerts => vec![
+            needs_you,
+            StateRow {
+                label: "alerts",
+                value: StateValue::Count {
+                    n: world.messages(room).count(),
+                    attention: false,
+                },
+            },
+            unread,
+        ],
+        Room::Direct(direct) => {
+            let other = direct.other(me).and_then(|id| world.member(id));
+            let with = match other.map(|m| &m.kind) {
+                Some(MemberKind::Agent(agent)) => StateValue::Presence(agent.presence),
+                Some(MemberKind::Human { handle }) => StateValue::Text(format!("@{handle}")),
+                None => StateValue::Text("unknown".into()),
+            };
+            vec![
+                StateRow {
+                    label: "with",
+                    value: with,
+                },
+                unread,
+            ]
+        }
+    }
 }
 
 /// The bar's hints: the bindings the table marks for it.
@@ -152,9 +313,12 @@ pub(crate) fn hosts(world: &World) -> Vec<HostRow> {
         .collect()
 }
 
-/// Messages by time, then id.
-fn sorted_messages(world: &World) -> Vec<&Message> {
-    let mut messages: Vec<&Message> = world.all_messages().collect();
+/// Messages in `room` (all of them for `None`), by time, then id.
+fn sorted_messages<'a>(world: &'a World, room: Option<&Room>) -> Vec<&'a Message> {
+    let mut messages: Vec<&Message> = world
+        .all_messages()
+        .filter(|m| room.is_none_or(|r| r.matches(m)))
+        .collect();
     messages.sort_by_key(|m| (m.at, m.id.clone()));
     messages
 }

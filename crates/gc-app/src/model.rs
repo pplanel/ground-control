@@ -11,6 +11,7 @@ use ratatui::layout::Rect;
 
 use crate::lobby::LobbyRegions;
 use crate::nav::{self, Keymap, Panel};
+use crate::room::RoomRegions;
 
 /// Which vim mode the app is in.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -20,6 +21,16 @@ pub enum Mode {
     Normal,
     /// Keys edit the `:` command line; holds what has been typed after `:`.
     Command(String),
+}
+
+/// Which screen is up.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum Screen {
+    /// Every project and room, and the merged feed.
+    #[default]
+    Lobby,
+    /// One room.
+    Room(Room),
 }
 
 /// A one-line message on the bottom line, as vim shows after a command.
@@ -42,10 +53,13 @@ pub struct Model {
     pub(crate) keymap: Keymap,
     /// Keys of a sequence typed so far, such as the first `g` of `gg`.
     pub(crate) pending: Vec<KeyCombination>,
-    pub(crate) screen: Rect,
+    /// The terminal's size.
+    pub(crate) terminal: Rect,
     pub(crate) focus: Panel,
     pub(crate) selected_room: Option<Room>,
     pub(crate) selected_message: Option<MessageId>,
+    pub(crate) selected_member: Option<MemberId>,
+    pub(crate) screen: Screen,
     /// Whether the keys overlay is open.
     pub(crate) help: bool,
 }
@@ -65,10 +79,12 @@ impl Model {
             status: None,
             keymap: Keymap::vim(),
             pending: Vec::new(),
-            screen: Rect::default(),
+            terminal: Rect::default(),
             focus: Panel::default(),
             selected_room: None,
             selected_message: None,
+            selected_member: None,
+            screen: Screen::default(),
             help: false,
         }
     }
@@ -103,6 +119,16 @@ impl Model {
         self.selected_message.as_ref()
     }
 
+    /// The screen that is up.
+    pub fn screen(&self) -> &Screen {
+        &self.screen
+    }
+
+    /// The selected member in a room, if any.
+    pub fn selected_member(&self) -> Option<&MemberId> {
+        self.selected_member.as_ref()
+    }
+
     /// Whether the keys overlay is open.
     pub fn help_open(&self) -> bool {
         self.help
@@ -111,20 +137,21 @@ impl Model {
     /// Where the lobby goes: the screen minus the bottom line.
     pub(crate) fn lobby_area(&self) -> Rect {
         Rect {
-            height: self.screen.height.saturating_sub(1),
-            ..self.screen
+            height: self.terminal.height.saturating_sub(1),
+            ..self.terminal
         }
     }
 
     /// The focusable panels on screen, left to right.
     pub(crate) fn panels(&self) -> nav::Layout {
-        let regions = LobbyRegions::new(self.lobby_area());
-        nav::Layout::new(
-            regions
+        let side = match self.screen {
+            Screen::Lobby => LobbyRegions::new(self.lobby_area())
                 .rooms
-                .map(|_| Panel::Navigator)
-                .into_iter()
-                .chain([Panel::Feed]),
-        )
+                .map(|_| Panel::Navigator),
+            Screen::Room(_) => RoomRegions::new(self.lobby_area())
+                .members
+                .map(|_| Panel::Members),
+        };
+        nav::Layout::new(side.into_iter().chain([Panel::Feed]))
     }
 }

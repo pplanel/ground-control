@@ -9,10 +9,10 @@ use ratatui::widgets::Block;
 use gc_ui::help::KeyHelp;
 use gc_ui::hints::HintBar;
 
-use crate::lobby;
-use crate::model::{Mode, Model, Status};
+use crate::model::{Mode, Model, Screen, Status};
 use crate::nav::sequence_label;
 use crate::present;
+use crate::{lobby, room};
 
 /// Draws the whole screen for `model`.
 pub fn view(model: &Model, frame: &mut Frame) {
@@ -24,10 +24,12 @@ pub fn view(model: &Model, frame: &mut Frame) {
 
     let [main, bottom] =
         Layout::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(frame.area());
-    if model.world.projects().next().is_some() {
-        lobby::render(model, frame, main);
-    } else {
-        empty(model, frame, main);
+    match &model.screen {
+        Screen::Room(room) => room::render(model, room, frame, main),
+        Screen::Lobby if model.world.projects().next().is_some() => {
+            lobby::render(model, frame, main)
+        }
+        Screen::Lobby => empty(model, frame, main),
     }
     bottom_line(model, frame, bottom);
     if model.help {

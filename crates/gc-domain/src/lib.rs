@@ -56,6 +56,11 @@
 //!   and GitHub, to be revised against real data.
 //! - Commands (post, approve, spawn) and the data behind the room tabs are
 //!   still missing.
+//! - Integrations are closed enums here ([`message::Source`]; the room tabs
+//!   to come). They should come from the adapters instead: each plugged
+//!   adapter (git, GitHub, Linear…) brings its events, tabs, commands, key
+//!   bindings and views, and an unplugged one brings none. To shape when
+//!   the backend boundary lands (HGR-223).
 
 pub mod event;
 pub mod host;
