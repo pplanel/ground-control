@@ -68,6 +68,10 @@ pub async fn list() -> Result<()> {
 
 /// `kill`: ends `name`'s program, and with it its holder.
 pub async fn kill(name: &str) -> Result<()> {
+    if !client::socket(&dir()?, name).exists() {
+        println!("{name} isn't running (ground-control terms lists what is)");
+        return Ok(());
+    }
     let (_, mut link) = client::connect(&dir()?, name)
         .await
         .map_err(|e| eyre!("{name}: {e}"))?;
