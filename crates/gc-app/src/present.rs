@@ -11,11 +11,16 @@ use gc_domain::member::{AgentRole, MemberKind};
 use gc_domain::message::{About, Content, Message};
 use gc_domain::room::Room;
 use gc_ui::feed::{Author, AuthorKind, FeedLine, FeedRow};
+use gc_ui::help::HelpRow;
+use gc_ui::hints::Hint;
 use gc_ui::hosts::HostRow;
 use gc_ui::navigator::{NavEntry, NavSection};
 use gc_ui::projects::ProjectCard;
 use gc_ui::rooms::{RoomKind, RoomRow};
 use jiff::Timestamp;
+
+use crate::command::ExCommand;
+use crate::nav::Keymap;
 
 /// Every room in navigator order: projects, then views, then direct
 /// conversations.
@@ -107,6 +112,33 @@ pub(crate) fn lobby_feed(world: &World, me: &MemberId, now: Timestamp) -> Vec<Fe
             line: feed_line(world, &message.content),
         })
         .collect()
+}
+
+/// The bar's hints: the bindings the table marks for it.
+pub(crate) fn hints(keymap: &Keymap) -> Vec<Hint> {
+    keymap
+        .bindings()
+        .iter()
+        .filter_map(|b| {
+            b.hint.map(|label| Hint {
+                keys: b.keys_label(),
+                label,
+            })
+        })
+        .collect()
+}
+
+/// Every binding, then the `:` commands, for the keys overlay.
+pub(crate) fn help(keymap: &Keymap) -> Vec<HelpRow> {
+    let bindings = keymap.bindings().iter().map(|b| HelpRow {
+        keys: b.keys_label(),
+        text: b.help,
+    });
+    let commands = ExCommand::HELP.iter().map(|(keys, text)| HelpRow {
+        keys: (*keys).into(),
+        text,
+    });
+    bindings.chain(commands).collect()
 }
 
 /// The machines, by name.

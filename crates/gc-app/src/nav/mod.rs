@@ -18,5 +18,5 @@ mod select;
 
 pub use focus::{Layout, Panel};
 pub use intent::{Direction, Intent};
-pub use keymap::{Binding, Keymap, Resolution, canonical};
+pub use keymap::{Binding, Keymap, Resolution, canonical, key_label, sequence_label};
 pub use select::step;

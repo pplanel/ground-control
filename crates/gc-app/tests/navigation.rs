@@ -215,3 +215,34 @@ fn the_selection_is_highlighted_only_in_the_focused_panel() {
         "unfocused: no highlight"
     );
 }
+
+#[test]
+fn question_mark_toggles_the_keys_overlay_and_esc_closes_it() {
+    let mut m = lobby(120, 36);
+    press(&mut m, "?");
+    assert!(m.help_open());
+    insta::assert_snapshot!(render(&m, 120, 36));
+    press(&mut m, "?");
+    assert!(!m.help_open());
+    press(&mut m, "?");
+    update(&mut m, Msg::Key(KeyEvent::from(KeyCode::Esc)));
+    assert!(!m.help_open());
+}
+
+#[test]
+fn ctrl_w_shows_as_pending_until_its_second_key() {
+    let mut m = lobby(120, 36);
+    ctrl(&mut m, 'w');
+    let screen = render(&m, 120, 36);
+    let bottom = screen
+        .buffer()
+        .content()
+        .iter()
+        .skip(120 * 35)
+        .map(|c| c.symbol())
+        .collect::<String>();
+    assert!(
+        bottom.trim_end().ends_with("ctrl-w"),
+        "bottom line: {bottom:?}"
+    );
+}

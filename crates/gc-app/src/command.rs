@@ -18,6 +18,9 @@ pub enum ExError {
 }
 
 impl ExCommand {
+    /// The commands as help lists them: how to type each, and what it does.
+    pub const HELP: &[(&str, &str)] = &[(":q", "quit")];
+
     /// Parses a command line, without its leading `:`.
     ///
     /// ```

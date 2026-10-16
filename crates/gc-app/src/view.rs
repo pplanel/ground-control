@@ -6,8 +6,13 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Block;
 
+use gc_ui::help::KeyHelp;
+use gc_ui::hints::HintBar;
+
 use crate::lobby;
 use crate::model::{Mode, Model, Status};
+use crate::nav::sequence_label;
+use crate::present;
 
 /// Draws the whole screen for `model`.
 pub fn view(model: &Model, frame: &mut Frame) {
@@ -25,6 +30,10 @@ pub fn view(model: &Model, frame: &mut Frame) {
         empty(model, frame, main);
     }
     bottom_line(model, frame, bottom);
+    if model.help {
+        let rows = present::help(&model.keymap);
+        frame.render_widget(KeyHelp::new(&rows, theme), frame.area());
+    }
 }
 
 /// Before any project is known: the wordmark and a note, centered.
@@ -62,15 +71,14 @@ fn bottom_line(model: &Model, frame: &mut Frame, area: Rect) {
         }
         // vim's showcmd: the keys of a sequence typed so far.
         (Mode::Normal, _) if !model.pending.is_empty() => {
-            let keys: Vec<String> = model.pending.iter().map(ToString::to_string).collect();
-            Line::styled(keys.join(" "), theme.text_strong).right_aligned()
+            Line::styled(sequence_label(&model.pending), theme.text_strong).right_aligned()
         }
         (Mode::Normal, Some(Status::Error(err))) => Line::styled(err.clone(), theme.error),
-        (Mode::Normal, None) => Line::from(vec![
-            Span::styled(":q", theme.text),
-            Span::styled(" quit", theme.text_subtle),
-        ])
-        .right_aligned(),
+        (Mode::Normal, None) => {
+            let hints = present::hints(&model.keymap);
+            frame.render_widget(HintBar::new(&hints, theme), area);
+            return;
+        }
     };
     frame.render_widget(line, area);
 }

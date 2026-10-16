@@ -5,7 +5,7 @@
 //! Bindings are sequences, as in vim (`gg`, `ctrl-w l`), written with
 //! crokey's `key!`, which checks every key at compile time.
 
-use crokey::{KeyCombination, key};
+use crokey::{KeyCombination, KeyCombinationFormat, key};
 use ratatui::crossterm::event::{KeyCode, KeyModifiers};
 
 use super::intent::{Direction, Intent};
@@ -22,6 +22,49 @@ pub struct Binding {
     pub help: &'static str,
     /// A short label for the hint bar; `None` keeps it out of the bar.
     pub hint: Option<&'static str>,
+}
+
+impl Binding {
+    /// How help writes the keys: each sequence as [`sequence_label`], the
+    /// alternatives joined by `/`, as in `j/Down`.
+    pub fn keys_label(&self) -> String {
+        self.sequences
+            .iter()
+            .map(|s| sequence_label(s))
+            .collect::<Vec<_>>()
+            .join("/")
+    }
+}
+
+/// How a key is written: `ctrl-h`, `G`, `enter`, `esc`. Named keys and
+/// modifiers are lowercase; a single character is the key itself, so a
+/// capital stays capital.
+pub fn key_label(key: KeyCombination) -> String {
+    let format = KeyCombinationFormat::default()
+        .with_lowercase_modifiers()
+        .with_implicit_shift();
+    let label = format.to_string(key);
+    if label.chars().count() > 1 {
+        label.to_lowercase()
+    } else {
+        label
+    }
+}
+
+/// How a sequence is written: plain characters run together, as vim
+/// writes them (`gg`); anything with a modifier is spaced (`ctrl-w l`).
+///
+/// ```
+/// use crokey::key;
+/// use gc_app::nav::sequence_label;
+///
+/// assert_eq!(sequence_label(&[key!(g), key!(g)]), "gg");
+/// assert_eq!(sequence_label(&[key!(ctrl - w), key!(l)]), "ctrl-w l");
+/// ```
+pub fn sequence_label(keys: &[KeyCombination]) -> String {
+    let labels: Vec<String> = keys.iter().copied().map(key_label).collect();
+    let plain = keys.iter().all(|k| k.as_letter().is_some());
+    labels.join(if plain { "" } else { " " })
 }
 
 /// What a sequence of keys amounts to so far.

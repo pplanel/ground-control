@@ -13,6 +13,8 @@
 mod badges;
 pub mod feed;
 pub mod gradient;
+pub mod help;
+pub mod hints;
 pub mod hosts;
 pub mod icons;
 pub mod logo;

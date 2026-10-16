@@ -13,6 +13,18 @@ use crate::theme::Theme;
 
 const RULE: &str = "─";
 
+/// Columns between an entry and the edges of its highlight, on each side.
+const PADDING: usize = 1;
+
+/// `text` with [`PADDING`] columns before every line; the space after comes
+/// from laying the entry out narrower.
+fn padded(text: Text<'static>) -> Text<'static> {
+    Text::from_iter(text.lines.into_iter().map(|mut line| {
+        line.spans.insert(0, Span::raw(" ".repeat(PADDING)));
+        line
+    }))
+}
+
 /// A titled group of entries, such as Projects.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NavSection {
@@ -88,14 +100,17 @@ impl Widget for Navigator<'_> {
             }
             items.push(self.heading(section.title, width));
             for (i, nav) in section.entries.iter().enumerate() {
-                let mut text = match nav {
-                    NavEntry::Project(card) => card.text(width, self.theme),
-                    NavEntry::Room(row) => Text::from(row.line(width, self.theme)),
-                };
-                // Cards breathe: a blank line between them, not after the last.
-                if matches!(nav, NavEntry::Project(_)) && i + 1 < section.entries.len() {
-                    text.lines.push(Line::default());
+                // Cards breathe: a blank line between them, as its own item
+                // so the selection's background doesn't take it in.
+                if matches!(nav, NavEntry::Project(_)) && i > 0 {
+                    items.push(ListItem::new(Line::default()));
                 }
+                let inner = width.saturating_sub(2 * PADDING);
+                let text = match nav {
+                    NavEntry::Project(card) => card.text(inner, self.theme),
+                    NavEntry::Room(row) => Text::from(row.line(inner, self.theme)),
+                };
+                let text = padded(text);
                 if self.selected == Some(entry) {
                     selected_item = Some(items.len());
                 }

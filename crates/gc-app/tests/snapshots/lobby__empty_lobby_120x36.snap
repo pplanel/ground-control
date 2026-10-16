@@ -1,6 +1,6 @@
 ---
 source: crates/gc-app/tests/lobby.rs
-expression: "render(&model(), 120, 36)"
+expression: "render(&empty(), 120, 36)"
 ---
 "                                                                                                                        "
 "                                                                                                                        "
@@ -37,4 +37,4 @@ expression: "render(&model(), 120, 36)"
 "                                                                                                                        "
 "                                                                                                                        "
 "                                                                                                                        "
-"                                                                                                                 :q quit"
+"                                                   j/down move · enter open · ctrl-h/ctrl-w h panes · : command · ? keys"

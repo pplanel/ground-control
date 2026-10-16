@@ -46,6 +46,8 @@ pub struct Model {
     pub(crate) focus: Panel,
     pub(crate) selected_room: Option<Room>,
     pub(crate) selected_message: Option<MessageId>,
+    /// Whether the keys overlay is open.
+    pub(crate) help: bool,
 }
 
 impl Model {
@@ -67,6 +69,7 @@ impl Model {
             focus: Panel::default(),
             selected_room: None,
             selected_message: None,
+            help: false,
         }
     }
 
@@ -98,6 +101,11 @@ impl Model {
     /// The selected message in the feed, if any.
     pub fn selected_message(&self) -> Option<&MessageId> {
         self.selected_message.as_ref()
+    }
+
+    /// Whether the keys overlay is open.
+    pub fn help_open(&self) -> bool {
+        self.help
     }
 
     /// Where the lobby goes: the screen minus the bottom line.

@@ -20,7 +20,7 @@ use crate::theme::Theme;
 ///
 /// The first line carries the CI marker, the name (bright while something
 /// is unread) and the badges; then the branch, then each agent with its
-/// presence. Lines with nothing to say are left out.
+/// presence. A card is always three lines, so cards line up.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectCard {
     /// The project's name.
@@ -38,32 +38,37 @@ pub struct ProjectCard {
 }
 
 impl ProjectCard {
-    /// The card's lines at `width`.
+    /// The card's three lines at `width`. Every card has all three, with a
+    /// quiet placeholder where there is nothing to say, so cards line up.
     pub(crate) fn text(&self, width: usize, theme: &Theme) -> Text<'static> {
-        let mut lines = vec![self.title(width, theme)];
-        if let Some(branch) = &self.branch {
-            let icon = theme.icons.branch;
-            let room = width.saturating_sub(3 + icon.width());
-            lines.push(Line::from(vec![
-                Span::raw("  "),
-                Span::styled(icon, theme.text_subtle),
+        let icon = theme.icons.branch;
+        let branch = match &self.branch {
+            Some(branch) => Span::styled(
+                truncate(branch, width.saturating_sub(3 + icon.width())),
+                theme.text_subtle,
+            ),
+            None => Span::styled("no branch", theme.offline),
+        };
+        let branch = Line::from(vec![
+            Span::raw("  "),
+            Span::styled(icon, theme.text_subtle),
+            Span::raw(" "),
+            branch,
+        ]);
+
+        let mut agents = vec![Span::raw(" ")];
+        if self.agents.is_empty() {
+            agents.push(Span::styled(" no agents", theme.offline));
+        }
+        for (name, presence) in &self.agents {
+            agents.extend([
                 Span::raw(" "),
-                Span::styled(truncate(branch, room), theme.text_subtle),
-            ]));
+                presence.span(theme),
+                Span::raw(" "),
+                Span::styled(name.clone(), theme.text),
+            ]);
         }
-        if !self.agents.is_empty() {
-            let mut spans = vec![Span::raw(" ")];
-            for (name, presence) in &self.agents {
-                spans.extend([
-                    Span::raw(" "),
-                    presence.span(theme),
-                    Span::raw(" "),
-                    Span::styled(name.clone(), theme.text),
-                ]);
-            }
-            lines.push(Line::from(spans));
-        }
-        Text::from(lines)
+        Text::from(vec![self.title(width, theme), branch, Line::from(agents)])
     }
 
     fn title(&self, width: usize, theme: &Theme) -> Line<'static> {

@@ -119,9 +119,10 @@ fn act(model: &mut Model, intent: Intent) -> Vec<Effect> {
                 model.selected_message = step(&messages, model.selected_message.as_ref(), intent);
             }
         },
-        // Opening a room arrives with the room screen (HGR-220), help with
-        // the help overlay; Back has nothing to close yet.
-        Intent::Open | Intent::Back | Intent::Help => {}
+        Intent::Help => model.help = !model.help,
+        Intent::Back => model.help = false,
+        // Opening a room arrives with the room screen (HGR-220).
+        Intent::Open => {}
     }
     vec![]
 }
