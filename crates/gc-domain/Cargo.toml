@@ -1,0 +1,12 @@
+[package]
+name = "gc-domain"
+description = "Ground Control's domain: projects, rooms, members, messages and the events that change them"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

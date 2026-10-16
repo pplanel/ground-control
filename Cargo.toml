@@ -1,0 +1,42 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+repository = "https://github.com/pplanel/ground-control"
+
+[workspace.dependencies]
+gc-domain = { path = "crates/gc-domain" }
+gc-backend = { path = "crates/gc-backend" }
+gc-ui = { path = "crates/gc-ui" }
+gc-app = { path = "crates/gc-app" }
+
+# Use crossterm through ratatui's re-export; the direct dependency below only
+# turns on the event stream, and Cargo unifies both into one crossterm.
+ratatui = "0.30"
+crossterm = { version = "0.29", features = ["event-stream"] }
+tokio = { version = "1", features = ["macros", "rt", "time", "sync"] }
+futures = "0.3"
+clap = { version = "4", features = ["derive"] }
+color-eyre = "0.6"
+thiserror = "2"
+palette = "0.7"
+unicode-segmentation = "1"
+unicode-width = "0.2"
+# The version ratatui itself uses, so there is only one copy.
+unicode-truncate = "2"
+
+insta = "1.49"
+pretty_assertions = "1"
+
+[workspace.lints.rust]
+missing_docs = "deny"
+unsafe_code = "forbid"
+
+[workspace.lints.rustdoc]
+broken_intra_doc_links = "deny"
+private_intra_doc_links = "deny"
+missing_crate_level_docs = "deny"

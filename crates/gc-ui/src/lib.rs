@@ -1,0 +1,18 @@
+//! How Ground Control looks: theme, gradients, the wordmark, and the
+//! widgets that draw what the app hands them.
+//!
+//! Widgets here receive view models, plain values that already say what to
+//! show, and only draw them. They never see the app's state or a backend,
+//! and they don't count, sort or decide; the app's presenters do. Colors go
+//! through the [`theme::Theme`] tokens, so no widget hard-codes one.
+//!
+//! The look follows Crush's charmtone theme. [`gradient`] blends colors in
+//! CIELAB the way lipgloss does, and [`logo`] draws the GROUND/CONTROL
+//! wordmark in the half-block letterforms Crush uses.
+
+pub mod gradient;
+pub mod logo;
+pub mod text;
+pub mod theme;
+
+pub use theme::Theme;

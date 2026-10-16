@@ -1,0 +1,20 @@
+[package]
+name = "gc-app"
+description = "Ground Control's core: state, update, view, navigation and presenters"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+gc-domain.workspace = true
+gc-ui.workspace = true
+ratatui.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+insta.workspace = true
+pretty_assertions.workspace = true
+
+[lints]
+workspace = true
