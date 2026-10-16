@@ -1259,3 +1259,21 @@ fn a_request_never_takes_the_keyboard_while_you_write() {
         })]
     );
 }
+
+#[test]
+fn one_overlay_at_a_time_the_one_on_top_takes_the_keys() {
+    let mut m = lobby(120, 36);
+    press(&mut m, "?");
+    assert!(m.help_open());
+    press(&mut m, " ");
+    assert!(m.switcher_open());
+    assert!(!m.help_open(), "the switcher replaced the keys");
+    key_code(&mut m, KeyCode::Esc);
+    write(&mut m, "/metrics");
+    press(&mut m, "?");
+    assert!(m.help_open());
+    let screen = format!("{:?}", render(&m, 120, 36).buffer());
+    assert!(!screen.contains("uptime"), "metrics closed under the keys");
+    update(&mut m, Msg::Domain(new_request(79)));
+    assert!(!m.form_open(), "a request waits while something is open");
+}

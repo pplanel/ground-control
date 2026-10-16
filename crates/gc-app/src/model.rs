@@ -234,6 +234,21 @@ impl Model {
         &self.metrics
     }
 
+    /// Whether anything is open over the screen: a form, the switcher,
+    /// the keys or the metrics.
+    pub fn overlay_open(&self) -> bool {
+        self.form.is_some() || self.switcher.is_some() || self.help || self.metrics_open
+    }
+
+    /// Closes whatever is open over the screen, so the one opening next is
+    /// both on top and the one keys go to. One at a time.
+    pub(crate) fn close_overlays(&mut self) {
+        self.form = None;
+        self.switcher = None;
+        self.help = false;
+        self.metrics_open = false;
+    }
+
     /// Whether a connector's form is open.
     pub fn form_open(&self) -> bool {
         self.form.is_some()

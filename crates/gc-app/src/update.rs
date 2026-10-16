@@ -139,10 +139,7 @@ fn step_model(model: &mut Model, msg: Msg) -> Vec<Effect> {
             if let Some(request) = request {
                 // An agent is stopped until someone answers: ask now,
                 // unless that would take the keyboard from you.
-                let busy = model.mode == Mode::Insert
-                    || model.form.is_some()
-                    || model.switcher.is_some()
-                    || model.help;
+                let busy = model.mode == Mode::Insert || model.overlay_open();
                 if busy {
                     model.status = Some(Status::Info(format!(
                         "{} · A to answer",
@@ -222,6 +219,7 @@ fn invoke(
             .map(|e| e.summary.clone())
             .unwrap_or_default();
         model.mode = Mode::Normal;
+        model.close_overlays();
         model.form = Some(OpenForm::new(action, summary, form, project, args));
         return vec![];
     }
@@ -376,24 +374,34 @@ fn act(model: &mut Model, intent: Intent, origin: Origin) -> Vec<Effect> {
         Intent::Quit => return vec![Effect::Quit],
         Intent::Approve => return decide(model, Decision::Approve, origin),
         Intent::Deny => return decide(model, Decision::Deny, origin),
-        Intent::Metrics => model.metrics_open = !model.metrics_open,
+        Intent::Metrics => {
+            let open = !model.metrics_open;
+            model.close_overlays();
+            model.metrics_open = open;
+        }
         Intent::Answer => {
-            if let Some(question) = model.world.questions().next() {
-                model.status = None;
-                model.mode = Mode::Normal;
-                model.form = Some(OpenForm::question(question));
-            } else if let Some(request) = model.world.pending(None).map(|(_, r)| r.clone()).next() {
-                model.status = None;
-                model.mode = Mode::Normal;
-                model.form = Some(permission_popup(model, &request));
-            } else {
-                model.status = Some(Status::Info("nothing waiting for you".into()));
+            let question = model.world.questions().next().cloned();
+            let request = model.world.pending(None).map(|(_, r)| r.clone()).next();
+            let form = match (question, request) {
+                (Some(question), _) => Some(OpenForm::question(&question)),
+                (None, Some(request)) => Some(permission_popup(model, &request)),
+                (None, None) => None,
+            };
+            match form {
+                Some(form) => {
+                    model.status = None;
+                    model.mode = Mode::Normal;
+                    model.close_overlays();
+                    model.form = Some(form);
+                }
+                None => model.status = Some(Status::Info("nothing waiting for you".into())),
             }
         }
         Intent::Back if model.metrics_open => model.metrics_open = false,
         Intent::Switch => {
             model.status = None;
             model.mode = Mode::Normal;
+            model.close_overlays();
             model.switcher = Some(Switcher::default());
         }
         Intent::NextTab => step_tab(model, true),
@@ -410,7 +418,11 @@ fn act(model: &mut Model, intent: Intent, origin: Origin) -> Vec<Effect> {
             }
         }
         Intent::Down | Intent::Up | Intent::Top | Intent::Bottom => move_selection(model, intent),
-        Intent::Help => model.help = !model.help,
+        Intent::Help => {
+            let open = !model.help;
+            model.close_overlays();
+            model.help = open;
+        }
         Intent::Back if model.help => model.help = false,
         Intent::Back => {
             if let Screen::Room(room) = std::mem::take(&mut model.screen) {
