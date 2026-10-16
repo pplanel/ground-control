@@ -47,6 +47,10 @@ pub enum ClaudeAction {
     /// to last.
     #[strum(serialize = "end")]
     End,
+    /// Interrupt the turn of a held session in the room, as Esc does: the
+    /// one named, else the one spoken to last. The session goes on.
+    #[strum(serialize = "stop")]
+    Stop,
 }
 
 impl Actions for ClaudeAction {
@@ -67,6 +71,10 @@ impl Actions for ClaudeAction {
             Self::End => Spec::new("end a Claude session here", Scope::Project)
                 .command("claude end")
                 .keys("g a shift-c"),
+            // `g a s` is GitHub's Secrets tab.
+            Self::Stop => Spec::new("interrupt a Claude session here", Scope::Project)
+                .command("claude stop")
+                .keys("g a x"),
         }
     }
 }
@@ -174,6 +182,17 @@ impl Connector for Claude {
                         .await;
                     }
                 }
+            }
+            ClaudeAction::Stop => {
+                let Some(project) = context.project else {
+                    return;
+                };
+                let about = About::Project(project.clone());
+                let text = match self.held.stop(&project, &context.args) {
+                    Some(name) => format!("interrupting {name}"),
+                    None => "no Claude session here to stop".into(),
+                };
+                note(out, about, text, Level::Info).await;
             }
         }
     }

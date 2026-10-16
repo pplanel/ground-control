@@ -16,7 +16,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use claude_codes::io::{ClaudeOutput, ContentBlock, ControlRequestPayload, SystemSubtype};
+use claude_codes::io::{
+    ClaudeInput, ClaudeOutput, ContentBlock, ControlRequestPayload, SystemSubtype,
+};
 use gc_domain::event::DomainEvent;
 use gc_domain::form::Answers;
 use gc_domain::id::{HostId, MemberId, PermissionId, ProjectId};
@@ -113,6 +115,13 @@ pub fn user_line(text: &str) -> String {
     json!({"type": "user", "message": {"role": "user", "content": text}}).to_string() + "\n"
 }
 
+/// The line that interrupts a session's turn, as Esc does in Claude Code's
+/// terminal: Claude stops and waits for you, the session goes on.
+/// `request_id` must be one Claude Code hasn't seen in this session.
+pub fn interrupt_line(request_id: &str) -> String {
+    serde_json::to_string(&ClaudeInput::interrupt(request_id)).unwrap_or_default() + "\n"
+}
+
 /// The line that answers permission request `request_id` with
 /// `decision`, letting the tool run with `input` unchanged or refusing.
 pub fn decision_line(request_id: &str, decision: Decision, input: &Value, why: &str) -> String {
@@ -144,6 +153,12 @@ pub enum Effect {
     },
     /// Write this to the session.
     Write(String),
+    /// Claude Code took back permission request `request_id` (its turn was
+    /// interrupted): no decision is wanted anymore.
+    Cancelled {
+        /// The request's id in the protocol.
+        request_id: String,
+    },
 }
 
 /// One session, read line by line.
@@ -190,7 +205,7 @@ impl Reader {
     /// What `line` means for the room; `next` hands out permission ids.
     pub fn line(&mut self, line: &str, next: &mut impl FnMut() -> PermissionId) -> Vec<Effect> {
         let Ok(output) = ClaudeOutput::parse_json_tolerant(line.trim()) else {
-            return Vec::new();
+            return cancelled(line).into_iter().collect();
         };
         if let ClaudeOutput::StreamEvent(stream) = &output {
             if stream.parent_tool_use_id.is_some() {
@@ -400,8 +415,21 @@ impl Reader {
     }
 }
 
+/// The request a `control_cancel_request` line takes back, a message
+/// `claude_codes` doesn't know.
+fn cancelled(line: &str) -> Option<Effect> {
+    let value: Value = serde_json::from_str(line.trim()).ok()?;
+    if value["type"] != "control_cancel_request" {
+        return None;
+    }
+    Some(Effect::Cancelled {
+        request_id: value["request_id"].as_str()?.to_string(),
+    })
+}
+
 /// The text parts of a message, joined; none for tool results or text
-/// Claude Code adds itself (`<…>`).
+/// Claude Code adds itself (`<…>`, or its note that a turn was
+/// interrupted).
 fn texts(blocks: &[ContentBlock]) -> String {
     let text = blocks
         .iter()
@@ -412,7 +440,7 @@ fn texts(blocks: &[ContentBlock]) -> String {
         .collect::<Vec<_>>()
         .join("\n");
     let text = text.trim();
-    if text.starts_with('<') {
+    if text.starts_with('<') || text.starts_with("[Request interrupted") {
         String::new()
     } else {
         text.to_string()
@@ -633,6 +661,22 @@ impl Held {
         Some(name)
     }
 
+    /// Interrupts the turn of a session in `project` (see [`Held::pick`]
+    /// for which), as Esc does: Claude stops, the session goes on. Its
+    /// name, if there was one to interrupt.
+    pub fn stop(&self, project: &ProjectId, name: &str) -> Option<String> {
+        let name = self.pick(project, name)?;
+        // Unique per request; Claude Code acks with it, unread here.
+        let request_id = format!(
+            "ground-control-interrupt-{}",
+            jiff::Timestamp::now().as_millisecond()
+        );
+        let shared = self.shared.lock().unwrap();
+        let session = shared.sessions.get(&name)?;
+        session.input.send(interrupt_line(&request_id)).ok()?;
+        Some(name)
+    }
+
     /// Who your prompts are posted as.
     pub fn me(&self) -> &MemberId {
         &self.me
@@ -813,6 +857,24 @@ impl Held {
                     let shared = self.shared.lock().unwrap();
                     if let Some(session) = shared.sessions.get(holder) {
                         let _ = session.input.send(line);
+                    }
+                }
+                Effect::Cancelled { request_id } => {
+                    let withdrawn = {
+                        let mut shared = self.shared.lock().unwrap();
+                        let id = shared
+                            .waiting
+                            .iter()
+                            .find(|(_, w)| w.holder == holder && w.request_id == request_id)
+                            .map(|(id, _)| id.clone());
+                        if let Some(id) = &id {
+                            shared.waiting.remove(id);
+                        }
+                        id
+                    };
+                    if let Some(permission) = withdrawn {
+                        out.emit(Emit::Event(DomainEvent::PermissionWithdrawn { permission }))
+                            .await;
                     }
                 }
             }
@@ -1146,6 +1208,127 @@ mod tests {
             said(&reader.line(prompt, &mut next)),
             [("pedro".into(), "roda os testes".into())]
         );
+    }
+
+    #[test]
+    fn an_interrupt_is_the_sdks_control_request() {
+        let line = interrupt_line("ground-control-interrupt-1");
+        assert!(line.ends_with('\n'));
+        assert_eq!(
+            serde_json::from_str::<Value>(&line).unwrap(),
+            json!({
+                "type": "control_request",
+                "request_id": "ground-control-interrupt-1",
+                "request": {"subtype": "interrupt"},
+            })
+        );
+    }
+
+    #[test]
+    fn stop_interrupts_the_session_spoken_to_and_says_so() {
+        use crate::claude::{Claude, ClaudeAction};
+        use crate::connector::Connector as _;
+        use gc_domain::action::Context;
+
+        let held = Held::new(
+            "/nonexistent",
+            HostId::new("arrakis"),
+            [],
+            MemberId::new("pedro"),
+        );
+        let project = ProjectId::new("ground-control");
+        let mut claude = Claude::new("/nonexistent", held.clone(), None, None);
+        let (out, mut emits) = Outbox::channel(8);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let mut stop = || {
+            let context = Context {
+                project: Some(project.clone()),
+                ..Context::default()
+            };
+            runtime.block_on(claude.invoke(ClaudeAction::Stop, context, &out));
+            match emits.try_recv() {
+                Ok(Emit::Post {
+                    content: Content::Event(event),
+                    ..
+                }) => event.text,
+                other => panic!("expected a note, got {other:?}"),
+            }
+        };
+
+        assert_eq!(stop(), "no Claude session here to stop");
+
+        let (input, mut lines) = mpsc::unbounded_channel();
+        held.shared.lock().unwrap().sessions.insert(
+            "claude-ground-control-1".into(),
+            Session {
+                project: Some(project.clone()),
+                input,
+                posted: Posted::default(),
+            },
+        );
+        assert_eq!(stop(), "interrupting claude-ground-control-1");
+        let line: Value = serde_json::from_str(&lines.try_recv().unwrap()).unwrap();
+        assert_eq!(line["request"]["subtype"], "interrupt");
+    }
+
+    #[test]
+    fn a_request_claude_code_takes_back_is_withdrawn() {
+        // As an interrupted turn ends: the waiting request is cancelled,
+        // and Claude Code notes the interruption as yours.
+        let cancel = r#"{"type":"control_cancel_request","request_id":"2a41eee9"}"#;
+        let cancelled = effects(cancel);
+        assert_eq!(
+            cancelled,
+            [Effect::Cancelled {
+                request_id: "2a41eee9".into()
+            }]
+        );
+        let note = r#"{"type":"user","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user for tool use]"}]},"parent_tool_use_id":null,"session_id":"cb0dede2-03f1-4b01-bdad-c912c6684735"}"#;
+        assert!(said(&effects(note)).is_empty());
+
+        let held = Held::new(
+            "/nonexistent",
+            HostId::new("arrakis"),
+            [],
+            MemberId::new("pedro"),
+        );
+        let waiting = |holder: &str, request_id: &str| Waiting {
+            holder: holder.into(),
+            request_id: request_id.into(),
+            input: json!({}),
+        };
+        {
+            let mut shared = held.shared.lock().unwrap();
+            shared
+                .waiting
+                .insert(PermissionId::new(1u64), waiting("c1", "2a41eee9"));
+            shared
+                .waiting
+                .insert(PermissionId::new(2u64), waiting("c2", "2a41eee9"));
+        }
+        let (out, mut emits) = Outbox::channel(8);
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(held.apply("c1", cancelled, &out));
+        assert_eq!(
+            emits.try_recv().unwrap(),
+            Emit::Event(DomainEvent::PermissionWithdrawn {
+                permission: PermissionId::new(1u64)
+            })
+        );
+        assert!(emits.try_recv().is_err());
+        let left: Vec<_> = held
+            .shared
+            .lock()
+            .unwrap()
+            .waiting
+            .keys()
+            .cloned()
+            .collect();
+        assert_eq!(left, [PermissionId::new(2u64)], "another session's stays");
     }
 
     #[test]
