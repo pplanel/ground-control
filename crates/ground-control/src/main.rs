@@ -132,8 +132,10 @@ async fn run(terminal: &mut DefaultTerminal, theme: Theme) -> Result<()> {
 }
 
 /// Moves focus to the tmux pane in `direction`, as vim-tmux-navigator does
-/// from vim. Outside tmux there is nowhere to go, so nothing happens; a
-/// failed `tmux` call is ignored for the same reason.
+/// from vim. Outside tmux there is nowhere to go, so nothing happens. While
+/// the window is zoomed no other pane is visible, so focus stays here too,
+/// like the vim plugin's `tmux_navigator_disable_when_zoomed`; otherwise
+/// `select-pane` would unzoom. A failed `tmux` call is ignored.
 fn focus_tmux_pane(direction: Direction) {
     if std::env::var_os("TMUX").is_none() {
         return;
@@ -144,10 +146,24 @@ fn focus_tmux_pane(direction: Direction) {
         Direction::Up => "-U",
         Direction::Right => "-R",
     };
-    // Wait on a thread so the child is reaped without blocking the UI.
+    // On a thread, so the children are reaped without blocking the UI.
+    // This app's own pane, so the commands act from here even if another
+    // pane took focus in the meantime.
+    let pane = std::env::var("TMUX_PANE").unwrap_or_default();
     std::thread::spawn(move || {
-        std::process::Command::new("tmux")
-            .args(["select-pane", flag])
-            .status()
+        if tmux_window_zoomed(&pane) {
+            return;
+        }
+        let _ = std::process::Command::new("tmux")
+            .args(["select-pane", "-t", &pane, flag])
+            .status();
     });
+}
+
+/// Whether the tmux window holding `pane` is zoomed.
+fn tmux_window_zoomed(pane: &str) -> bool {
+    std::process::Command::new("tmux")
+        .args(["display-message", "-p", "-t", pane, "#{window_zoomed_flag}"])
+        .output()
+        .is_ok_and(|out| out.stdout.trim_ascii() == b"1")
 }
