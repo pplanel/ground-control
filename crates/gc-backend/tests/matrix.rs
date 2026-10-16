@@ -76,22 +76,35 @@ async fn no_room_yet(server: &MockServer) {
 }
 
 /// The sync: `first` once, then whatever comes after `s1`, then nothing
-/// for a long time.
+/// for a long time. Like continuwuity, it answers only a sync from the
+/// appservice's device, which an appservice login makes.
 async fn syncs(server: &MockServer, first: Value, then: Value) {
+    Mock::given(method("POST"))
+        .and(path("/_matrix/client/v3/login"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "user_id": "@ground-control:pplanel.dev",
+            "access_token": "unused",
+            "device_id": "ground-control",
+        })))
+        .mount(server)
+        .await;
     Mock::given(method("GET"))
         .and(path("/_matrix/client/v3/sync"))
+        .and(query_param("device_id", "ground-control"))
         .and(query_param("since", "s2"))
         .respond_with(synced("s3", json!([])).set_delay(Duration::from_secs(3600)))
         .mount(server)
         .await;
     Mock::given(method("GET"))
         .and(path("/_matrix/client/v3/sync"))
+        .and(query_param("device_id", "ground-control"))
         .and(query_param("since", "s1"))
         .respond_with(synced("s2", then))
         .mount(server)
         .await;
     Mock::given(method("GET"))
         .and(path("/_matrix/client/v3/sync"))
+        .and(query_param("device_id", "ground-control"))
         .respond_with(synced("s1", first))
         .up_to_n_times(1)
         .mount(server)

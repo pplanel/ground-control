@@ -38,7 +38,9 @@ use gc_domain::member::MemberKind;
 use gc_domain::message::{About, Chat, Content, mentions};
 use jiff::Timestamp;
 use ruma::api::client::sync::sync_events::v3 as sync_events;
-use ruma::{OwnedRoomAliasId, OwnedRoomId, OwnedServerName, OwnedTransactionId, OwnedUserId};
+use ruma::{
+    OwnedDeviceId, OwnedRoomAliasId, OwnedRoomId, OwnedServerName, OwnedTransactionId, OwnedUserId,
+};
 use serde::Deserialize;
 use tokio::sync::mpsc;
 
@@ -53,6 +55,8 @@ pub const SENDER: &str = "ground-control";
 
 /// The longest wait between failed syncs.
 const MOST_BACKOFF: Duration = Duration::from_secs(60);
+/// The appservice's own device, made at start, that it syncs from.
+const DEVICE: &str = "ground-control";
 
 /// Where Ground Control's Matrix is, and who you are there.
 #[derive(Clone)]
@@ -410,8 +414,16 @@ async fn listen(
 ) {
     let mut since = None;
     let mut backoff = Duration::from_secs(2);
+    // continuwuity syncs an appservice only from one of its devices.
+    let device: OwnedDeviceId = DEVICE.into();
+    while let Err(e) = api.device(&device).await {
+        tracing::warn!(error = %e, "matrix: couldn't get a device to sync from");
+        tokio::time::sleep(backoff).await;
+        backoff = (backoff * 2).min(MOST_BACKOFF);
+    }
+    backoff = Duration::from_secs(2);
     loop {
-        match api.sync(since.clone()).await {
+        match api.sync(&device, since.clone()).await {
             Ok(response) => {
                 backoff = Duration::from_secs(2);
                 if since.is_some() {

@@ -22,14 +22,16 @@ use ruma::api::client::membership::join_room_by_id::v3 as join_room;
 use ruma::api::client::message::send_message_event::v3 as send_message;
 use ruma::api::client::room::Visibility;
 use ruma::api::client::room::create_room::v3::{self as create_room, RoomPreset};
+use ruma::api::client::session::login::v3 as login;
 use ruma::api::client::sync::sync_events::v3 as sync_events;
+use ruma::api::client::uiaa::UserIdentifier;
 use ruma::api::path_builder::VersionHistory;
 use ruma::api::{
     AppserviceUserIdentity, IncomingResponse, MatrixVersion, OutgoingRequest, OutgoingRequestExt,
     SupportedVersions,
 };
 use ruma::events::room::message::RoomMessageEventContent;
-use ruma::{OwnedRoomAliasId, OwnedRoomId, OwnedTransactionId, OwnedUserId, UserId};
+use ruma::{DeviceId, OwnedRoomAliasId, OwnedRoomId, OwnedTransactionId, OwnedUserId, UserId};
 use serde::Deserialize;
 
 /// How long a request may take. The homeserver is across the tailnet,
@@ -142,6 +144,21 @@ impl Api {
         R: OutgoingRequest<PathBuilder = VersionHistory>,
         for<'a> R::Authentication: AuthScheme<Input<'a> = SendAccessToken<'a>>,
     {
+        self.send_from(request, user, None, wait).await
+    }
+
+    /// [`Api::send`], also from `device` of that user when given.
+    async fn send_from<R>(
+        &self,
+        request: R,
+        user: Option<&UserId>,
+        device: Option<&DeviceId>,
+        wait: Duration,
+    ) -> Result<R::IncomingResponse, Error>
+    where
+        R: OutgoingRequest<PathBuilder = VersionHistory>,
+        for<'a> R::Authentication: AuthScheme<Input<'a> = SendAccessToken<'a>>,
+    {
         let mut request: http::Request<Vec<u8>> = request
             .try_into_http_request(
                 &self.homeserver,
@@ -151,7 +168,9 @@ impl Api {
             .map_err(|e| Error::Http(e.to_string()))?;
         // Always say who: continuwuity refuses some endpoints (sync) to an
         // appservice that doesn't, even as its own user.
-        AppserviceUserIdentity::new(user.unwrap_or(&self.sender))
+        let mut identity = AppserviceUserIdentity::new(user.unwrap_or(&self.sender));
+        identity.device_id = device;
+        identity
             .maybe_add_to_uri(request.uri_mut())
             .map_err(|e| Error::Http(e.to_string()))?;
         let mut request =
@@ -261,7 +280,11 @@ impl Api {
     /// What happened since `since` (everything, the first time), as the
     /// appservice's own user: room messages only, held open up to
     /// [`SYNC_HOLD`].
-    pub async fn sync(&self, since: Option<String>) -> Result<sync_events::Response, Error> {
+    pub async fn sync(
+        &self,
+        device: &DeviceId,
+        since: Option<String>,
+    ) -> Result<sync_events::Response, Error> {
         let mut timeline = RoomEventFilter::empty();
         timeline.types = Some(vec!["m.room.message".into()]);
         let mut room = RoomFilter::empty();
@@ -277,6 +300,20 @@ impl Api {
         request.filter = Some(sync_events::Filter::FilterDefinition(filter));
         request.timeout = since.is_some().then_some(SYNC_HOLD);
         request.since = since;
-        self.send(request, None, SYNC_HOLD + REQUEST).await
+        // continuwuity syncs an appservice only from one of its devices
+        // (MSC3202 device masquerading); see [`Api::device`].
+        self.send_from(request, None, Some(device), SYNC_HOLD + REQUEST)
+            .await
+    }
+
+    /// Makes sure the appservice's own user has `device`, to sync from:
+    /// an appservice login with a new device id creates it, with a known
+    /// one only renews its token, which nothing here uses.
+    pub async fn device(&self, device: &DeviceId) -> Result<(), Error> {
+        let login = login::ApplicationService::new(UserIdentifier::from(self.sender.clone()));
+        let mut request = login::Request::new(login::LoginInfo::ApplicationService(login));
+        request.device_id = Some(device.to_owned());
+        request.initial_device_display_name = Some("Ground Control".into());
+        self.send(request, None, REQUEST).await.map(drop)
     }
 }
