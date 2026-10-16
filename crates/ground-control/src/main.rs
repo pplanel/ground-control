@@ -32,7 +32,7 @@ use color_eyre::Result;
 use futures::StreamExt;
 use gc_app::nav::Direction;
 use gc_app::{Effect, Model, Msg, update, view};
-use gc_backend::connector::{Outbox, Plugged, Stamper, spawn, spawn_chat};
+use gc_backend::connector::{Outbox, Plugged, Stamper, spawn, spawn_agents, spawn_chat};
 use gc_backend::mock::{MockGithub, MockMesh, Responder, fixtures};
 use gc_ui::Theme;
 use gc_ui::icons::Icons;
@@ -128,7 +128,7 @@ async fn run(terminal: &mut DefaultTerminal, theme: Theme, speed: f64) -> Result
     let (out, mut emits) = Outbox::channel(BACKLOG);
     let out = out.with_speed(speed);
     let connectors = [
-        spawn(MockMesh::new(fixtures::world(now)), out.clone()),
+        spawn_agents(MockMesh::new(fixtures::world(now)), out.clone()),
         spawn_chat(
             Responder::new(fixtures::me(), &fixtures::events(now)),
             out.clone(),

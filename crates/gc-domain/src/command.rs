@@ -9,8 +9,8 @@
 //! [`DomainEvent`]: crate::event::DomainEvent
 
 use crate::action::Context;
-use crate::id::ActionId;
-use crate::message::About;
+use crate::id::{ActionId, PermissionId};
+use crate::message::{About, Decision};
 
 /// Something to do on behalf of the person using the app. Who that is is
 /// the backend's to know, as a chat server knows who is logged in.
@@ -24,6 +24,14 @@ pub enum Command {
         about: About,
         /// What it says; `@name` mentions are found in it.
         text: String,
+    },
+    /// Decide an agent's permission request. The request shows as
+    /// decided when the agent's connector reports it.
+    Resolve {
+        /// The request.
+        permission: PermissionId,
+        /// Approve or deny.
+        decision: Decision,
     },
     /// Run a connector's action, from its key or its `/command`.
     Invoke {

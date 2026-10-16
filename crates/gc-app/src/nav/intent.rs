@@ -43,11 +43,19 @@ pub enum Intent {
     Help,
     /// Leave Ground Control.
     Quit,
+    /// Approve a permission request.
+    Approve,
+    /// Deny a permission request.
+    Deny,
+    /// Select the next permission request waiting.
+    NextPending,
+    /// Select the previous permission request waiting.
+    PreviousPending,
 }
 
 impl Intent {
     /// Every intent, in the order help lists them.
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 18] = [
         Self::Down,
         Self::Up,
         Self::Top,
@@ -62,6 +70,10 @@ impl Intent {
         Self::Command,
         Self::Help,
         Self::Quit,
+        Self::Approve,
+        Self::Deny,
+        Self::NextPending,
+        Self::PreviousPending,
     ];
 
     /// Its action's name, `core.` and what it does.
@@ -88,6 +100,10 @@ impl Intent {
             Self::Command => "command",
             Self::Help => "help",
             Self::Quit => "quit",
+            Self::Approve => "approve",
+            Self::Deny => "deny",
+            Self::NextPending => "pending.next",
+            Self::PreviousPending => "pending.previous",
         };
         ActionId::new(format!("core.{name}"))
     }

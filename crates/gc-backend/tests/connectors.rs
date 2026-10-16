@@ -8,14 +8,15 @@
 use std::time::Duration;
 
 use gc_backend::connector::{
-    Change, Emit, Outbox, Plugged, Stamper, Timed, describe, describe_chat, spawn, spawn_chat,
+    Change, Emit, Outbox, Plugged, Stamper, Timed, describe, describe_chat, spawn, spawn_agents,
+    spawn_chat,
 };
 use gc_backend::domain::action::Context;
 use gc_backend::domain::command::Command;
 use gc_backend::domain::event::DomainEvent;
 use gc_backend::domain::id::{ActionId, MemberId, MessageId, ProjectId};
 use gc_backend::domain::member::Presence;
-use gc_backend::domain::message::{About, Content};
+use gc_backend::domain::message::{About, Content, Decision};
 use gc_backend::domain::room::DirectId;
 use gc_backend::domain::signal::{Subject, Value};
 use gc_backend::mock::{MockGithub, MockMesh, PACE, Responder, fixtures};
@@ -102,6 +103,16 @@ fn steps(timeline: Vec<Timed>) -> Vec<String> {
 async fn record(seen: &mut Receiver<Emit>, start: Instant) -> Vec<String> {
     let mut steps = Vec::new();
     while let Ok(Some(emit)) = tokio::time::timeout(Duration::from_secs(30), seen.recv()).await {
+        steps.push(format!("{}ms {}", start.elapsed().as_millis(), show(emit)));
+    }
+    steps
+}
+
+/// What arrives within `window` of `start`, as `delay what`, for
+/// connectors that never go quiet, such as the mesh.
+async fn record_for(seen: &mut Receiver<Emit>, start: Instant, window: Duration) -> Vec<String> {
+    let mut steps = Vec::new();
+    while let Ok(Some(emit)) = tokio::time::timeout_at(start + window, seen.recv()).await {
         steps.push(format!("{}ms {}", start.elapsed().as_millis(), show(emit)));
     }
     steps
@@ -403,5 +414,41 @@ async fn speed_plays_scripted_time_faster() {
         passed,
         ["1000ms event: #39 cargo test passed"],
         "4 s at speed 4"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_mesh_passes_a_decision_on_and_the_agent_answers() {
+    let world = fixtures::world(now());
+    let rooms = world
+        .pending(None)
+        .find(|(_, r)| r.from == MemberId::new("rooms"))
+        .map(|(_, r)| r.id.clone())
+        .expect("rooms waits");
+    let (out, mut seen) = Outbox::channel(64);
+    let mesh = spawn_agents(MockMesh::new(world), out);
+    let start = Instant::now();
+    let resolve = |decision| Command::Resolve {
+        permission: rooms.clone(),
+        decision,
+    };
+    mesh.send(resolve(Decision::Deny));
+    mesh.send(resolve(Decision::Approve));
+    let steps: Vec<String> = record_for(&mut seen, start, Duration::from_secs(5))
+        .await
+        .into_iter()
+        .filter(|s| s.contains("rooms") || s.contains("PermissionResolved"))
+        .collect();
+    assert_eq!(
+        steps,
+        [
+            format!(
+                "0ms PermissionResolved {{ permission: PermissionId({}), decision: Deny }}",
+                rooms
+            ),
+            "600ms rooms Idle".to_string(),
+            "600ms rooms: Understood, leaving it: Edit crates/gc-app/src/view.rs.".to_string(),
+        ],
+        "a second decision on the same request changes nothing"
     );
 }

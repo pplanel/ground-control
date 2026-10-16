@@ -2,7 +2,10 @@
 
 use crokey::KeyCombination;
 use gc_domain::action::{Context, Scope};
-use gc_domain::id::ActionId;
+use std::collections::BTreeSet;
+
+use gc_domain::id::{ActionId, MessageId};
+use gc_domain::message::{Content, Decision};
 use gc_domain::room::Room;
 use gc_domain::{Command, DomainEvent};
 use jiff::Timestamp;
@@ -112,7 +115,7 @@ fn normal(model: &mut Model, key: KeyEvent) -> Vec<Effect> {
     match model.registry.keymap().resolve(&model.pending) {
         Resolution::Action(action) => {
             model.pending.clear();
-            run(model, &action, String::new())
+            run(model, &action, String::new(), Origin::Key)
         }
         Resolution::Pending => vec![],
         Resolution::Unbound => {
@@ -125,12 +128,12 @@ fn normal(model: &mut Model, key: KeyEvent) -> Vec<Effect> {
 
 /// Runs `action`, from a key or a `/command` with `args`: the app's own
 /// actions here, a connector's by sending it a command.
-fn run(model: &mut Model, action: &ActionId, args: String) -> Vec<Effect> {
+fn run(model: &mut Model, action: &ActionId, args: String, origin: Origin) -> Vec<Effect> {
     let Some(entry) = model.registry.entry(action) else {
         return vec![];
     };
     match entry.run {
-        Run::Core(intent) => act(model, intent),
+        Run::Core(intent) => act(model, intent, origin),
         Run::Connector(scope) => invoke(model, action.clone(), scope, args),
     }
 }
@@ -151,10 +154,120 @@ fn invoke(model: &mut Model, action: ActionId, scope: Scope, args: String) -> Ve
     })]
 }
 
+/// Where an action was asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Origin {
+    /// A key: it acts on what is selected.
+    Key,
+    /// A `/command`, typed on purpose: with nothing selected, it may act
+    /// on the obvious target.
+    Command,
+}
+
+/// The permission requests waiting in the feed on screen (the open room,
+/// or every room from the lobby), oldest first, as message ids.
+fn pending_here(model: &Model) -> Vec<MessageId> {
+    let room = match &model.screen {
+        Screen::Room(room) => Some(room.clone()),
+        Screen::Lobby => None,
+    };
+    let pending: BTreeSet<MessageId> = model
+        .world
+        .pending(room.as_ref())
+        .map(|(message, _)| message.id.clone())
+        .collect();
+    present::message_order(&model.world, room.as_ref())
+        .into_iter()
+        .filter(|id| pending.contains(id))
+        .collect()
+}
+
+/// Decides a permission request: the one selected in the feed, or, from
+/// a `/command` with none selected, the oldest waiting here. Keys never
+/// pick for you, so a stray `a` can't approve what you haven't seen.
+fn decide(model: &mut Model, decision: Decision, origin: Origin) -> Vec<Effect> {
+    if !model.capabilities.agents {
+        model.status = Some(Status::Info(
+            "no agent connector plugged: nothing passes the decision on".into(),
+        ));
+        return vec![];
+    }
+    let pending = pending_here(model);
+    let selected = model
+        .selected_message
+        .clone()
+        .filter(|id| model.focus() == Panel::Feed && pending.contains(id));
+    let target = match origin {
+        Origin::Key => selected,
+        Origin::Command => selected.or_else(|| pending.first().cloned()),
+    };
+    let permission = target.and_then(|id| {
+        model
+            .world
+            .all_messages()
+            .find(|m| m.id == id)
+            .and_then(|m| match &m.content {
+                Content::Permission(request) => Some(request.id.clone()),
+                _ => None,
+            })
+    });
+    match permission {
+        Some(permission) => vec![Effect::Send(Command::Resolve {
+            permission,
+            decision,
+        })],
+        None => {
+            let why = if pending.is_empty() {
+                "no requests waiting here"
+            } else {
+                "select a request first: ]p goes to the next one"
+            };
+            model.status = Some(Status::Info(why.into()));
+            vec![]
+        }
+    }
+}
+
+/// Moves the feed's selection to the next (or previous) request waiting,
+/// and the focus to the feed; from no selection, the oldest (or newest).
+fn jump_to_pending(model: &mut Model, forward: bool) {
+    let pending = pending_here(model);
+    if pending.is_empty() {
+        model.status = Some(Status::Info("no requests waiting here".into()));
+        return;
+    }
+    let room = match &model.screen {
+        Screen::Room(room) => Some(room.clone()),
+        Screen::Lobby => None,
+    };
+    let order = present::message_order(&model.world, room.as_ref());
+    let position = |id: &MessageId| order.iter().position(|m| m == id);
+    let here = model.selected_message.as_ref().and_then(position);
+    let target = match (here, forward) {
+        (None, true) => pending.first(),
+        (None, false) => pending.last(),
+        (Some(here), true) => pending
+            .iter()
+            .find(|id| position(id).is_some_and(|p| p > here))
+            .or(pending.last()),
+        (Some(here), false) => pending
+            .iter()
+            .rev()
+            .find(|id| position(id).is_some_and(|p| p < here))
+            .or(pending.first()),
+    };
+    model.selected_message = target.cloned();
+    model.focus = Panel::Feed;
+}
+
 /// Carries out one of the app's own actions.
-fn act(model: &mut Model, intent: Intent) -> Vec<Effect> {
+fn act(model: &mut Model, intent: Intent, origin: Origin) -> Vec<Effect> {
     match intent {
         Intent::Quit => return vec![Effect::Quit],
+        Intent::Approve => return decide(model, Decision::Approve, origin),
+        Intent::Deny => return decide(model, Decision::Deny, origin),
+        Intent::NextPending => jump_to_pending(model, true),
+        Intent::PreviousPending => jump_to_pending(model, false),
         Intent::Write => start_writing(model, ""),
         Intent::Command => start_writing(model, "/"),
         Intent::Focus(direction) => {
@@ -286,7 +399,7 @@ fn submit(model: &mut Model) -> Vec<Effect> {
         return match model.registry.command(line) {
             Ok((entry, args)) => {
                 let action = entry.id.clone();
-                run(model, &action, args)
+                run(model, &action, args, Origin::Command)
             }
             Err(err) => {
                 model.status = Some(Status::Error(err.to_string()));

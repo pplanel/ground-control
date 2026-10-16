@@ -198,6 +198,30 @@ impl Keymap {
                     "type a /command",
                     Some("command"),
                 ),
+                bind(
+                    vec![vec![key!(a)]],
+                    Intent::Approve,
+                    "approve the selected request",
+                    None,
+                ),
+                bind(
+                    vec![vec![key!(d)]],
+                    Intent::Deny,
+                    "deny the selected request",
+                    None,
+                ),
+                bind(
+                    vec![vec![key!(']'), key!(p)]],
+                    Intent::NextPending,
+                    "next request waiting",
+                    None,
+                ),
+                bind(
+                    vec![vec![key!('['), key!(p)]],
+                    Intent::PreviousPending,
+                    "previous request waiting",
+                    None,
+                ),
                 bind(vec![vec![key!('?')]], Intent::Help, "keys", Some("keys")),
             ],
         }

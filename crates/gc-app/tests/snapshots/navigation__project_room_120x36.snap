@@ -1,5 +1,6 @@
 ---
 source: crates/gc-app/tests/navigation.rs
+assertion_line: 359
 expression: "render(&m, 120, 36)"
 ---
 "                                                                                                                        "
@@ -29,10 +30,10 @@ expression: "render(&m, 120, 36)"
 "                                                                                                                        "
 "                                                                                                                        "
 "                                                                                                                        "
-"                                                                                                                        "
 "                           25m ⚙ #38 cargo test failed on aarch64-darwin                                                "
 "                            6m Duncan Looking at the tail race in sync.rs                                               "
 "                            2m ? tail-fix Bash cargo test -p claude-mesh sync::tail                                     "
+"                               a approve · d deny                                                                       "
 "                                                                                                                        "
 "╭ claude-mesh ─────────────────────────────────────────────────────────────────────────────────────────────────────────╮"
 "│ ❯  i to write · / for a command                                                                                      │"

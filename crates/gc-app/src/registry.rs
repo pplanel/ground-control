@@ -89,6 +89,8 @@ impl Registry {
                 let commands: &[&str] = match intent {
                     Intent::Quit => &["quit", "q", "qa", "qall"],
                     Intent::Help => &["help"],
+                    Intent::Approve => &["approve"],
+                    Intent::Deny => &["deny"],
                     _ => &[],
                 };
                 Entry {

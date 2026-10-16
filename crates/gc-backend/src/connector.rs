@@ -17,7 +17,8 @@
 //! without being asked. `spec` and `invoke` are exhaustive `match`es, so
 //! an action can't be offered without being handled, or the other way
 //! round. A connector that carries what is written in the bar also
-//! implements [`Chat`].
+//! implements [`Chat`]; one that speaks for agents, deciding their
+//! permission requests, implements [`Agents`].
 //!
 //! Everything a connector makes happen goes to its [`Outbox`]. It may
 //! take its time (call an API, wait for a run), but what takes long
@@ -83,9 +84,9 @@ use std::time::Duration;
 use gc_domain::action::{ActionSpec, Capabilities, Context, Scope};
 use gc_domain::command::Command;
 use gc_domain::event::DomainEvent;
-use gc_domain::id::{ActionId, MemberId, MessageId, SignalId};
+use gc_domain::id::{ActionId, MemberId, MessageId, PermissionId, SignalId};
 use gc_domain::member::Presence;
-use gc_domain::message::{About, Content, Message};
+use gc_domain::message::{About, Content, Decision, Message};
 use gc_domain::plug::Plug;
 use gc_domain::signal::{SignalSpec, Subject, SubjectKind, Value};
 use jiff::{SignedDuration, Timestamp};
@@ -229,6 +230,20 @@ pub trait Chat: Connector {
     /// Posts `text` in `about`, reporting what happens to `out`.
     fn post(&mut self, about: About, text: String, out: &Outbox)
     -> impl Future<Output = ()> + Send;
+}
+
+/// A connector that speaks for agents: it hears their permission
+/// requests decided, passes the decision on, and reports what follows.
+/// Plug it with [`spawn_agents`].
+pub trait Agents: Connector {
+    /// Passes `decision` on `permission` to the agent that asked,
+    /// reporting what happens to `out`.
+    fn resolve(
+        &mut self,
+        permission: PermissionId,
+        decision: Decision,
+        out: &Outbox,
+    ) -> impl Future<Output = ()> + Send;
 }
 
 /// No actions, for a connector that offers none.
@@ -389,7 +404,21 @@ pub fn describe<C: Connector>(connector: &C) -> Plug {
 /// How a chat connector looks to the app.
 pub fn describe_chat<C: Chat>(connector: &C) -> Plug {
     Plug {
-        capabilities: Capabilities { chat: true },
+        capabilities: Capabilities {
+            chat: true,
+            ..Capabilities::default()
+        },
+        ..describe(connector)
+    }
+}
+
+/// How a connector that speaks for agents looks to the app.
+pub fn describe_agents<C: Agents>(connector: &C) -> Plug {
+    Plug {
+        capabilities: Capabilities {
+            agents: true,
+            ..Capabilities::default()
+        },
         ..describe(connector)
     }
 }
@@ -408,12 +437,30 @@ pub fn spawn_chat<C: Chat>(connector: C, out: Outbox) -> Plugged {
     run(Chatty(connector), plug, out)
 }
 
-/// A connector as its inbox runs it: what to do with each command.
+/// Plugs a connector that speaks for agents in: as [`spawn`], and
+/// decisions on permission requests go to it too.
+pub fn spawn_agents<C: Agents>(connector: C, out: Outbox) -> Plugged {
+    let plug = describe_agents(&connector);
+    run(Agency(connector), plug, out)
+}
+
+/// A connector as its inbox runs it: what to do with each command. What
+/// isn't the connector's business (a post to a connector that isn't a
+/// chat) does nothing.
 trait Actor: Send + 'static {
     type Connector: Connector;
     fn connector(&mut self) -> &mut Self::Connector;
-    fn post(&mut self, about: About, text: String, out: &Outbox)
-    -> impl Future<Output = ()> + Send;
+    fn post(&mut self, _: About, _: String, _: &Outbox) -> impl Future<Output = ()> + Send {
+        async {}
+    }
+    fn resolve(
+        &mut self,
+        _: PermissionId,
+        _: Decision,
+        _: &Outbox,
+    ) -> impl Future<Output = ()> + Send {
+        async {}
+    }
 }
 
 /// A connector that isn't a chat: posts aren't its business.
@@ -424,7 +471,19 @@ impl<C: Connector> Actor for Plain<C> {
     fn connector(&mut self) -> &mut C {
         &mut self.0
     }
-    async fn post(&mut self, _: About, _: String, _: &Outbox) {}
+}
+
+/// A connector that speaks for agents: decisions go to it.
+struct Agency<C>(C);
+
+impl<C: Agents> Actor for Agency<C> {
+    type Connector = C;
+    fn connector(&mut self) -> &mut C {
+        &mut self.0
+    }
+    async fn resolve(&mut self, permission: PermissionId, decision: Decision, out: &Outbox) {
+        self.0.resolve(permission, decision, out).await;
+    }
 }
 
 /// A chat connector: posts go to it.
@@ -449,6 +508,10 @@ fn run<A: Actor>(mut actor: A, plug: Plug, out: Outbox) -> Plugged {
         while let Some(command) = commands.recv().await {
             match command {
                 Command::Post { about, text } => actor.post(about, text, &out).await,
+                Command::Resolve {
+                    permission,
+                    decision,
+                } => actor.resolve(permission, decision, &out).await,
                 Command::Invoke { action, context } => {
                     let parsed = action
                         .to_string()

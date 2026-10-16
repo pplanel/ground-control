@@ -1,5 +1,6 @@
 ---
 source: crates/gc-app/tests/navigation.rs
+assertion_line: 367
 expression: "render(&m, 120, 36)"
 ---
 "                                                                                                                        "
@@ -26,13 +27,13 @@ expression: "render(&m, 120, 36)"
 "                                                                                                                        "
 "                                                                                                                        "
 "                                                                                                                        "
-"                                                                                                                        "
-"                                                                                                                        "
 "                           25m claude-mesh    ⚙ #38 cargo test failed on aarch64-darwin                                 "
 "                           18m imperium       ▣ imperium stopped answering                                              "
 "                            2m claude-mesh    ? tail-fix Bash cargo test -p claude-mesh                                 "
 "                                              sync::tail                                                                "
+"                                              a approve · d deny                                                        "
 "                            1m ground-control ? rooms Edit crates/gc-app/src/view.rs                                    "
+"                                              a approve · d deny                                                        "
 "                                                                                                                        "
 "╭ Alerts ──────────────────────────────────────────────────────────────────────────────────────────────────────────────╮"
 "│ ❯  i to write · / for a command                                                                                      │"

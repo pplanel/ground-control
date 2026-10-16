@@ -160,8 +160,26 @@ impl<'a> Feed<'a> {
                 Span::styled(line.clone(), body_style),
             ])
         });
+        // A request waiting is a card: it says how to answer it.
+        let keys = matches!(
+            row.line,
+            FeedLine::Permission {
+                state: PermissionState::Pending,
+                ..
+            }
+        )
+        .then(|| {
+            Line::from(vec![
+                Span::raw(" ".repeat(indent)),
+                Span::styled("a", theme.text_strong),
+                Span::styled(" approve", theme.text_subtle),
+                Span::styled(" · ", theme.separator),
+                Span::styled("d", theme.text_strong),
+                Span::styled(" deny", theme.text_subtle),
+            ])
+        });
         ListItem::new(Text::from_iter(
-            std::iter::once(Line::from(first)).chain(rest),
+            std::iter::once(Line::from(first)).chain(rest).chain(keys),
         ))
     }
 

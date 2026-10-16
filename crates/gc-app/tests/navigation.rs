@@ -3,16 +3,18 @@
 use gc_app::nav::{Direction, Panel};
 use gc_app::{Effect, Model, Msg, Screen, update, view};
 use gc_backend::connector::{
-    Emit, Outbox, Plugged, Stamper, describe, describe_chat, spawn, spawn_chat,
+    Emit, Outbox, Plugged, Stamper, describe, describe_agents, describe_chat, spawn, spawn_agents,
+    spawn_chat,
 };
 use gc_backend::domain::action::Context;
-use gc_backend::domain::id::{ActionId, MemberId, MessageId, ProjectId, SignalId};
+use gc_backend::domain::id::{ActionId, MemberId, MessageId, PermissionId, ProjectId, SignalId};
 use gc_backend::domain::message::About;
+use gc_backend::domain::message::Decision;
 use gc_backend::domain::plug::Plug;
 use gc_backend::domain::room::Room;
 use gc_backend::domain::signal::Subject;
 use gc_backend::domain::{Command, DomainEvent};
-use gc_backend::mock::{CiState, MockGithub, Responder, fixtures};
+use gc_backend::mock::{CiState, MockGithub, MockMesh, Responder, fixtures};
 use gc_ui::Theme;
 use jiff::Timestamp;
 use ratatui::Terminal;
@@ -33,12 +35,17 @@ fn lobby(width: u16, height: u16) -> Model {
     );
     plug(&mut model, describe_chat(&responder()));
     plug(&mut model, describe(&MockGithub::default()));
+    plug(&mut model, describe_agents(&mesh()));
     model
 }
 
 /// Plugs `connector` in, as the runtime does.
 fn plug(model: &mut Model, plug: Plug) {
     model.plug(plug);
+}
+
+fn mesh() -> MockMesh {
+    MockMesh::new(fixtures::world(now()))
 }
 
 fn responder() -> Responder {
@@ -515,9 +522,10 @@ fn lobby_single_column_50x24() {
 /// A connector plugged in and running, and what it sends.
 type Running = (Plugged, tokio::sync::mpsc::Receiver<Emit>);
 
-/// Sends `effects` to the running connector and applies what comes back,
-/// stamped as the runtime does, until it goes quiet. Time is paused in
-/// these tests, so its waits are skipped.
+/// Sends `effects` to the running connector and applies what comes back
+/// in the next minute, stamped as the runtime does. A fixed window, since
+/// some connectors (the mesh) never go quiet; time is paused in these
+/// tests, so the minute passes at once.
 async fn deliver(model: &mut Model, (connector, mut seen): Running, effects: Vec<Effect>) {
     let mut stamper = Stamper::default();
     let world = Box::new(model.world().clone());
@@ -528,8 +536,8 @@ async fn deliver(model: &mut Model, (connector, mut seen): Running, effects: Vec
         };
         connector.send(command);
     }
-    let quiet = std::time::Duration::from_secs(30);
-    while let Ok(Some(emit)) = tokio::time::timeout(quiet, seen.recv()).await {
+    let end = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
+    while let Ok(Some(emit)) = tokio::time::timeout_at(end, seen.recv()).await {
         update(model, Msg::Domain(stamper.stamp(emit, now())));
     }
 }
@@ -792,4 +800,130 @@ fn with_no_chat_plugged_writing_says_so_and_keeps_the_text() {
         ))
     );
     assert_eq!(m.draft(), "anyone?", "the text stays in the bar");
+}
+
+fn running_mesh() -> Running {
+    let (out, seen) = Outbox::channel(64);
+    (spawn_agents(mesh(), out), seen)
+}
+
+/// The id of the permission request `agent` made in the fixtures.
+fn request_of(m: &Model, agent: &str) -> PermissionId {
+    m.world()
+        .pending(None)
+        .find(|(_, r)| r.from == MemberId::new(agent))
+        .map(|(_, r)| r.id.clone())
+        .expect("a request waiting")
+}
+
+#[test]
+fn next_pending_selects_the_request_and_a_approves_it() {
+    let mut m = in_ground_control();
+    press(&mut m, "]p");
+    assert_eq!(m.focus(), Panel::Feed);
+    let permission = request_of(&m, "rooms");
+    assert_eq!(
+        press(&mut m, "a"),
+        vec![Effect::Send(Command::Resolve {
+            permission,
+            decision: Decision::Approve,
+        })]
+    );
+}
+
+#[test]
+fn keys_never_decide_what_isnt_selected() {
+    let mut m = in_ground_control();
+    assert_eq!(press(&mut m, "a"), vec![], "nothing selected");
+    assert_eq!(
+        m.status(),
+        Some(&gc_app::Status::Info(
+            "select a request first: ]p goes to the next one".into()
+        ))
+    );
+    ctrl(&mut m, 'l');
+    press(&mut m, "gg");
+    assert_eq!(press(&mut m, "d"), vec![], "a chat line selected");
+}
+
+#[test]
+fn a_command_with_nothing_selected_decides_the_oldest_request_here() {
+    let mut m = lobby(120, 36);
+    let oldest = request_of(&m, "tail-fix");
+    assert_eq!(
+        write(&mut m, "/deny"),
+        vec![Effect::Send(Command::Resolve {
+            permission: oldest,
+            decision: Decision::Deny,
+        })]
+    );
+}
+
+#[test]
+fn pending_jumps_go_both_ways_and_stop_at_the_ends() {
+    let mut m = lobby(120, 36);
+    let tail_fix = request_of(&m, "tail-fix");
+    let rooms = request_of(&m, "rooms");
+    let selected_request = |m: &Model| {
+        let id = m.selected_message().cloned()?;
+        m.world()
+            .all_messages()
+            .find(|msg| msg.id == id)
+            .and_then(|msg| match &msg.content {
+                gc_backend::domain::message::Content::Permission(r) => Some(r.id.clone()),
+                _ => None,
+            })
+    };
+    press(&mut m, "]p");
+    assert_eq!(selected_request(&m), Some(tail_fix.clone()), "oldest first");
+    press(&mut m, "]p");
+    assert_eq!(selected_request(&m), Some(rooms.clone()));
+    press(&mut m, "]p");
+    assert_eq!(selected_request(&m), Some(rooms), "stays at the last");
+    press(&mut m, "[p");
+    assert_eq!(selected_request(&m), Some(tail_fix));
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_approval_comes_back_decided_with_the_agent_answering() {
+    let mut m = in_ground_control();
+    press(&mut m, "]p");
+    let effects = press(&mut m, "a");
+    deliver(&mut m, running_mesh(), effects).await;
+    assert_eq!(
+        m.world().pending(Some(&project("ground-control"))).count(),
+        0
+    );
+    let last = m
+        .world()
+        .messages(&project("ground-control"))
+        .last()
+        .map(|msg| msg.fallback_body());
+    assert_eq!(
+        last.as_deref(),
+        Some("Thanks, going ahead: Edit crates/gc-app/src/view.rs.")
+    );
+}
+
+#[test]
+fn with_no_agent_connector_deciding_says_so() {
+    let mut m = Model::new(Theme::default(), "0.1.0", fixtures::me(), now());
+    update(
+        &mut m,
+        Msg::Resize {
+            width: 120,
+            height: 36,
+        },
+    );
+    update(
+        &mut m,
+        Msg::Domain(DomainEvent::Snapshot(Box::new(fixtures::world(now())))),
+    );
+    assert_eq!(write(&mut m, "/approve"), vec![]);
+    assert_eq!(
+        m.status(),
+        Some(&gc_app::Status::Info(
+            "no agent connector plugged: nothing passes the decision on".into()
+        ))
+    );
 }

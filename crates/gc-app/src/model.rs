@@ -113,7 +113,7 @@ impl Model {
     /// them; and what it can do. Whatever clashes with what is already
     /// there is left out and reported on the bottom line.
     pub fn plug(&mut self, plug: Plug) {
-        self.capabilities.chat |= plug.capabilities.chat;
+        self.capabilities = self.capabilities.union(plug.capabilities);
         self.signals.extend(plug.signals);
         let problems = self.registry.plug(plug.actions);
         if !problems.is_empty() {

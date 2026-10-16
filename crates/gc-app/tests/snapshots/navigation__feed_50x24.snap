@@ -1,12 +1,10 @@
 ---
 source: crates/gc-app/tests/navigation.rs
-assertion_line: 502
+assertion_line: 519
 expression: "render(&m, 50, 24)"
 ---
 "                                                  "
 " Lobby ────────────────────────────────────────── "
-" 25m claude-mesh    ⚙ #38 cargo test failed on    "
-"                    aarch64-darwin                "
 " 20m airshell       ◇ AIR-61 moved to In Progress "
 " 18m imperium       ▣ imperium stopped answering  "
 " 15m @Ana           Ana Can you look at the       "
@@ -20,8 +18,10 @@ expression: "render(&m, 50, 24)"
 "                    presenters next.              "
 "  2m claude-mesh    ? tail-fix Bash cargo test -p "
 "                    claude-mesh sync::tail        "
+"                    a approve · d deny            "
 "  1m ground-control ? rooms Edit crates/gc-app/   "
 "                    src/view.rs                   "
+"                    a approve · d deny            "
 "                                                  "
 "╭ lobby ─────────────────────────────────────────╮"
 "│ ❯  i to write · / for a command                │"

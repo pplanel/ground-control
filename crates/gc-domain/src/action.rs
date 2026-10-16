@@ -55,4 +55,25 @@ pub struct Context {
 pub struct Capabilities {
     /// It carries what is written in the bar.
     pub chat: bool,
+    /// It speaks for agents: their permission requests go to it.
+    pub agents: bool,
+}
+
+impl Capabilities {
+    /// What `self` and `other` can do together.
+    ///
+    /// ```
+    /// use gc_domain::action::Capabilities;
+    ///
+    /// let chat = Capabilities { chat: true, ..Capabilities::default() };
+    /// let agents = Capabilities { agents: true, ..Capabilities::default() };
+    /// assert_eq!(chat.union(agents), Capabilities { chat: true, agents: true });
+    /// ```
+    pub fn union(self, other: Self) -> Self {
+        let Self { chat, agents } = other;
+        Self {
+            chat: self.chat || chat,
+            agents: self.agents || agents,
+        }
+    }
 }
