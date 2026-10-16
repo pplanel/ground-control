@@ -1179,12 +1179,83 @@ fn a_question_says_so_and_a_opens_it_and_enter_answers_the_connector() {
 }
 
 #[test]
-fn with_no_question_waiting_a_says_so() {
-    let mut m = lobby(120, 36);
+fn with_nothing_waiting_a_says_so() {
+    let mut m = Model::new(Theme::default(), "0.1.0", fixtures::me(), now());
+    update(
+        &mut m,
+        Msg::Resize {
+            width: 120,
+            height: 36,
+        },
+    );
     press(&mut m, "A");
     assert!(!m.form_open());
     assert_eq!(
         m.status(),
-        Some(&gc_app::Status::Info("no questions waiting".into()))
+        Some(&gc_app::Status::Info("nothing waiting for you".into()))
+    );
+}
+
+/// A new permission request from rooms, as an agent's connector posts it.
+fn new_request(id: u64) -> DomainEvent {
+    use gc_backend::domain::message::{Content, Message, PermissionRequest, PermissionState};
+    DomainEvent::Posted(Message {
+        id: MessageId::new(10_000 + id),
+        at: now(),
+        about: About::Project(ProjectId::new("ground-control")),
+        content: Content::Permission(PermissionRequest {
+            id: PermissionId::new(id),
+            from: MemberId::new("rooms"),
+            tool: "Bash".into(),
+            summary: "cargo test -p gc-app".into(),
+            state: PermissionState::Pending,
+        }),
+    })
+}
+
+#[test]
+fn a_new_request_pops_up_and_y_approves_it() {
+    let mut m = lobby(120, 36);
+    update(&mut m, Msg::Domain(new_request(77)));
+    assert!(m.form_open(), "it asks at once");
+    let screen = format!("{:?}", render(&m, 120, 36).buffer());
+    assert!(screen.contains("rooms asks to use Bash"), "titled");
+    press(&mut m, "d");
+    let screen = format!("{:?}", render(&m, 120, 36).buffer());
+    assert!(screen.contains("cargo test -p gc-app"), "details show");
+    assert!(m.form_open(), "details don't answer");
+    assert_eq!(
+        press(&mut m, "y"),
+        vec![Effect::Send(Command::Resolve {
+            permission: PermissionId::new(77u64),
+            decision: Decision::Approve,
+        })]
+    );
+    assert!(!m.form_open());
+}
+
+#[test]
+fn a_request_never_takes_the_keyboard_while_you_write() {
+    let mut m = in_ground_control();
+    press(&mut m, "ihalf a sente");
+    update(&mut m, Msg::Domain(new_request(78)));
+    assert!(!m.form_open(), "no popup while writing");
+    assert_eq!(m.draft(), "half a sente");
+    assert_eq!(
+        m.status(),
+        Some(&gc_app::Status::Info(
+            "rooms asks to use Bash · A to answer".into()
+        ))
+    );
+    esc(&mut m);
+    let oldest = request_of(&m, "tail-fix");
+    press(&mut m, "A");
+    assert!(m.form_open(), "A opens the oldest waiting");
+    assert_eq!(
+        press(&mut m, "n"),
+        vec![Effect::Send(Command::Resolve {
+            permission: oldest,
+            decision: Decision::Deny,
+        })]
     );
 }

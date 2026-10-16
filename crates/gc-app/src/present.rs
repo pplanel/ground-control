@@ -472,7 +472,7 @@ fn author(world: &World, id: &MemberId) -> Author {
 
 /// What a message is about, named for a feed that mixes them: the project,
 /// `@` and the other member of a direct conversation, or the machine.
-fn label(world: &World, about: &About, me: &MemberId) -> String {
+pub(crate) fn label(world: &World, about: &About, me: &MemberId) -> String {
     match about {
         About::Project(project) => project.to_string(),
         About::Direct(direct) => format!(

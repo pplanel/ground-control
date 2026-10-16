@@ -44,7 +44,10 @@ pub fn view(model: &Model, frame: &mut Frame) {
     if let Some(form) = &model.form {
         let rows = form.rows();
         frame.render_widget(
-            FormView::new(&form.summary, &rows, form.focus, theme).error(form.error.as_deref()),
+            FormView::new(&form.summary, &rows, form.focus, theme)
+                .error(form.error.as_deref())
+                .detail(form.detail())
+                .keys(form.keys()),
             frame.area(),
         );
     }

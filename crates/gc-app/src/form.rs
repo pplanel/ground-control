@@ -9,7 +9,8 @@
 use gc_domain::Command;
 use gc_domain::action::Context;
 use gc_domain::form::{Answers, Field, FieldKind, FormSpec, Question};
-use gc_domain::id::{ActionId, ProjectId, QuestionId};
+use gc_domain::id::{ActionId, PermissionId, ProjectId, QuestionId};
+use gc_domain::message::{Decision, PermissionRequest};
 use gc_ui::form::{FormRow, FormValue};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
@@ -21,6 +22,10 @@ pub(crate) struct OpenForm {
     target: Target,
     /// The form's title: the action's summary, or the question.
     pub(crate) summary: String,
+    /// What a permission request asks for, in full.
+    details: Vec<String>,
+    /// Whether the details show.
+    details_shown: bool,
     pub(crate) fields: Vec<Field>,
     pub(crate) answers: Vec<Answer>,
     pub(crate) focus: usize,
@@ -38,7 +43,12 @@ enum Target {
     },
     /// A question a connector asked while it works.
     Question { id: QuestionId, connector: String },
+    /// An agent's permission request: yes, no, or details first.
+    Permission { id: PermissionId },
 }
+
+/// The answers a permission popup offers, in order.
+const PERMISSION: [&str; 3] = ["yes", "no", "details"];
 
 /// One field's answer so far.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,6 +75,38 @@ impl OpenForm {
         Self::open(target, summary, spec)
     }
 
+    /// The popup for a permission request: `who` asks to use the
+    /// request's tool; Yes, No, or Details, which shows `details` above.
+    pub(crate) fn permission(request: &PermissionRequest, who: &str, details: Vec<String>) -> Self {
+        let target = Target::Permission {
+            id: request.id.clone(),
+        };
+        let spec = FormSpec {
+            fields: vec![Field::choice("answer", "Allow", &PERMISSION)],
+        };
+        let mut form = Self::open(target, format!("{who} asks to use {}", request.tool), spec);
+        form.details = details;
+        form
+    }
+
+    /// The lines to show above the fields: a permission request's details,
+    /// once asked for.
+    pub(crate) fn detail(&self) -> &[String] {
+        if self.details_shown {
+            &self.details
+        } else {
+            &[]
+        }
+    }
+
+    /// The keys line the popup shows.
+    pub(crate) fn keys(&self) -> &'static str {
+        match self.target {
+            Target::Permission { .. } => "y yes · n no · d details · ←→ enter · esc later",
+            _ => "tab next · ←→ pick · space flip · enter run · esc cancel",
+        }
+    }
+
     /// `question`'s form, every field at its default.
     pub(crate) fn question(question: &Question) -> Self {
         let target = Target::Question {
@@ -87,6 +129,8 @@ impl OpenForm {
         Self {
             target,
             summary,
+            details: Vec::new(),
+            details_shown: false,
             fields: spec.fields,
             answers,
             focus: 0,
@@ -126,6 +170,33 @@ pub(crate) fn key(open: &mut Option<OpenForm>, key: KeyEvent) -> Option<Command>
     let form = open.as_mut()?;
     let count = form.fields.len();
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    if let Target::Permission { id } = &form.target {
+        let id = id.clone();
+        let chosen = match form.answers.first() {
+            Some(Answer::Choice(i)) => PERMISSION.get(*i).copied(),
+            _ => None,
+        };
+        let decide = |open: &mut Option<OpenForm>, decision| {
+            *open = None;
+            Some(Command::Resolve {
+                permission: id.clone(),
+                decision,
+            })
+        };
+        match (key.code, chosen) {
+            (KeyCode::Char('y'), _) | (KeyCode::Enter, Some("yes")) => {
+                return decide(open, Decision::Approve);
+            }
+            (KeyCode::Char('n'), _) | (KeyCode::Enter, Some("no")) => {
+                return decide(open, Decision::Deny);
+            }
+            (KeyCode::Char('d'), _) | (KeyCode::Enter, Some("details")) => {
+                form.details_shown = !form.details_shown;
+                return None;
+            }
+            _ => {}
+        }
+    }
     match key.code {
         KeyCode::Esc => *open = None,
         KeyCode::Enter => match form.answers() {
@@ -149,6 +220,8 @@ pub(crate) fn key(open: &mut Option<OpenForm>, key: KeyEvent) -> Option<Command>
                         connector,
                         answers,
                     },
+                    // Enter is handled above for permissions.
+                    Target::Permission { .. } => return None,
                 });
             }
             Err(why) => form.error = Some(why),

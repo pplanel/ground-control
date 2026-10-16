@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 
 use gc_domain::form::FormSpec;
 use gc_domain::id::{ActionId, MessageId, TabId};
-use gc_domain::message::{Content, Decision};
+use gc_domain::message::{Content, Decision, Message, PermissionRequest, PermissionState};
 use gc_domain::room::Room;
 use gc_domain::{Command, DomainEvent};
 use jiff::Timestamp;
@@ -114,6 +114,13 @@ fn step_model(model: &mut Model, msg: Msg) -> Vec<Effect> {
                     question.connector, question.title
                 )));
             }
+            let request = match &event {
+                DomainEvent::Posted(Message {
+                    content: Content::Permission(request),
+                    ..
+                }) if request.state == PermissionState::Pending => Some(request.clone()),
+                _ => None,
+            };
             let arrived = match &event {
                 DomainEvent::Posted(message) => Some(message.clone()),
                 _ => None,
@@ -128,6 +135,22 @@ fn step_model(model: &mut Model, msg: Msg) -> Vec<Effect> {
                     member: model.me.clone(),
                     up_to: message.id,
                 });
+            }
+            if let Some(request) = request {
+                // An agent is stopped until someone answers: ask now,
+                // unless that would take the keyboard from you.
+                let busy = model.mode == Mode::Insert
+                    || model.form.is_some()
+                    || model.switcher.is_some()
+                    || model.help;
+                if busy {
+                    model.status = Some(Status::Info(format!(
+                        "{} · A to answer",
+                        permission_title(model, &request)
+                    )));
+                } else {
+                    model.form = Some(permission_popup(model, &request));
+                }
             }
             vec![]
         }
@@ -210,6 +233,35 @@ fn invoke(
             ..Context::default()
         },
     })]
+}
+
+/// "Liet asks to use Bash": who asks, and for what tool.
+fn permission_title(model: &Model, request: &PermissionRequest) -> String {
+    let who = model
+        .world
+        .member(&request.from)
+        .map_or_else(|| request.from.to_string(), |m| m.name.clone());
+    format!("{who} asks to use {}", request.tool)
+}
+
+/// The popup for `request`: Yes, No, or Details (who, where, and the
+/// whole of what it asks).
+fn permission_popup(model: &Model, request: &PermissionRequest) -> OpenForm {
+    let who = model
+        .world
+        .member(&request.from)
+        .map_or_else(|| request.from.to_string(), |m| m.name.clone());
+    let room = model
+        .world
+        .all_messages()
+        .find(|m| matches!(&m.content, Content::Permission(r) if r.id == request.id))
+        .map(|m| present::label(&model.world, &m.about, &model.me))
+        .unwrap_or_default();
+    let details = vec![
+        format!("{} in {room}", request.tool),
+        request.summary.clone(),
+    ];
+    OpenForm::permission(request, &who, details)
 }
 
 /// Where an action was asked for.
@@ -325,14 +377,19 @@ fn act(model: &mut Model, intent: Intent, origin: Origin) -> Vec<Effect> {
         Intent::Approve => return decide(model, Decision::Approve, origin),
         Intent::Deny => return decide(model, Decision::Deny, origin),
         Intent::Metrics => model.metrics_open = !model.metrics_open,
-        Intent::Answer => match model.world.questions().next() {
-            Some(question) => {
+        Intent::Answer => {
+            if let Some(question) = model.world.questions().next() {
                 model.status = None;
                 model.mode = Mode::Normal;
                 model.form = Some(OpenForm::question(question));
+            } else if let Some(request) = model.world.pending(None).map(|(_, r)| r.clone()).next() {
+                model.status = None;
+                model.mode = Mode::Normal;
+                model.form = Some(permission_popup(model, &request));
+            } else {
+                model.status = Some(Status::Info("nothing waiting for you".into()));
             }
-            None => model.status = Some(Status::Info("no questions waiting".into())),
-        },
+        }
         Intent::Back if model.metrics_open => model.metrics_open = false,
         Intent::Switch => {
             model.status = None;
