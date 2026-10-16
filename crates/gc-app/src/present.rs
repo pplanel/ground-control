@@ -131,14 +131,27 @@ fn feed(
     room: Option<&Room>,
     labelled: bool,
 ) -> Vec<FeedRow> {
-    sorted_messages(world, room)
+    let mut rows: Vec<FeedRow> = sorted_messages(world, room)
         .into_iter()
         .map(|message| FeedRow {
             time: ago(now, message.at),
             room: labelled.then(|| label(world, &message.about, me)),
             line: feed_line(world, &message.content),
         })
-        .collect()
+        .collect();
+    // What agents are writing comes last, after every message, so the
+    // rows before keep their places.
+    if let Some(about) = room.and_then(Room::about) {
+        rows.extend(world.drafts(&about).map(|(member, text)| FeedRow {
+            time: "now".into(),
+            room: None,
+            line: FeedLine::Typing {
+                author: author(world, member),
+                text: text.to_string(),
+            },
+        }));
+    }
+    rows
 }
 
 /// A room's name: the project, `Alerts`, or `@` and the other member.

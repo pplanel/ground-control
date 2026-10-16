@@ -54,6 +54,7 @@ pub fn command() -> Vec<String> {
         "stream-json",
         "--verbose",
         "--replay-user-messages",
+        "--include-partial-messages",
         "--permission-prompt-tool",
         "stdio",
     ]
@@ -120,6 +121,8 @@ pub struct Reader {
     /// Tool uses that have their result: their permission requests were
     /// answered before (see [`answered`]).
     pub answered: HashSet<String>,
+    /// The reply streaming in, so far.
+    pub draft: String,
 }
 
 /// The tool uses in a session's `history` that have a result, allowed or
@@ -142,10 +145,64 @@ pub fn answered(history: &str) -> HashSet<String> {
 
 impl Reader {
     /// What `line` means for the room; `next` hands out permission ids.
-    pub fn line(&self, line: &str, next: &mut impl FnMut() -> PermissionId) -> Vec<Effect> {
+    pub fn line(&mut self, line: &str, next: &mut impl FnMut() -> PermissionId) -> Vec<Effect> {
         let Ok(output) = ClaudeOutput::parse_json_tolerant(line.trim()) else {
             return Vec::new();
         };
+        if let ClaudeOutput::StreamEvent(stream) = &output {
+            if stream.parent_tool_use_id.is_some() {
+                return Vec::new();
+            }
+            return self.stream(&stream.event);
+        }
+        // The reply in full replaces what streamed in; so does the end of
+        // a turn, finished or not.
+        let done = match &output {
+            ClaudeOutput::Assistant(assistant) => assistant.parent_tool_use_id.is_none(),
+            ClaudeOutput::Result(_) => true,
+            _ => false,
+        };
+        let mut effects = Vec::new();
+        if done && !self.draft.is_empty() {
+            self.draft.clear();
+            effects.push(self.typing());
+        }
+        effects.extend(self.translate(output, next));
+        effects
+    }
+
+    /// What an event of the reply streaming in means: the text so far.
+    fn stream(&mut self, event: &Value) -> Vec<Effect> {
+        match event["type"].as_str() {
+            Some("message_start") => {
+                self.draft.clear();
+                Vec::new()
+            }
+            Some("content_block_delta") if event["delta"]["type"] == "text_delta" => {
+                self.draft
+                    .push_str(event["delta"]["text"].as_str().unwrap_or_default());
+                vec![self.typing()]
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// Tells the room what Claude has written so far.
+    fn typing(&self) -> Effect {
+        Effect::Emit(Emit::Event(DomainEvent::Typing {
+            about: self.about.clone(),
+            member: self.agent.clone(),
+            text: self.draft.trim_start().to_string(),
+            at: jiff::Timestamp::now(),
+        }))
+    }
+
+    /// What a whole message means for the room.
+    fn translate(
+        &self,
+        output: ClaudeOutput,
+        next: &mut impl FnMut() -> PermissionId,
+    ) -> Vec<Effect> {
         let post = |content| {
             Effect::Emit(Emit::Post {
                 about: self.about.clone(),
@@ -268,6 +325,20 @@ impl Reader {
             },
             ClaudeOutput::System(system) if matches!(system.subtype, SystemSubtype::Init) => {
                 vec![presence(Presence::Idle)]
+            }
+            ClaudeOutput::System(system) if matches!(system.subtype, SystemSubtype::ApiRetry) => {
+                let data = &system.data;
+                let delay = data["retry_delay_ms"].as_u64().unwrap_or_default() / 1000;
+                vec![post(Content::Event(Event {
+                    source: Source::Process,
+                    text: format!(
+                        "API retry {}/{} in {delay}s ({})",
+                        data["attempt"],
+                        data["max_retries"],
+                        data["error"].as_str().unwrap_or("unknown"),
+                    ),
+                    level: Level::Alert,
+                }))]
             }
             _ => Vec::new(),
         }
@@ -538,6 +609,7 @@ impl Held {
             me: self.me.clone(),
             about: project.map_or_else(|| About::Host(self.host.clone()), About::Project),
             answered: HashSet::new(),
+            draft: String::new(),
         };
         let held = self.clone();
         let name = info.name.clone();
@@ -647,6 +719,7 @@ mod tests {
             me: MemberId::new("pedro"),
             about: About::Project(ProjectId::new("ground-control")),
             answered: HashSet::new(),
+            draft: String::new(),
         }
     }
 
@@ -745,5 +818,41 @@ mod tests {
                 .line(request, &mut || PermissionId::new(1u64))
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn a_reply_streams_in_then_lands_as_a_message() {
+        let mut reader = reader();
+        let mut next = || PermissionId::new(1u64);
+        let delta = |text: &str| {
+            format!(
+                r#"{{"type":"stream_event","event":{{"type":"content_block_delta","index":0,"delta":{{"type":"text_delta","text":"{text}"}}}},"uuid":"u","session_id":"s"}}"#
+            )
+        };
+        let typed = |effects: Vec<Effect>| -> Vec<String> {
+            effects
+                .into_iter()
+                .filter_map(|e| match e {
+                    Effect::Emit(Emit::Event(DomainEvent::Typing { text, .. })) => Some(text),
+                    _ => None,
+                })
+                .collect()
+        };
+        reader.line(r#"{"type":"stream_event","event":{"type":"message_start","message":{}},"uuid":"u","session_id":"s"}"#, &mut next);
+        assert_eq!(
+            typed(reader.line(&delta("O crate "), &mut next)),
+            ["O crate "]
+        );
+        assert_eq!(
+            typed(reader.line(&delta("é gc-term."), &mut next)),
+            ["O crate é gc-term."]
+        );
+        let reply = r#"{"type":"assistant","message":{"id":"m1","role":"assistant","model":"claude","content":[{"type":"text","text":"O crate é gc-term."}]},"session_id":"s"}"#;
+        let effects = reader.line(reply, &mut next);
+        assert_eq!(
+            said(&effects),
+            [("claude:c1".into(), "O crate é gc-term.".into())]
+        );
+        assert_eq!(typed(effects), [""], "the draft goes as the message lands");
     }
 }

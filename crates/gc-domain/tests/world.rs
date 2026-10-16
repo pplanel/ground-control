@@ -469,3 +469,27 @@ fn questions_wait_until_answered_even_when_the_answer_comes_first() {
     let waiting: Vec<String> = w.questions().map(|q| q.id.to_string()).collect();
     assert_eq!(waiting, ["github.b"]);
 }
+
+#[test]
+fn a_draft_shows_the_latest_text_and_goes_when_done() {
+    let room = About::Project(gc());
+    let typing = |text: &str, minute: u32| DomainEvent::Typing {
+        about: room.clone(),
+        member: liet(),
+        text: text.into(),
+        at: at(minute),
+    };
+    let drafts =
+        |w: &World| -> Vec<String> { w.drafts(&room).map(|(_, t)| t.to_string()).collect() };
+    // Arriving out of order, the latest still wins.
+    let w = world([typing("O crate é gc-term.", 2), typing("O crate", 1)]);
+    assert_eq!(drafts(&w), ["O crate é gc-term."]);
+    let w = world([typing("O crate", 1), typing("", 3)]);
+    assert!(drafts(&w).is_empty(), "done: the message takes its place");
+    assert!(
+        world([typing("oi", 1)])
+            .drafts(&About::Host(HostId::new("caladan")))
+            .next()
+            .is_none()
+    );
+}

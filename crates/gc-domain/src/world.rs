@@ -75,6 +75,8 @@ pub struct World {
     members: BTreeMap<MemberId, Latest<Member>>,
     presence: BTreeMap<MemberId, Latest<Presence>>,
     joined: BTreeMap<ProjectId, BTreeSet<MemberId>>,
+    /// What members are writing, and where.
+    drafts: BTreeMap<MemberId, Latest<(About, String)>>,
     messages: BTreeMap<MessageId, Message>,
     decisions: BTreeMap<PermissionId, Decision>,
     withdrawn: BTreeSet<PermissionId>,
@@ -148,6 +150,14 @@ impl World {
                 keep_latest(&mut self.presence, member.clone(), at, presence);
                 self.show_member(&member);
             }
+            DomainEvent::Typing {
+                about,
+                member,
+                text,
+                at,
+            } => {
+                keep_latest(&mut self.drafts, member, at, (about, text));
+            }
             DomainEvent::Joined { project, member } => {
                 self.joined.entry(project).or_default().insert(member);
             }
@@ -193,6 +203,9 @@ impl World {
         }
         for (id, Latest { at, value }) in other.members {
             keep_latest(&mut self.members, id, at, value);
+        }
+        for (id, Latest { at, value }) in other.drafts {
+            keep_latest(&mut self.drafts, id, at, value);
         }
         for (id, Latest { at, value }) in other.presence {
             keep_latest(&mut self.presence, id, at, value);
@@ -374,6 +387,16 @@ impl World {
         self.messages(room)
             .filter(move |m| seen.is_none_or(|seen| m.id > *seen))
             .filter(move |m| m.content.author() != Some(member))
+    }
+
+    /// What members are writing in `about`, before it is a message.
+    pub fn drafts<'a>(&'a self, about: &'a About) -> impl Iterator<Item = (&'a MemberId, &'a str)> {
+        self.drafts
+            .iter()
+            .filter_map(move |(member, Latest { value, .. })| {
+                let (at, text) = value;
+                (at == about && !text.is_empty()).then_some((member, text.as_str()))
+            })
     }
 
     /// Undecided permission requests, in `room` or everywhere, with their

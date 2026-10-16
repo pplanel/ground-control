@@ -3,7 +3,7 @@
 use gc_domain::message::{PermissionState, Source};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::Style;
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{List, ListDirection, ListItem, ListState, StatefulWidget, Widget};
 use unicode_width::UnicodeWidthStr;
@@ -41,6 +41,14 @@ pub enum FeedLine {
         /// Where it comes from.
         source: Source,
         /// What happened.
+        text: String,
+    },
+    /// What a member is writing, not a message yet: an agent's reply as
+    /// it streams in. Drawn faint, after everything else.
+    Typing {
+        /// Who.
+        author: Author,
+        /// What so far.
         text: String,
     },
     /// An agent asks before going on.
@@ -191,6 +199,13 @@ impl<'a> Feed<'a> {
                 vec![author.span(theme), Span::raw(" ")],
                 text.clone(),
                 Style::new().fg(theme.text),
+            ),
+            FeedLine::Typing { author, text } => (
+                vec![author.span(theme), Span::raw(" ")],
+                format!("{text}▍"),
+                Style::new()
+                    .fg(theme.text_subtle)
+                    .add_modifier(Modifier::ITALIC),
             ),
             FeedLine::Event { source, text } => (
                 vec![source.span(theme), Span::raw(" ")],

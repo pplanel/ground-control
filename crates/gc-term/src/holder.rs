@@ -229,6 +229,8 @@ enum Job {
     Bytes(Vec<u8>),
     /// A new size (PTYs only).
     Resize(u16, u16),
+    /// No more input: closing a pipe ends a line program cleanly.
+    Close,
 }
 
 /// Where the program's input goes.
@@ -385,6 +387,7 @@ pub async fn serve(listener: UnixListener, spec: Spec) -> Result<(), Error> {
                     w.resize(pty_process::Size::new(rows, cols)).is_ok()
                 }
                 (Writer::Pipe(_), Job::Resize(..)) => true,
+                (_, Job::Close) => break,
             };
             if !ok {
                 break;
@@ -478,7 +481,7 @@ pub async fn serve(listener: UnixListener, spec: Spec) -> Result<(), Error> {
                             let _ = jobs.send(Job::Bytes(bytes));
                         }
                         ToHolder::Kill => {
-                            let _ = child.start_kill();
+                            end(spec.kind, child.id(), &jobs);
                         }
                     }
                 }
@@ -515,6 +518,37 @@ pub async fn serve(listener: UnixListener, spec: Spec) -> Result<(), Error> {
     Ok(())
 }
 
+/// How long a program has to end at each step of [`end`].
+const GRACE: Duration = Duration::from_secs(3);
+
+/// Ends the program as gently as it allows: a line program's input is
+/// closed, so it finishes its turn and leaves (Claude Code records the
+/// turn); then SIGTERM; then SIGKILL. Each step only if still needed.
+fn end(kind: Kind, pid: Option<u32>, jobs: &mpsc::UnboundedSender<Job>) {
+    use nix::sys::signal::{Signal, kill};
+    use nix::unistd::Pid;
+    let Some(pid) = pid.and_then(|p| i32::try_from(p).ok()).map(Pid::from_raw) else {
+        return;
+    };
+    let alive = move || kill(pid, None).is_ok();
+    tokio::spawn({
+        let jobs = jobs.clone();
+        async move {
+            if kind == Kind::Lines {
+                let _ = jobs.send(Job::Close);
+                tokio::time::sleep(GRACE).await;
+            }
+            for signal in [Signal::SIGTERM, Signal::SIGKILL] {
+                if !alive() {
+                    return;
+                }
+                let _ = kill(pid, signal);
+                tokio::time::sleep(GRACE).await;
+            }
+        }
+    });
+}
+
 /// Sends the program's output to every attached client.
 fn broadcast(clients: &HashMap<u64, Client>, bytes: &[u8]) {
     for client in clients.values() {
@@ -524,8 +558,10 @@ fn broadcast(clients: &HashMap<u64, Client>, bytes: &[u8]) {
     }
 }
 
-/// Carries one client's messages both ways until either side leaves,
-/// having first told the loop whether the client may drive the program.
+/// Carries one client's messages both ways until either side leaves.
+/// What the holder says goes out at once; what the client says is read
+/// only once the loop knows whether the client may drive the program, so
+/// nothing it sends meanwhile is refused for want of an answer.
 async fn client_task(
     id: u64,
     stream: UnixStream,
@@ -533,16 +569,23 @@ async fn client_task(
     events: mpsc::Sender<Event>,
 ) {
     let peer = stream.peer_cred().ok().and_then(|cred| cred.pid());
-    let trusted = match peer {
-        Some(pid) => !inside_held_program(pid).await,
-        None => false,
+    let trust = async move {
+        match peer {
+            Some(pid) => !inside_held_program(pid).await,
+            None => false,
+        }
     };
-    if events.send(Event::Trust(id, trusted)).await.is_err() {
-        return;
-    }
+    tokio::pin!(trust);
+    let mut known = false;
     let mut link = HolderLink::new(stream);
     loop {
         tokio::select! {
+            trusted = &mut trust, if !known => {
+                known = true;
+                if events.send(Event::Trust(id, trusted)).await.is_err() {
+                    break;
+                }
+            }
             message = outbox.recv() => match message {
                 Some(message) => {
                     let last = matches!(message, FromHolder::Exited(_));
@@ -552,7 +595,7 @@ async fn client_task(
                 }
                 None => break,
             },
-            message = link.recv() => match message {
+            message = link.recv(), if known => match message {
                 Ok(Some(message)) => {
                     if events.send(Event::Client(id, Some(message))).await.is_err() {
                         break;

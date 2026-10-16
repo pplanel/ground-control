@@ -11,7 +11,7 @@ use tokio::net::UnixStream;
 use crate::protocol::{ClientLink, Error, FromHolder, Info};
 
 /// How long a holder has to say who it is.
-const HELLO: std::time::Duration = std::time::Duration::from_secs(1);
+const HELLO: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// Where holders keep their sockets: `$XDG_STATE_HOME/ground-control/pty`,
 /// or `~/.local/state/ground-control/pty`.

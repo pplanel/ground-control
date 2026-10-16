@@ -12,7 +12,7 @@ use crate::form::Question;
 use crate::host::Host;
 use crate::id::{MemberId, MessageId, PermissionId, ProjectId, QuestionId, SignalId, TabId};
 use crate::member::{Member, Presence};
-use crate::message::{Decision, Message};
+use crate::message::{About, Decision, Message};
 use crate::project::Project;
 use crate::room::Room;
 use crate::signal::{Subject, Value};
@@ -66,6 +66,19 @@ pub enum DomainEvent {
         /// The member.
         member: Member,
         /// When this was true.
+        at: Timestamp,
+    },
+    /// What a member is writing, before it is a message: an agent's reply
+    /// as it streams in. Empty when they're done (the message follows).
+    /// Each carries the whole text so far, so the latest wins.
+    Typing {
+        /// Where.
+        about: About,
+        /// Who.
+        member: MemberId,
+        /// Everything written so far; empty when done.
+        text: String,
+        /// When, for keeping the latest.
         at: Timestamp,
     },
     /// A member joined a project.
