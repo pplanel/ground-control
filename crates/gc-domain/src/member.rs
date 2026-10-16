@@ -78,11 +78,17 @@ pub enum AgentRole {
     HostAgent,
 }
 
-/// What an agent is doing. Matches workmux's statuses, plus idle.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
+/// What an agent is doing. Matches workmux's statuses, plus idle, and
+/// typing and running a tool for agents that say that much (held Claude
+/// Code sessions).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub enum Presence {
     /// Running: thinking, editing, calling tools.
     Working,
+    /// Writing a reply, which is streaming in.
+    Typing,
+    /// Running a tool.
+    Running(Tool),
     /// Stopped until a person acts, such as answering a permission request.
     Waiting,
     /// Present, with nothing to do.
@@ -94,6 +100,52 @@ pub enum Presence {
     /// it out. A presence like any other, so a later session coming back
     /// wins over it.
     Gone,
+}
+
+/// A tool an agent is running.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Tool {
+    /// Its name, such as `Bash`.
+    pub name: String,
+    /// What it runs on, short: a command's first words, a file's path.
+    pub summary: String,
+}
+
+impl Tool {
+    /// The most of a summary kept: a few words, a short line.
+    const WORDS: usize = 6;
+    const CHARS: usize = 60;
+
+    /// Tool `name` running on `summary`, kept to its first line's first
+    /// few words.
+    ///
+    /// ```
+    /// use gc_domain::member::Tool;
+    ///
+    /// let tool = Tool::new("Bash", "cargo test --workspace -- --nocapture --test-threads 1\necho ok");
+    /// assert_eq!(tool.summary, "cargo test --workspace -- --nocapture --test-threads…");
+    /// ```
+    pub fn new(name: impl Into<String>, summary: &str) -> Self {
+        let summary = summary.trim();
+        let line = summary.lines().next().unwrap_or_default();
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let kept = words[..words.len().min(Self::WORDS)].join(" ");
+        let mut short: String = kept.chars().take(Self::CHARS).collect();
+        if short.len() < kept.len() || words.len() > Self::WORDS || line.len() < summary.len() {
+            short.push('…');
+        }
+        Self {
+            name: name.into(),
+            summary: short,
+        }
+    }
+}
+
+impl Presence {
+    /// Whether the agent is busy: working, typing or running a tool.
+    pub fn busy(&self) -> bool {
+        matches!(self, Self::Working | Self::Typing | Self::Running(_))
+    }
 }
 
 impl Member {

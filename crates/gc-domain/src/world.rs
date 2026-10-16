@@ -137,7 +137,7 @@ impl World {
             DomainEvent::MemberUpserted { member, at } => {
                 let id = member.id.clone();
                 if let Some(agent) = member.agent() {
-                    keep_latest(&mut self.presence, id.clone(), at, agent.presence);
+                    keep_latest(&mut self.presence, id.clone(), at, agent.presence.clone());
                 }
                 keep_latest(&mut self.members, id.clone(), at, member);
                 self.show_member(&id);
@@ -304,7 +304,7 @@ impl World {
         };
         let mut shown = member.value.clone();
         if let (Some(agent), Some(presence)) = (shown.agent_mut(), self.presence.get(id)) {
-            agent.presence = presence.value;
+            agent.presence = presence.value.clone();
         }
         self.shown_members.insert(id.clone(), shown);
     }

@@ -532,6 +532,6 @@ mod tests {
         let m = member(&session, &HostId::new("arrakis"));
         assert_eq!(m.id, MemberId::new("claude-s1"));
         assert_eq!(m.name, "claude · airshell");
-        assert_eq!(m.agent().map(|a| a.presence), Some(Presence::Working));
+        assert_eq!(m.agent().map(|a| &a.presence), Some(&Presence::Working));
     }
 }

@@ -7,7 +7,7 @@
 
 use gc_domain::World;
 use gc_domain::id::{MemberId, MessageId, ProjectId};
-use gc_domain::member::{AgentRole, MemberKind, Presence};
+use gc_domain::member::{AgentRole, MemberKind};
 use gc_domain::message::{About, Content, Message, Source};
 use gc_domain::plug::Plug;
 use gc_domain::room::Room;
@@ -84,7 +84,7 @@ fn entry(world: &World, me: &MemberId, signals: &[SignalSpec], room: &Room) -> N
                 .filter_map(|m| {
                     m.agent()
                         .filter(|a| a.role != AgentRole::Coordinator)
-                        .map(|a| (m.name.clone(), a.presence))
+                        .map(|a| (m.name.clone(), a.presence.clone()))
                 })
                 .collect();
             NavEntry::Project(ProjectCard {
@@ -212,7 +212,7 @@ pub(crate) fn room_members(world: &World, room: &Room, me: &MemberId) -> Vec<Mem
                         AgentRole::Worker => "worker",
                     };
                     (
-                        Some(agent.presence),
+                        Some(agent.presence.clone()),
                         agent.provider,
                         format!("{role} · {}", agent.host),
                     )
@@ -275,7 +275,7 @@ pub(crate) fn room_state(
             let working = world
                 .members_of(id)
                 .filter_map(|m| m.agent())
-                .filter(|a| a.presence == Presence::Working)
+                .filter(|a| a.presence.busy())
                 .count();
             let subject = Subject::Project(id.clone());
             let signal_rows = signals
@@ -320,7 +320,7 @@ pub(crate) fn room_state(
         Room::Direct(direct) => {
             let other = direct.other(me).and_then(|id| world.member(id));
             let with = match other.map(|m| &m.kind) {
-                Some(MemberKind::Agent(agent)) => StateValue::Presence(agent.presence),
+                Some(MemberKind::Agent(agent)) => StateValue::Presence(agent.presence.clone()),
                 Some(MemberKind::Human { handle }) => StateValue::Text(format!("@{handle}")),
                 None => StateValue::Text("unknown".into()),
             };
@@ -391,7 +391,7 @@ pub(crate) fn hosts(world: &World) -> Vec<HostRow> {
                 .filter_map(|m| {
                     m.agent()
                         .filter(|a| a.host == h.id && a.role != AgentRole::Coordinator)
-                        .map(|a| (m.name.clone(), a.presence))
+                        .map(|a| (m.name.clone(), a.presence.clone()))
                 })
                 .collect(),
         })

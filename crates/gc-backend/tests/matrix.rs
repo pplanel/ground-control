@@ -7,7 +7,7 @@ use gc_backend::connector::{Emit, Outbox, spawn};
 use gc_backend::matrix::{Config, Matrix, Relay};
 use gc_domain::event::DomainEvent;
 use gc_domain::id::{HostId, MemberId, MessageId, ProjectId};
-use gc_domain::member::{Agent, AgentRole, Member, MemberKind, Presence, Provider};
+use gc_domain::member::{Agent, AgentRole, Member, MemberKind, Presence, Provider, Tool};
 use gc_domain::message::{About, Chat, Content, Message};
 use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
@@ -433,4 +433,87 @@ async fn only_your_new_lines_come_in_and_as_yours() {
             .await
             .is_err()
     );
+}
+
+fn presence(member: &str, presence: Presence) -> DomainEvent {
+    DomainEvent::PresenceChanged {
+        member: MemberId::new(member),
+        presence,
+        at: Timestamp::now(),
+    }
+}
+
+/// The typing notifications the server has had: the room's and user's
+/// path segments, and the body.
+fn typings(seen: &[Request]) -> Vec<(String, Value)> {
+    seen.iter()
+        .filter(|r| r.method.as_str() == "PUT" && r.url.path().contains("/typing/"))
+        .map(|r| (r.url.path().to_string(), body(r)))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_busy_agent_is_shown_typing_until_it_is_idle() {
+    let server = MockServer::start().await;
+    no_room_yet(&server).await;
+    syncs(&server, json!([]), json!([])).await;
+    Mock::given(method("POST"))
+        .and(path("/_matrix/client/v3/register"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"user_id": "@liet:pplanel.dev"})),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path_regex(r"/invite$"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path_regex(r"/join$"))
+        .and(query_param("user_id", "@liet:pplanel.dev"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"room_id": ROOM})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path_regex(r"/typing/"))
+        .and(query_param("user_id", "@liet:pplanel.dev"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .mount(&server)
+        .await;
+    let (mut relay, _emits) = plug(&server);
+
+    relay.observe(&agent("liet"));
+    relay.observe(&DomainEvent::Joined {
+        project: project(),
+        member: MemberId::new("liet"),
+    });
+    relay.observe(&presence("liet", Presence::Typing));
+    let seen = requests_until(&server, |seen| !typings(seen).is_empty()).await;
+    let (at, shown) = &typings(&seen)[0];
+    assert_eq!(shown, &json!({"typing": true, "timeout": 30000}));
+    // In the project room, as the agent.
+    assert!(
+        at.contains("airshell") && at.ends_with("/typing/@liet:pplanel.dev"),
+        "{at}"
+    );
+
+    // Still busy, running a tool now: nothing new to show. Then idle:
+    // shown no more.
+    relay.observe(&presence(
+        "liet",
+        Presence::Running(Tool::new("Bash", "cargo test")),
+    ));
+    relay.observe(&presence("liet", Presence::Idle));
+    let seen = requests_until(&server, |seen| typings(seen).len() >= 2).await;
+    assert_eq!(typings(&seen)[1], (at.clone(), json!({"typing": false})));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(
+        typings(&server.received_requests().await.unwrap()).len(),
+        2,
+        "nothing more once idle"
+    );
+    server.verify().await;
 }

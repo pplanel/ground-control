@@ -93,7 +93,7 @@ impl Marker for Presence {
     fn glyph(&self, theme: &Theme) -> &'static str {
         let icons = &theme.icons;
         match self {
-            Self::Working | Self::Waiting => icons.active,
+            Self::Working | Self::Typing | Self::Running(_) | Self::Waiting => icons.active,
             Self::Idle => icons.idle,
             Self::Done => icons.done,
             Self::Gone => icons.offline,
@@ -102,7 +102,7 @@ impl Marker for Presence {
 
     fn style(&self, theme: &Theme) -> Style {
         let color = match self {
-            Self::Working => theme.busy,
+            Self::Working | Self::Typing | Self::Running(_) => theme.busy,
             Self::Waiting => theme.attention,
             Self::Idle => theme.offline,
             Self::Done => theme.success,

@@ -176,7 +176,7 @@ impl Responder {
         self.members
             .get(member)
             .and_then(Member::agent)
-            .map(|a| a.presence)
+            .map(|a| a.presence.clone())
             .unwrap_or_default()
     }
 
@@ -202,7 +202,7 @@ impl Responder {
     /// `agent` now doing `presence`, kept here too since the mock owns it.
     fn presence_changed(&mut self, agent: &MemberId, presence: Presence) -> Emit {
         if let Some(a) = self.members.get_mut(agent).and_then(Member::agent_mut) {
-            a.presence = presence;
+            a.presence = presence.clone();
         }
         Emit::Change(Change::Presence {
             member: agent.clone(),

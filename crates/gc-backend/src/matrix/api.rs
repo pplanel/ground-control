@@ -25,6 +25,7 @@ use ruma::api::client::room::Visibility;
 use ruma::api::client::room::create_room::v3::{self as create_room, RoomPreset};
 use ruma::api::client::session::login::v3 as login;
 use ruma::api::client::sync::sync_events::v3 as sync_events;
+use ruma::api::client::typing::create_typing_event::v3::{self as typing, Typing, TypingInfo};
 use ruma::api::client::uiaa::UserIdentifier;
 use ruma::api::path_builder::VersionHistory;
 use ruma::api::{
@@ -285,6 +286,19 @@ impl Api {
         let content = RoomMessageEventContent::text_plain(text);
         let request = send_message::Request::new(room, txn, &content)
             .map_err(|e| Error::Http(e.to_string()))?;
+        self.send(request, Some(user), REQUEST).await.map(drop)
+    }
+
+    /// Shows `user` typing in `room` for up to `timeout`, or, with `None`,
+    /// no longer.
+    pub async fn typing(
+        &self,
+        room: OwnedRoomId,
+        user: &UserId,
+        timeout: Option<Duration>,
+    ) -> Result<(), Error> {
+        let state = timeout.map_or(Typing::No, |t| Typing::Yes(TypingInfo::new(t)));
+        let request = typing::Request::new(user.to_owned(), room, state);
         self.send(request, Some(user), REQUEST).await.map(drop)
     }
 

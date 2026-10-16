@@ -207,7 +207,9 @@ fn presence(member: MemberId, presence: Presence, minute: u32) -> DomainEvent {
 }
 
 fn presence_of(w: &World, member: &MemberId) -> Option<Presence> {
-    w.member(member).and_then(Member::agent).map(|a| a.presence)
+    w.member(member)
+        .and_then(Member::agent)
+        .map(|a| a.presence.clone())
 }
 
 #[test]

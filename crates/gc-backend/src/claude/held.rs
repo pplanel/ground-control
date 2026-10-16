@@ -23,7 +23,7 @@ use claude_codes::io::{
 use gc_domain::event::DomainEvent;
 use gc_domain::form::Answers;
 use gc_domain::id::{HostId, MemberId, PermissionId, ProjectId};
-use gc_domain::member::{Agent, AgentRole, Member, MemberKind, Presence, Provider};
+use gc_domain::member::{Agent, AgentRole, Member, MemberKind, Presence, Provider, Tool};
 use gc_domain::message::{
     About, Chat, Content, Decision, Event, Level, PermissionRequest, PermissionState, Source,
 };
@@ -266,6 +266,8 @@ pub struct Reader {
     pub draft: String,
     /// Your prompts already in the room, waiting for their echo.
     pub posted: Posted,
+    /// What Claude was last said to be doing, so only changes are told.
+    pub presence: Option<Presence>,
 }
 
 /// Prompts posted in the room when written, before the session reads
@@ -292,7 +294,24 @@ pub fn answered(history: &str) -> HashSet<String> {
 
 impl Reader {
     /// What `line` means for the room; `next` hands out permission ids.
+    /// Claude's presence is told only when it changes.
     pub fn line(&mut self, line: &str, next: &mut impl FnMut() -> PermissionId) -> Vec<Effect> {
+        let effects = self.read(line, next);
+        effects
+            .into_iter()
+            .filter(|effect| match effect {
+                Effect::Emit(Emit::Change(Change::Presence { presence, .. })) => {
+                    let changed = self.presence.as_ref() != Some(presence);
+                    self.presence = Some(presence.clone());
+                    changed
+                }
+                _ => true,
+            })
+            .collect()
+    }
+
+    /// What `line` means for the room, presence told again or not.
+    fn read(&mut self, line: &str, next: &mut impl FnMut() -> PermissionId) -> Vec<Effect> {
         let Ok(output) = ClaudeOutput::parse_json_tolerant(line.trim()) else {
             return cancelled(line).into_iter().collect();
         };
@@ -318,12 +337,16 @@ impl Reader {
         effects
     }
 
-    /// What an event of the reply streaming in means: the text so far.
+    /// What an event of the reply streaming in means: the text so far,
+    /// and that Claude is typing.
     fn stream(&mut self, event: &Value) -> Vec<Effect> {
         match event["type"].as_str() {
             Some("message_start") => {
                 self.draft.clear();
-                Vec::new()
+                vec![Effect::Emit(Emit::Change(Change::Presence {
+                    member: self.agent.clone(),
+                    presence: Presence::Typing,
+                }))]
             }
             Some("content_block_delta") if event["delta"]["type"] == "text_delta" => {
                 self.draft
@@ -402,15 +425,16 @@ impl Reader {
                             effects.push(chat(&self.agent, text.text.trim().to_string()));
                         }
                         ContentBlock::ToolUse(tool) => {
+                            let summary = permissions::summary(&tool.input);
                             effects.push(post(Content::Event(Event {
                                 source: Source::Process,
-                                text: format!(
-                                    "{} · {}",
-                                    tool.name,
-                                    permissions::summary(&tool.input)
-                                ),
+                                text: format!("{} · {summary}", tool.name),
                                 level: Level::Info,
                             })));
+                            effects.push(presence(Presence::Running(Tool::new(
+                                tool.name.clone(),
+                                &summary,
+                            ))));
                         }
                         _ => {}
                     }
@@ -982,6 +1006,8 @@ impl Held {
             answered: HashSet::new(),
             draft: String::new(),
             posted,
+            // As it was introduced.
+            presence: Some(Presence::Idle),
         };
         let held = self.clone();
         let name = info.name.clone();
@@ -1111,6 +1137,7 @@ mod tests {
             answered: HashSet::new(),
             draft: String::new(),
             posted: Posted::default(),
+            presence: None,
         }
     }
 
@@ -1672,5 +1699,45 @@ mod tests {
                 .unwrap()
                 .starts_with("ground-control-model-")
         );
+    }
+
+    #[test]
+    fn a_turn_says_typing_then_the_tool_then_idle_each_once() {
+        let mut reader = reader();
+        let mut next = || PermissionId::new(1u64);
+        let mut told = |line: &str| -> Vec<Presence> {
+            reader
+                .line(line, &mut next)
+                .into_iter()
+                .filter_map(|e| match e {
+                    Effect::Emit(Emit::Change(Change::Presence { presence, .. })) => Some(presence),
+                    _ => None,
+                })
+                .collect()
+        };
+        let start = r#"{"type":"stream_event","event":{"type":"message_start","message":{}},"uuid":"u","session_id":"s"}"#;
+        let delta = r#"{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Vou "}},"uuid":"u","session_id":"s"}"#;
+        let tool = r#"{"type":"assistant","message":{"id":"m1","role":"assistant","model":"claude","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"cargo test --workspace -- --nocapture --test-threads 1"}}]},"session_id":"s"}"#;
+        let result = r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]},"session_id":"37e6a786-43a7-487e-a7e4-eabed91ecf56"}"#;
+        let reply = r#"{"type":"assistant","message":{"id":"m2","role":"assistant","model":"claude","content":[{"type":"text","text":"Passou."}]},"session_id":"s"}"#;
+        let end = r#"{"type":"result","subtype":"success","is_error":false,"duration_ms":1200,"duration_api_ms":900,"num_turns":1,"result":"Passou.","session_id":"s","uuid":"u1","total_cost_usd":0.01,"usage":{"input_tokens":10,"output_tokens":38}}"#;
+
+        assert_eq!(told(start), [Presence::Typing]);
+        assert!(told(delta).is_empty() && told(delta).is_empty());
+        assert_eq!(
+            told(tool),
+            [Presence::Running(Tool {
+                name: "Bash".into(),
+                summary: "cargo test --workspace -- --nocapture --test-threads…".into(),
+            })]
+        );
+        assert!(
+            told(result).is_empty(),
+            "still running until Claude goes on"
+        );
+        assert_eq!(told(start), [Presence::Typing]);
+        assert!(told(reply).is_empty());
+        assert_eq!(told(end), [Presence::Idle]);
+        assert!(told(end).is_empty(), "idle already");
     }
 }

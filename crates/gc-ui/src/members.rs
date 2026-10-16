@@ -62,7 +62,7 @@ impl<'a> MemberList<'a> {
 
     fn item(&self, row: &MemberRow, width: usize) -> ListItem<'static> {
         let theme = self.theme;
-        let marker = match (row.presence, row.author.kind) {
+        let marker = match (&row.presence, row.author.kind) {
             (Some(presence), _) => presence.span(theme),
             (None, AuthorKind::Human) => Span::styled(theme.icons.direct, theme.text_subtle),
             (None, AuthorKind::Agent) => Span::styled(theme.icons.idle, theme.offline),

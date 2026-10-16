@@ -15,10 +15,14 @@
 //!   project room. Only your Matrix user counts: the server vouches for
 //!   the sender, and agents can only send as their own users, so nobody
 //!   speaks for you.
+//! - While an agent is busy (typing, running a tool, working), its user
+//!   is shown typing where it speaks: its project rooms, and the room
+//!   it's being talked to in directly.
 //!
 //! Connectors only hear commands, not what other connectors post, so what
-//! agents say reaches this one through a [`Relay`]: the app hands it
-//! every event it stamps, and the relay passes on the agents' lines.
+//! agents say and do reaches this one through a [`Relay`]: the app hands
+//! it every event it stamps, and the relay passes on the agents' lines
+//! and when they start and stop being busy.
 //!
 //! The appservice's token is a secret: it is read from a file
 //! ([`Config::load`]), never logged, and never printed by `Debug`.
@@ -26,7 +30,7 @@
 pub mod api;
 pub mod dm;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -35,7 +39,7 @@ use std::time::Duration;
 use gc_domain::action::Context;
 use gc_domain::event::DomainEvent;
 use gc_domain::id::{MemberId, ProjectId};
-use gc_domain::member::MemberKind;
+use gc_domain::member::{MemberKind, Presence};
 use gc_domain::message::{About, Chat, Content, mentions};
 use jiff::Timestamp;
 use ruma::api::client::sync::sync_events::v3 as sync_events;
@@ -59,6 +63,11 @@ pub const SENDER: &str = "ground-control";
 const MOST_BACKOFF: Duration = Duration::from_secs(60);
 /// The appservice's own device, made at start, that it syncs from.
 const DEVICE: &str = "ground-control";
+/// How long a typing notification lasts on the server unless renewed.
+const TYPING: Duration = Duration::from_secs(30);
+/// How often a busy agent's typing is renewed: a long tool call says
+/// nothing in between.
+const TYPING_AGAIN: Duration = Duration::from_secs(20);
 
 /// Where Ground Control's Matrix is, and who you are there.
 #[derive(Clone)]
@@ -235,52 +244,132 @@ pub struct Said {
     pub text: String,
 }
 
-/// Hands the Matrix connector what agents say. The app gives it every
-/// event it stamps, with [`Relay::observe`].
+/// An agent started or stopped being busy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Busy {
+    /// The agent.
+    from: MemberId,
+    /// Its shown name.
+    name: String,
+    /// The project rooms it is in or has spoken in.
+    projects: BTreeSet<ProjectId>,
+    /// Whether it is busy now.
+    busy: bool,
+}
+
+/// What the relay hands the connector.
+#[derive(Debug)]
+enum Relayed {
+    /// An agent's line.
+    Said(Said),
+    /// An agent started or stopped being busy.
+    Busy(Busy),
+}
+
+/// Hands the Matrix connector what agents say, and when they are busy.
+/// The app gives it every event it stamps, with [`Relay::observe`].
 ///
 /// Agents are the members connectors report live: the mock's snapshot
-/// isn't anyone's agent. Lines from before the relay started (a
-/// transcript read from the start) stay home.
+/// isn't anyone's agent. Lines and presences from before the relay
+/// started (a transcript read from the start) stay home.
 #[derive(Debug)]
 pub struct Relay {
-    tx: mpsc::UnboundedSender<Said>,
+    tx: mpsc::UnboundedSender<Relayed>,
     /// The agents, with their shown names.
     agents: HashMap<MemberId, String>,
+    /// The project rooms each agent is in or has spoken in.
+    rooms: HashMap<MemberId, BTreeSet<ProjectId>>,
+    /// The agents busy now.
+    busy: HashSet<MemberId>,
     since: Timestamp,
 }
 
 impl Relay {
-    /// Passes on `event` if it is an agent's line in a project room.
+    /// Passes on `event` if it is an agent's line in a project room, or
+    /// an agent starting or stopping being busy.
     pub fn observe(&mut self, event: &DomainEvent) {
         match event {
-            DomainEvent::MemberUpserted { member, .. } => {
-                if matches!(member.kind, MemberKind::Agent(_)) {
+            DomainEvent::MemberUpserted { member, at } => match &member.kind {
+                MemberKind::Agent(agent) => {
                     self.agents.insert(member.id.clone(), member.name.clone());
-                } else {
+                    self.presence(&member.id, &agent.presence, *at);
+                }
+                MemberKind::Human { .. } => {
                     self.agents.remove(&member.id);
                 }
-            }
+            },
+            DomainEvent::PresenceChanged {
+                member,
+                presence,
+                at,
+            } => self.presence(member, presence, *at),
+            DomainEvent::Joined { project, member } => self.room(member, project),
             DomainEvent::Posted(message) => {
                 let (About::Project(project), Content::Chat(chat)) =
                     (&message.about, &message.content)
                 else {
                     return;
                 };
-                let Some(name) = self.agents.get(&chat.from) else {
+                let Some(name) = self.agents.get(&chat.from).cloned() else {
                     return;
                 };
                 if message.at < self.since {
                     return;
                 }
-                let _ = self.tx.send(Said {
+                self.room(&chat.from, project);
+                let _ = self.tx.send(Relayed::Said(Said {
                     project: project.clone(),
                     from: chat.from.clone(),
-                    name: name.clone(),
+                    name,
                     text: chat.text.clone(),
-                });
+                }));
             }
             _ => {}
         }
+    }
+
+    /// `member` is in `project`'s room: if it is busy, it is now busy
+    /// there too.
+    fn room(&mut self, member: &MemberId, project: &ProjectId) {
+        let new = self
+            .rooms
+            .entry(member.clone())
+            .or_default()
+            .insert(project.clone());
+        if new && self.busy.contains(member) {
+            self.tell(member, true);
+        }
+    }
+
+    /// `member` is doing `presence` as of `at`: passed on if that starts
+    /// or stops it being busy.
+    fn presence(&mut self, member: &MemberId, presence: &Presence, at: Timestamp) {
+        let busy = presence.busy();
+        if at < self.since
+            || !self.agents.contains_key(member)
+            || busy == self.busy.contains(member)
+        {
+            return;
+        }
+        if busy {
+            self.busy.insert(member.clone());
+        } else {
+            self.busy.remove(member);
+        }
+        self.tell(member, busy);
+    }
+
+    /// Tells the connector whether `member` is `busy`, and where.
+    fn tell(&self, member: &MemberId, busy: bool) {
+        let Some(name) = self.agents.get(member) else {
+            return;
+        };
+        let _ = self.tx.send(Relayed::Busy(Busy {
+            from: member.clone(),
+            name: name.clone(),
+            projects: self.rooms.get(member).cloned().unwrap_or_default(),
+            busy,
+        }));
     }
 }
 
@@ -291,7 +380,7 @@ pub struct Matrix {
     config: Config,
     projects: Vec<ProjectId>,
     me: MemberId,
-    said: Option<mpsc::UnboundedReceiver<Said>>,
+    said: Option<mpsc::UnboundedReceiver<Relayed>>,
 }
 
 impl Matrix {
@@ -310,6 +399,8 @@ impl Matrix {
         let relay = Relay {
             tx,
             agents: HashMap::new(),
+            rooms: HashMap::new(),
+            busy: HashSet::new(),
             since: Timestamp::now(),
         };
         (matrix, relay)
@@ -339,6 +430,8 @@ impl Connector for Matrix {
             joined: HashSet::new(),
             txn: (Timestamp::now().as_millisecond(), 0),
             replies: dm::Replies::default(),
+            busy: HashMap::new(),
+            typing: HashMap::new(),
         };
         let projects = self.projects.clone();
         let me = self.me.clone();
@@ -370,9 +463,22 @@ impl Connector for Matrix {
                 out,
             ));
             let Some(mut said) = said else { return };
-            while let Some(line) = said.recv().await {
-                if let Err(e) = bridge.say(&line).await {
-                    tracing::warn!(project = %line.project, from = %line.from, error = %e, "matrix: couldn't send");
+            let start = tokio::time::Instant::now() + TYPING_AGAIN;
+            let mut again = tokio::time::interval_at(start, TYPING_AGAIN);
+            again.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                tokio::select! {
+                    relayed = said.recv() => {
+                        let Some(relayed) = relayed else { break };
+                        bridge.take(relayed).await;
+                        // A burst (a session's history, read at once)
+                        // shows only how it ends.
+                        while let Ok(relayed) = said.try_recv() {
+                            bridge.take(relayed).await;
+                        }
+                        bridge.show_typing(false).await;
+                    }
+                    _ = again.tick() => bridge.show_typing(true).await,
                 }
             }
         }
@@ -393,6 +499,10 @@ struct Bridge {
     txn: (i64, u64),
     /// Where agents are being talked to directly, shared with their syncs.
     replies: dm::Replies,
+    /// The agents busy now, as last told.
+    busy: HashMap<MemberId, Busy>,
+    /// The agents shown typing: their users, and where.
+    typing: HashMap<MemberId, (OwnedUserId, HashSet<OwnedRoomId>)>,
 }
 
 impl Bridge {
@@ -440,17 +550,21 @@ impl Bridge {
         Ok(room)
     }
 
-    /// Says `line` in its project's Matrix room, as its agent, setting
-    /// the agent up first if needed.
-    async fn say(&mut self, line: &Said) -> Result<(), api::Error> {
-        let room = self.room(&line.project).await?;
-        let localpart = agent_localpart(&line.from, &line.name);
-        let agent = user(&localpart, &self.config.server);
+    /// `project`'s Matrix room and the user of the agent `localpart`
+    /// (shown `name`), set up and in it first if needed.
+    async fn speaker(
+        &mut self,
+        project: &ProjectId,
+        localpart: &str,
+        name: &str,
+    ) -> Result<(OwnedRoomId, OwnedUserId), api::Error> {
+        let room = self.room(project).await?;
+        let agent = user(localpart, &self.config.server);
         if !self.registered.contains(&agent) {
-            self.api.register(&localpart).await?;
+            self.api.register(localpart).await?;
             // Only the user itself can name itself, and the appservice is
             // who speaks for it: Liet, not @liet:pplanel.dev.
-            if let Err(e) = self.api.display_name(&agent, &shown(&line.name)).await {
+            if let Err(e) = self.api.display_name(&agent, &shown(name)).await {
                 tracing::warn!(%agent, error = %e, "matrix: couldn't set the display name");
             }
             self.registered.insert(agent.clone());
@@ -463,8 +577,99 @@ impl Bridge {
                 tracing::debug!(%agent, error = %e, "matrix: invite");
             }
             self.api.join(room.clone(), Some(&agent)).await?;
-            self.joined.insert(membership.clone());
+            self.joined.insert(membership);
         }
+        Ok((room, agent))
+    }
+
+    /// Carries out what the relay handed over: says a line, or notes
+    /// whether an agent is busy (shown by [`Bridge::show_typing`]).
+    async fn take(&mut self, relayed: Relayed) {
+        match relayed {
+            Relayed::Said(line) => {
+                if let Err(e) = self.say(&line).await {
+                    tracing::warn!(project = %line.project, from = %line.from, error = %e, "matrix: couldn't send");
+                }
+            }
+            Relayed::Busy(busy) if busy.busy => {
+                self.busy.insert(busy.from.clone(), busy);
+            }
+            Relayed::Busy(busy) => {
+                self.busy.remove(&busy.from);
+            }
+        }
+    }
+
+    /// Shows the busy agents typing where they speak (their project
+    /// rooms, and where they're talked to directly) and the others not;
+    /// `again` renews it where it is shown already, before it runs out.
+    async fn show_typing(&mut self, again: bool) {
+        let busy: Vec<Busy> = self.busy.values().cloned().collect();
+        for agent in busy {
+            let localpart = agent_localpart(&agent.from, &agent.name);
+            let mut rooms = HashSet::new();
+            for project in &agent.projects {
+                match self.speaker(project, &localpart, &agent.name).await {
+                    Ok((room, _)) => {
+                        rooms.insert(room);
+                    }
+                    Err(e) => {
+                        tracing::warn!(%project, from = %agent.from, error = %e, "matrix: couldn't set up the agent");
+                    }
+                }
+            }
+            rooms.extend(dm::reply_room(&self.replies, &localpart, Timestamp::now()));
+            let who = user(&localpart, &self.config.server);
+            let shown = self
+                .typing
+                .remove(&agent.from)
+                .map(|(_, rooms)| rooms)
+                .unwrap_or_default();
+            let mut now = HashSet::new();
+            for room in rooms {
+                let renew = again || !shown.contains(&room);
+                if !renew || self.typed(&room, &who, true).await {
+                    now.insert(room);
+                }
+            }
+            for room in shown.difference(&now) {
+                self.typed(room, &who, false).await;
+            }
+            self.typing.insert(agent.from, (who, now));
+        }
+        let idle: Vec<MemberId> = self
+            .typing
+            .keys()
+            .filter(|member| !self.busy.contains_key(*member))
+            .cloned()
+            .collect();
+        for member in idle {
+            if let Some((who, rooms)) = self.typing.remove(&member) {
+                for room in &rooms {
+                    self.typed(room, &who, false).await;
+                }
+            }
+        }
+    }
+
+    /// Shows `who` typing in `room`, or not; whether the server took it.
+    async fn typed(&self, room: &OwnedRoomId, who: &OwnedUserId, typing: bool) -> bool {
+        let timeout = typing.then_some(TYPING);
+        match self.api.typing(room.clone(), who, timeout).await {
+            Ok(()) => true,
+            Err(e) => {
+                tracing::debug!(%who, %room, error = %e, "matrix: typing");
+                false
+            }
+        }
+    }
+
+    /// Says `line` in its project's Matrix room, as its agent, setting
+    /// the agent up first if needed.
+    async fn say(&mut self, line: &Said) -> Result<(), api::Error> {
+        let localpart = agent_localpart(&line.from, &line.name);
+        let (room, agent) = self.speaker(&line.project, &localpart, &line.name).await?;
+        let membership = (agent.clone(), room.clone());
         self.txn.1 += 1;
         let txn = OwnedTransactionId::from(format!("gc{}-{}", self.txn.0, self.txn.1));
         let said = self.api.say(room, &agent, txn, &line.text).await;

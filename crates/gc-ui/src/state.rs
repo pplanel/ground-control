@@ -70,7 +70,7 @@ impl<'a> StatePanel<'a> {
             StateValue::Presence(p) => {
                 vec![
                     p.span(theme),
-                    Span::styled(format!(" {}", presence_word(*p)), theme.text),
+                    Span::styled(format!(" {}", presence_word(p)), theme.text),
                 ]
             }
             StateValue::Count { n, attention } => {
@@ -87,13 +87,18 @@ impl<'a> StatePanel<'a> {
     }
 }
 
-fn presence_word(presence: Presence) -> &'static str {
+/// `presence` in words; a tool being run with what it runs on, such as
+/// `running Bash · cargo test`.
+fn presence_word(presence: &Presence) -> String {
     match presence {
-        Presence::Working => "working",
-        Presence::Waiting => "waiting for you",
-        Presence::Idle => "idle",
-        Presence::Done => "done",
-        Presence::Gone => "gone",
+        Presence::Working => "working".into(),
+        Presence::Typing => "typing".into(),
+        Presence::Running(tool) if tool.summary.is_empty() => format!("running {}", tool.name),
+        Presence::Running(tool) => format!("running {} · {}", tool.name, tool.summary),
+        Presence::Waiting => "waiting for you".into(),
+        Presence::Idle => "idle".into(),
+        Presence::Done => "done".into(),
+        Presence::Gone => "gone".into(),
     }
 }
 
