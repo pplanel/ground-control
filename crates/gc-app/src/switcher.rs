@@ -38,7 +38,7 @@ fn rooms(model: &Model) -> Vec<(Room, SwitcherRow)> {
             (room, row)
         })
         .collect();
-    for member in model.world.members() {
+    for member in model.world.members().filter(|m| m.here()) {
         let room = Room::Direct(DirectId::between(model.me.clone(), member.id.clone()));
         if member.id == model.me || rooms.iter().any(|(r, _)| *r == room) {
             continue;

@@ -93,6 +93,7 @@ fn presence_word(presence: Presence) -> &'static str {
         Presence::Waiting => "waiting for you",
         Presence::Idle => "idle",
         Presence::Done => "done",
+        Presence::Gone => "gone",
     }
 }
 

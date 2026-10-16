@@ -61,9 +61,19 @@ pub enum Presence {
     Idle,
     /// Finished its task.
     Done,
+    /// Its session ended: it isn't there anymore, and the screens leave
+    /// it out. A presence like any other, so a later session coming back
+    /// wins over it.
+    Gone,
 }
 
 impl Member {
+    /// Whether the member is still there: people always are, agents
+    /// until their session ends.
+    pub fn here(&self) -> bool {
+        self.agent().is_none_or(|a| a.presence != Presence::Gone)
+    }
+
     /// The agent part, if this member is an agent.
     pub fn agent(&self) -> Option<&Agent> {
         match &self.kind {

@@ -639,3 +639,45 @@ async fn claude_sessions_post_what_was_said_once_and_follow_new_lines() {
     assert!(next[0].ends_with("thufir: all green"), "at the next look");
     std::fs::remove_dir_all(&root).ok();
 }
+
+#[tokio::test(start_paused = true)]
+async fn hook_sessions_appear_while_alive_and_leave_when_they_end() {
+    use gc_backend::hooks::{AgentHooks, Session};
+
+    let dir = std::env::temp_dir().join(format!("gc-agents-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let write = |name: &str, pid: u32| {
+        let session = Session {
+            id: name.into(),
+            agent: "agy".into(),
+            cwd: std::env::temp_dir(),
+            transcript: None,
+            status: "working".into(),
+            waiting_for: None,
+            tool: None,
+            pid,
+            at: now(),
+        };
+        let path = dir.join(format!("agy-{name}.json"));
+        std::fs::write(&path, serde_json::to_string(&session).unwrap()).unwrap();
+        path
+    };
+    let live = write("live", std::process::id());
+    write("dead", 999_999);
+    let hooks = AgentHooks::new(
+        &dir,
+        gc_backend::domain::id::HostId::new("arrakis"),
+        Vec::<ProjectId>::new(),
+    );
+    let (out, mut seen) = Outbox::channel(64);
+    let _agents = spawn(hooks, out);
+    let first = record_for(&mut seen, Instant::now(), Duration::from_secs(1)).await;
+    assert_eq!(first.len(), 1, "only the live session: {first:?}");
+    assert!(first[0].contains("MemberUpserted") && first[0].contains("agy-live"));
+
+    std::fs::remove_file(&live).unwrap();
+    let after = record_for(&mut seen, Instant::now(), Duration::from_secs(6)).await;
+    assert_eq!(after.len(), 1, "gone once: {after:?}");
+    assert!(after[0].ends_with("agy-live Gone"), "{after:?}");
+    std::fs::remove_dir_all(&dir).ok();
+}

@@ -94,6 +94,7 @@ impl Marker for Presence {
             Self::Working | Self::Waiting => icons.active,
             Self::Idle => icons.idle,
             Self::Done => icons.done,
+            Self::Gone => icons.offline,
         }
     }
 
@@ -103,6 +104,7 @@ impl Marker for Presence {
             Self::Waiting => theme.attention,
             Self::Idle => theme.offline,
             Self::Done => theme.success,
+            Self::Gone => theme.offline,
         };
         Style::new().fg(color)
     }

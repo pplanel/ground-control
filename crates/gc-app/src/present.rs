@@ -80,6 +80,7 @@ fn entry(world: &World, me: &MemberId, signals: &[SignalSpec], room: &Room) -> N
             // A coordinator is always there; the card lists who is working.
             let agents = world
                 .members_of(id)
+                .filter(|m| m.here())
                 .filter_map(|m| {
                     m.agent()
                         .filter(|a| a.role != AgentRole::Coordinator)
@@ -154,7 +155,11 @@ pub(crate) fn room_title(world: &World, room: &Room, me: &MemberId) -> String {
 /// agents waiting on a decision; a direct room, its two members.
 pub(crate) fn member_order(world: &World, room: &Room, me: &MemberId) -> Vec<MemberId> {
     let mut ids: Vec<MemberId> = match room {
-        Room::Project(project) => world.members_of(project).map(|m| m.id.clone()).collect(),
+        Room::Project(project) => world
+            .members_of(project)
+            .filter(|m| m.here())
+            .map(|m| m.id.clone())
+            .collect(),
         Room::Alerts => world
             .pending(Some(room))
             .map(|(_, r)| r.from.clone())
@@ -363,6 +368,7 @@ pub(crate) fn hosts(world: &World) -> Vec<HostRow> {
             // Coordinators, one per project, would crowd their machine.
             agents: world
                 .members()
+                .filter(|m| m.here())
                 .filter_map(|m| {
                     m.agent()
                         .filter(|a| a.host == h.id && a.role != AgentRole::Coordinator)

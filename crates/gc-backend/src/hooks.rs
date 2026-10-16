@@ -341,25 +341,27 @@ impl Connector for AgentHooks {
         let host = self.host.clone();
         let projects = self.projects.clone();
         async move {
-            let mut seen: HashMap<PathBuf, (SystemTime, bool)> = HashMap::new();
+            // Each file's last change, and the agent introduced from it.
+            let mut seen: HashMap<PathBuf, (SystemTime, Option<Live>)> = HashMap::new();
             loop {
-                let files = std::fs::read_dir(&dir)
+                let files: Vec<PathBuf> = std::fs::read_dir(&dir)
                     .into_iter()
                     .flatten()
                     .filter_map(Result::ok)
                     .map(|e| e.path())
-                    .filter(|p| p.extension().is_some_and(|x| x == "json"));
-                for file in files {
+                    .filter(|p| p.extension().is_some_and(|x| x == "json"))
+                    .collect();
+                for file in &files {
                     let Ok(modified) = file.metadata().and_then(|m| m.modified()) else {
                         continue;
                     };
-                    let introduced = match seen.get(&file) {
+                    let live = match seen.get(file) {
                         Some((when, _)) if *when == modified => continue,
-                        Some((_, introduced)) => *introduced,
-                        None => false,
+                        Some((_, live)) => live.clone(),
+                        None => None,
                     };
-                    seen.insert(file.clone(), (modified, introduced));
-                    let Some(session) = std::fs::read_to_string(&file)
+                    seen.insert(file.clone(), (modified, live.clone()));
+                    let Some(session) = std::fs::read_to_string(file)
                         .ok()
                         .and_then(|text| serde_json::from_str::<Session>(&text).ok())
                     else {
@@ -369,8 +371,12 @@ impl Connector for AgentHooks {
                         continue;
                     }
                     let member = member(&session, &host);
-                    if !introduced {
-                        seen.insert(file.clone(), (modified, true));
+                    let now_live = Live {
+                        member: member.id.clone(),
+                        pid: session.pid,
+                    };
+                    seen.insert(file.clone(), (modified, Some(now_live)));
+                    if live.is_none() {
                         let project = repository(&session.cwd)
                             .map(ProjectId::new)
                             .filter(|p| projects.contains(p));
@@ -394,10 +400,41 @@ impl Connector for AgentHooks {
                     }))
                     .await;
                 }
+                // Sessions that ended: their file is gone, or their agent's
+                // process. Said once, then forgotten.
+                let ended: Vec<PathBuf> = seen
+                    .iter()
+                    .filter(|(file, (_, live))| {
+                        live.as_ref()
+                            .is_some_and(|l| !files.contains(file) || !alive(l.pid))
+                    })
+                    .map(|(file, _)| file.clone())
+                    .collect();
+                for file in ended {
+                    if let Some((_, Some(live))) = seen.remove(&file) {
+                        out.emit(Emit::Event(DomainEvent::PresenceChanged {
+                            member: live.member,
+                            presence: Presence::Gone,
+                            at: Timestamp::now(),
+                        }))
+                        .await;
+                    }
+                    // A file left behind is skipped from now on.
+                    if let Ok(modified) = file.metadata().and_then(|m| m.modified()) {
+                        seen.insert(file, (modified, None));
+                    }
+                }
                 tokio::time::sleep(POLL).await;
             }
         }
     }
+}
+
+/// An agent introduced from a session file, while its process lives.
+#[derive(Debug, Clone)]
+struct Live {
+    member: MemberId,
+    pid: u32,
 }
 
 #[cfg(test)]

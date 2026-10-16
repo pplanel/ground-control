@@ -161,9 +161,12 @@ fn mentions(model: &Model, typed: &str) -> Vec<Candidate> {
         Screen::Room(room @ (Room::Project(_) | Room::Direct(_))) => {
             present::member_order(&model.world, room, &model.me)
         }
-        Screen::Room(Room::Alerts) | Screen::Lobby => {
-            model.world.members().map(|m| m.id.clone()).collect()
-        }
+        Screen::Room(Room::Alerts) | Screen::Lobby => model
+            .world
+            .members()
+            .filter(|m| m.here())
+            .map(|m| m.id.clone())
+            .collect(),
     };
     let named = ids
         .into_iter()
