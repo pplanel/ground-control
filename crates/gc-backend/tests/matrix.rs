@@ -175,13 +175,19 @@ async fn a_missing_room_is_made_with_you_invited() {
     assert_eq!(made["room_alias_name"], "gc-airshell");
     assert_eq!(made["invite"], json!(["@pplanel:pplanel.dev"]));
     assert_eq!(made["preset"], "private_chat");
-    // Every request is the appservice's, and none speaks for anyone.
+    // Every request is the appservice's, as its own user: continuwuity
+    // refuses some endpoints to an appservice that doesn't say who.
     for request in &seen {
         assert_eq!(
             request.headers.get("authorization").unwrap(),
             &format!("Bearer {TOKEN}")
         );
-        assert!(!request.url.query().unwrap_or("").contains("user_id"));
+        let query = request.url.query().unwrap_or("");
+        assert!(
+            query.contains("user_id=%40ground-control%3Applanel.dev"),
+            "{} {query}",
+            request.url.path()
+        );
     }
 }
 

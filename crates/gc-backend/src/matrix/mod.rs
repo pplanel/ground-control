@@ -242,7 +242,7 @@ impl Matrix {
     /// there come in as `me`'s. The relay hands it what agents say.
     pub fn new(config: Config, projects: Vec<ProjectId>, me: MemberId) -> (Self, Relay) {
         let (tx, rx) = mpsc::unbounded_channel();
-        let api = Api::new(&config.homeserver, config.token.clone());
+        let api = Api::new(&config.homeserver, config.token.clone(), config.sender());
         let matrix = Self {
             api,
             config,
@@ -552,7 +552,7 @@ mod tests {
         assert_eq!(config.token, "not-a-real-token");
         assert_eq!(config.homeserver, "https://matrix.example");
         assert!(!format!("{config:?}").contains("not-a-real-token"));
-        let api = Api::new(&config.homeserver, config.token.clone());
+        let api = Api::new(&config.homeserver, config.token.clone(), config.sender());
         assert!(!format!("{api:?}").contains("not-a-real-token"));
         assert_eq!(config.sender().as_str(), "@ground-control:pplanel.dev");
     }

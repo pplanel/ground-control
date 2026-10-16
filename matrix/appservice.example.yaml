@@ -41,5 +41,9 @@ namespaces:
       regex: "@(liet|duncan|thufir):pplanel\\.dev"
     - exclusive: true
       regex: "@gc_.*:pplanel\\.dev"
-  aliases: []
+  # The project rooms' aliases, #gc-<project>: continuwuity only lets an
+  # appservice create aliases in its own namespace.
+  aliases:
+    - exclusive: true
+      regex: "#gc-.*:pplanel\\.dev"
   rooms: []

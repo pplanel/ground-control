@@ -94,6 +94,9 @@ pub struct Api {
     http: reqwest::Client,
     homeserver: String,
     token: String,
+    /// The appservice's own user: who a request is made as when it isn't
+    /// for an agent.
+    sender: OwnedUserId,
     versions: SupportedVersions,
 }
 
@@ -108,8 +111,8 @@ impl std::fmt::Debug for Api {
 
 impl Api {
     /// The homeserver at `homeserver` (`https://…`), with the appservice's
-    /// `token`.
-    pub fn new(homeserver: &str, token: String) -> Self {
+    /// `token` and its own user, `sender`.
+    pub fn new(homeserver: &str, token: String, sender: OwnedUserId) -> Self {
         let http = reqwest::Client::builder()
             .connect_timeout(REQUEST)
             .build()
@@ -118,6 +121,7 @@ impl Api {
             http,
             homeserver: homeserver.trim_end_matches('/').to_string(),
             token,
+            sender,
             // Every path the connector uses is stable since v1.1.
             versions: SupportedVersions {
                 versions: BTreeSet::from([MatrixVersion::V1_1]),
@@ -145,11 +149,11 @@ impl Api {
                 Cow::Borrowed(&self.versions),
             )
             .map_err(|e| Error::Http(e.to_string()))?;
-        if let Some(user) = user {
-            AppserviceUserIdentity::new(user)
-                .maybe_add_to_uri(request.uri_mut())
-                .map_err(|e| Error::Http(e.to_string()))?;
-        }
+        // Always say who: continuwuity refuses some endpoints (sync) to an
+        // appservice that doesn't, even as its own user.
+        AppserviceUserIdentity::new(user.unwrap_or(&self.sender))
+            .maybe_add_to_uri(request.uri_mut())
+            .map_err(|e| Error::Http(e.to_string()))?;
         let mut request =
             reqwest::Request::try_from(request).map_err(|e| Error::Http(e.to_string()))?;
         *request.timeout_mut() = Some(wait);
