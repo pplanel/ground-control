@@ -558,6 +558,19 @@ pub fn spawn_agents<C: Agents>(connector: C, out: Outbox) -> Plugged {
     run(Agency(connector), plug, out)
 }
 
+/// Plugs a connector that carries chat and speaks for agents, such as one
+/// that holds agent sessions.
+pub fn spawn_chat_agents<C: Chat + Agents>(connector: C, out: Outbox) -> Plugged {
+    let plug = Plug {
+        capabilities: Capabilities {
+            chat: true,
+            agents: true,
+        },
+        ..describe(&connector)
+    };
+    run(Both(connector), plug, out)
+}
+
 /// A connector as its inbox runs it: what to do with each command. What
 /// isn't the connector's business (a post to a connector that isn't a
 /// chat) does nothing.
@@ -601,6 +614,21 @@ impl<C: Agents> Actor for Agency<C> {
 }
 
 /// A chat connector: posts go to it.
+struct Both<C>(C);
+
+impl<C: Chat + Agents> Actor for Both<C> {
+    type Connector = C;
+    fn connector(&mut self) -> &mut C {
+        &mut self.0
+    }
+    async fn post(&mut self, about: About, text: String, out: &Outbox) {
+        Chat::post(&mut self.0, about, text, out).await;
+    }
+    async fn resolve(&mut self, permission: PermissionId, decision: Decision, out: &Outbox) {
+        Agents::resolve(&mut self.0, permission, decision, out).await;
+    }
+}
+
 struct Chatty<C>(C);
 
 impl<C: Chat> Actor for Chatty<C> {

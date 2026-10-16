@@ -1,0 +1,749 @@
+//! Claude Code sessions Ground Control holds.
+//!
+//! Instead of Claude Code's own terminal interface, these run headless
+//! (`claude -p`, stream-json in and out), each kept by a holder of its own
+//! (`gc-term`), and the project's room is their interface: what Claude
+//! says is posted there, what you write there goes to Claude, and its
+//! permission requests arrive as cards, over the protocol itself
+//! (`--permission-prompt-tool stdio`), decided in the room.
+//!
+//! The app is never their parent: it finds them by their holders' sockets,
+//! so they outlive it, and whoever attaches gets everything said so far.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use claude_codes::io::{ClaudeOutput, ContentBlock, ControlRequestPayload, SystemSubtype};
+use gc_domain::event::DomainEvent;
+use gc_domain::id::{HostId, MemberId, PermissionId, ProjectId};
+use gc_domain::member::{Agent, AgentRole, Member, MemberKind, Presence};
+use gc_domain::message::{
+    About, Chat, Content, Decision, Event, Level, PermissionRequest, PermissionState, Source,
+};
+use gc_term::client;
+use gc_term::holder::{self, Spec};
+use gc_term::protocol::{FromHolder, Kind, ToHolder};
+use serde_json::{Value, json};
+use tokio::sync::mpsc;
+
+use crate::connector::{Change, Emit, Outbox};
+use crate::permissions;
+
+/// How often holders are looked for.
+const LOOK: Duration = Duration::from_secs(2);
+/// Tools that ask you something rather than ask to do something.
+const QUESTIONS: &[&str] = &["AskUserQuestion"];
+
+/// The first line a held session gets: turns on the permission protocol.
+pub const GREETING: &str = r#"{"type":"control_request","request_id":"ground-control-init","request":{"subtype":"initialize"}}"#;
+
+/// Permission ids held sessions hand out, apart from the hook's.
+static NEXT: AtomicU64 = AtomicU64::new(1 << 41);
+
+/// The command a held session runs.
+pub fn command() -> Vec<String> {
+    [
+        "claude",
+        "-p",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--replay-user-messages",
+        "--permission-prompt-tool",
+        "stdio",
+    ]
+    .map(str::to_string)
+    .to_vec()
+}
+
+/// Whether a holder holds a Claude Code session of ours.
+fn is_session(info: &gc_term::protocol::Info) -> bool {
+    info.kind == Kind::Lines
+        && info
+            .command
+            .first()
+            .is_some_and(|program| program.rsplit('/').next() == Some("claude"))
+}
+
+/// The line that sends `text` to Claude as yours.
+pub fn user_line(text: &str) -> String {
+    json!({"type": "user", "message": {"role": "user", "content": text}}).to_string() + "\n"
+}
+
+/// The line that answers permission request `request_id` with
+/// `decision`, letting the tool run with `input` unchanged or refusing.
+pub fn decision_line(request_id: &str, decision: Decision, input: &Value, why: &str) -> String {
+    let response = match decision {
+        Decision::Approve => json!({"behavior": "allow", "updatedInput": input}),
+        Decision::Deny => json!({"behavior": "deny", "message": why}),
+    };
+    json!({
+        "type": "control_response",
+        "response": {"subtype": "success", "request_id": request_id, "response": response},
+    })
+    .to_string()
+        + "\n"
+}
+
+/// What one line of a session means for the room.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Effect {
+    /// Report this.
+    Emit(Emit),
+    /// A permission request now waits on a decision.
+    Waiting {
+        /// The card's id.
+        permission: PermissionId,
+        /// The request's id in the protocol.
+        request_id: String,
+        /// The tool's input, given back when allowed.
+        input: Value,
+    },
+    /// Write this to the session.
+    Write(String),
+}
+
+/// One session, read line by line.
+#[derive(Debug, Clone)]
+pub struct Reader {
+    /// Who Claude is in the room.
+    pub agent: MemberId,
+    /// Who you are.
+    pub me: MemberId,
+    /// Where it posts.
+    pub about: About,
+    /// Tool uses that have their result: their permission requests were
+    /// answered before (see [`answered`]).
+    pub answered: HashSet<String>,
+}
+
+/// The tool uses in a session's `history` that have a result, allowed or
+/// refused, so their permission requests need no answer.
+pub fn answered(history: &str) -> HashSet<String> {
+    history
+        .lines()
+        .filter_map(|line| ClaudeOutput::parse_json_tolerant(line.trim()).ok())
+        .filter_map(|output| match output {
+            ClaudeOutput::User(user) => Some(user.message.content),
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|block| match block {
+            ContentBlock::ToolResult(result) => Some(result.tool_use_id),
+            _ => None,
+        })
+        .collect()
+}
+
+impl Reader {
+    /// What `line` means for the room; `next` hands out permission ids.
+    pub fn line(&self, line: &str, next: &mut impl FnMut() -> PermissionId) -> Vec<Effect> {
+        let Ok(output) = ClaudeOutput::parse_json_tolerant(line.trim()) else {
+            return Vec::new();
+        };
+        let post = |content| {
+            Effect::Emit(Emit::Post {
+                about: self.about.clone(),
+                content,
+            })
+        };
+        let chat = |from: &MemberId, text: String| {
+            post(Content::Chat(Chat {
+                from: from.clone(),
+                text,
+                mentions: Vec::new(),
+            }))
+        };
+        let presence = |presence| {
+            Effect::Emit(Emit::Change(Change::Presence {
+                member: self.agent.clone(),
+                presence,
+            }))
+        };
+        match output {
+            ClaudeOutput::User(user) => {
+                // Your prompts, echoed back; tool results stay out.
+                let text = texts(&user.message.content);
+                if text.is_empty() || user.is_meta == Some(true) {
+                    return Vec::new();
+                }
+                vec![chat(&self.me, text), presence(Presence::Working)]
+            }
+            ClaudeOutput::Assistant(assistant) => {
+                // Subagents' turns would drown the room.
+                if assistant.parent_tool_use_id.is_some() {
+                    return Vec::new();
+                }
+                let mut effects = Vec::new();
+                for block in &assistant.message.content {
+                    match block {
+                        ContentBlock::Text(text) if !text.text.trim().is_empty() => {
+                            effects.push(chat(&self.agent, text.text.trim().to_string()));
+                        }
+                        ContentBlock::ToolUse(tool) => {
+                            effects.push(post(Content::Event(Event {
+                                source: Source::Process,
+                                text: format!(
+                                    "{} · {}",
+                                    tool.name,
+                                    permissions::summary(&tool.input)
+                                ),
+                                level: Level::Info,
+                            })));
+                        }
+                        _ => {}
+                    }
+                }
+                effects
+            }
+            ClaudeOutput::Result(result) => {
+                let mut effects = vec![presence(Presence::Idle)];
+                if result.is_error {
+                    effects.push(post(Content::Event(Event {
+                        source: Source::Process,
+                        text: result.result.unwrap_or_else(|| "the turn failed".into()),
+                        level: Level::Alert,
+                    })));
+                }
+                effects
+            }
+            // A request already answered earlier in the session's history:
+            // its outcome is in the log, and asking again would be wrong.
+            ClaudeOutput::ControlRequest(request)
+                if matches!(&request.request, ControlRequestPayload::CanUseTool(ask)
+                    if ask.tool_use_id.as_ref().is_some_and(|id| self.answered.contains(id))) =>
+            {
+                Vec::new()
+            }
+            ClaudeOutput::ControlRequest(request) => match request.request {
+                ControlRequestPayload::CanUseTool(ask)
+                    if QUESTIONS.contains(&ask.tool_name.as_str()) =>
+                {
+                    // Questions are answered in the chat, for now: show them,
+                    // and tell Claude so.
+                    let questions = ask.input["questions"]
+                        .as_array()
+                        .map(|qs| {
+                            qs.iter()
+                                .filter_map(|q| q["question"].as_str())
+                                .collect::<Vec<_>>()
+                                .join("\n")
+                        })
+                        .unwrap_or_default();
+                    vec![
+                        chat(&self.agent, questions),
+                        presence(Presence::Waiting),
+                        Effect::Write(decision_line(
+                            &request.request_id,
+                            Decision::Deny,
+                            &ask.input,
+                            "The user will answer in the chat; wait for their next message.",
+                        )),
+                    ]
+                }
+                ControlRequestPayload::CanUseTool(ask) => {
+                    let permission = next();
+                    vec![
+                        post(Content::Permission(PermissionRequest {
+                            id: permission.clone(),
+                            from: self.agent.clone(),
+                            tool: ask.tool_name.clone(),
+                            summary: permissions::summary(&ask.input),
+                            state: PermissionState::Pending,
+                        })),
+                        presence(Presence::Waiting),
+                        Effect::Waiting {
+                            permission,
+                            request_id: request.request_id,
+                            input: ask.input,
+                        },
+                    ]
+                }
+                _ => Vec::new(),
+            },
+            ClaudeOutput::System(system) if matches!(system.subtype, SystemSubtype::Init) => {
+                vec![presence(Presence::Idle)]
+            }
+            _ => Vec::new(),
+        }
+    }
+}
+
+/// The text parts of a message, joined; none for tool results or text
+/// Claude Code adds itself (`<…>`).
+fn texts(blocks: &[ContentBlock]) -> String {
+    let text = blocks
+        .iter()
+        .filter_map(|block| match block {
+            ContentBlock::Text(text) => Some(text.text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let text = text.trim();
+    if text.starts_with('<') {
+        String::new()
+    } else {
+        text.to_string()
+    }
+}
+
+/// A session being followed.
+struct Session {
+    project: Option<ProjectId>,
+    /// Lines for it.
+    input: mpsc::UnboundedSender<String>,
+}
+
+/// A permission request waiting on a decision.
+struct Waiting {
+    holder: String,
+    request_id: String,
+    input: Value,
+}
+
+#[derive(Default)]
+struct Shared {
+    sessions: HashMap<String, Session>,
+    waiting: HashMap<PermissionId, Waiting>,
+    /// The session spoken to last in each project, which gets what is
+    /// written there without a mention.
+    last: HashMap<ProjectId, String>,
+}
+
+/// The held Claude Code sessions on this machine.
+#[derive(Clone)]
+pub struct Held {
+    dir: PathBuf,
+    host: HostId,
+    projects: Vec<(ProjectId, PathBuf)>,
+    me: MemberId,
+    shared: Arc<Mutex<Shared>>,
+}
+
+impl std::fmt::Debug for Held {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Held")
+            .field("dir", &self.dir)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Held {
+    /// Sessions held in `dir` (the holders' sockets), on `host`, posted in
+    /// whichever of `projects` (each with its path) they run in; your
+    /// prompts are posted as `me`.
+    pub fn new(
+        dir: impl Into<PathBuf>,
+        host: HostId,
+        projects: impl IntoIterator<Item = (ProjectId, PathBuf)>,
+        me: MemberId,
+    ) -> Self {
+        Self {
+            dir: dir.into(),
+            host,
+            projects: projects.into_iter().collect(),
+            me,
+            shared: Arc::default(),
+        }
+    }
+
+    /// The project at `cwd`, or holding it.
+    fn project_at(&self, cwd: &Path) -> Option<ProjectId> {
+        self.projects
+            .iter()
+            .filter(|(_, path)| cwd.starts_with(path))
+            .max_by_key(|(_, path)| path.as_os_str().len())
+            .map(|(project, _)| project.clone())
+    }
+
+    /// Starts a session in `project`, through `binary` (Ground Control's
+    /// own); its name.
+    pub fn start(&self, binary: &Path, project: &ProjectId) -> Result<String, holder::Error> {
+        let cwd = self
+            .projects
+            .iter()
+            .find(|(p, _)| p == project)
+            .map(|(_, path)| path.clone())
+            .ok_or_else(|| holder::Error::Pty(format!("no path for {project}")))?;
+        let taken: Vec<String> = self
+            .shared
+            .lock()
+            .unwrap()
+            .sessions
+            .keys()
+            .cloned()
+            .collect();
+        let name = (1..)
+            .map(|n| format!("claude-{project}-{n}"))
+            .find(|name| !taken.contains(name) && !client::socket(&self.dir, name).exists())
+            .unwrap_or_default();
+        let spec = Spec {
+            name: name.clone(),
+            command: command(),
+            cwd,
+            cols: 80,
+            rows: 24,
+            kind: Kind::Lines,
+            first: Some(GREETING.into()),
+        };
+        holder::launch(binary, &spec)?;
+        Ok(name)
+    }
+
+    /// Sends `text`, written in `about`, to the session it is for: the one
+    /// mentioned by name, else the one spoken to last there, else the only
+    /// one there. Whether a session got it.
+    pub fn post(&self, about: &About, text: &str) -> bool {
+        let About::Project(project) = about else {
+            return false;
+        };
+        let mut shared = self.shared.lock().unwrap();
+        let here: Vec<&String> = shared
+            .sessions
+            .iter()
+            .filter(|(_, s)| s.project.as_ref() == Some(project))
+            .map(|(name, _)| name)
+            .collect();
+        let mentioned = here.iter().find(|name| text.contains(&format!("@{name}")));
+        let to = mentioned
+            .map(|name| (*name).clone())
+            .or_else(|| {
+                shared
+                    .last
+                    .get(project)
+                    .filter(|name| here.contains(name))
+                    .cloned()
+            })
+            .or_else(|| (here.len() == 1).then(|| here[0].clone()));
+        let Some(to) = to else { return false };
+        let sent = shared
+            .sessions
+            .get(&to)
+            .is_some_and(|s| s.input.send(user_line(text)).is_ok());
+        if sent {
+            shared.last.insert(project.clone(), to);
+        }
+        sent
+    }
+
+    /// Whether `project` has a session here.
+    pub fn has_session(&self, project: &ProjectId) -> bool {
+        let shared = self.shared.lock().unwrap();
+        shared
+            .sessions
+            .values()
+            .any(|s| s.project.as_ref() == Some(project))
+    }
+
+    /// Passes `decision` on `permission` to the session that asked, if it
+    /// is one of these. Whether it was.
+    pub async fn resolve(
+        &self,
+        permission: &PermissionId,
+        decision: Decision,
+        out: &Outbox,
+    ) -> bool {
+        let sent = {
+            let mut shared = self.shared.lock().unwrap();
+            let Some(waiting) = shared.waiting.remove(permission) else {
+                return false;
+            };
+            let line = decision_line(
+                &waiting.request_id,
+                decision,
+                &waiting.input,
+                "Denied in Ground Control.",
+            );
+            shared
+                .sessions
+                .get(&waiting.holder)
+                .is_some_and(|s| s.input.send(line).is_ok())
+        };
+        if sent {
+            out.emit(Emit::Event(DomainEvent::PermissionResolved {
+                permission: permission.clone(),
+                decision,
+            }))
+            .await;
+        }
+        true
+    }
+
+    /// Finds sessions as their holders appear and follows each.
+    pub fn watch(&self, out: Outbox) -> impl std::future::Future<Output = ()> + Send + 'static {
+        let held = self.clone();
+        async move {
+            loop {
+                for info in client::list(&held.dir).await {
+                    if !is_session(&info)
+                        || held
+                            .shared
+                            .lock()
+                            .unwrap()
+                            .sessions
+                            .contains_key(&info.name)
+                    {
+                        continue;
+                    }
+                    held.follow(info, out.clone()).await;
+                }
+                tokio::time::sleep(LOOK).await;
+            }
+        }
+    }
+
+    /// Introduces the session's agent and follows its holder until it ends.
+    async fn follow(&self, info: gc_term::protocol::Info, out: Outbox) {
+        let Ok((_, mut link)) = client::connect(&self.dir, &info.name).await else {
+            return;
+        };
+        let project = self.project_at(&info.cwd);
+        let member = MemberId::new(format!("claude:{}", info.name));
+        let (input, mut lines) = mpsc::unbounded_channel::<String>();
+        self.shared.lock().unwrap().sessions.insert(
+            info.name.clone(),
+            Session {
+                project: project.clone(),
+                input,
+            },
+        );
+        out.emit(Emit::Event(DomainEvent::MemberUpserted {
+            member: Member {
+                id: member.clone(),
+                name: info.name.clone(),
+                kind: MemberKind::Agent(Agent {
+                    host: self.host.clone(),
+                    role: AgentRole::Worker,
+                    presence: Presence::Idle,
+                }),
+            },
+            at: jiff::Timestamp::now(),
+        }))
+        .await;
+        if let Some(project) = &project {
+            out.emit(Emit::Event(DomainEvent::Joined {
+                project: project.clone(),
+                member: member.clone(),
+            }))
+            .await;
+        }
+        let mut reader = Reader {
+            agent: member.clone(),
+            me: self.me.clone(),
+            about: project.map_or_else(|| About::Host(self.host.clone()), About::Project),
+            answered: HashSet::new(),
+        };
+        let held = self.clone();
+        let name = info.name.clone();
+        tokio::spawn(async move {
+            if link
+                .send(&ToHolder::Attach { cols: 80, rows: 24 })
+                .await
+                .is_err()
+            {
+                return;
+            }
+            let mut partial = String::new();
+            loop {
+                tokio::select! {
+                    message = link.recv() => match message {
+                        Ok(Some(FromHolder::Screen(bytes) | FromHolder::Output(bytes))) => {
+                            partial.push_str(&String::from_utf8_lossy(&bytes));
+                            if reader.answered.is_empty() {
+                                reader.answered = answered(&partial);
+                            }
+                            while let Some(end) = partial.find('\n') {
+                                let line: String = partial.drain(..=end).collect();
+                                held.apply(&name, reader.line(&line, &mut || {
+                                    PermissionId::new(NEXT.fetch_add(1, Ordering::Relaxed))
+                                }), &out).await;
+                            }
+                        }
+                        Ok(Some(FromHolder::Hello(_))) => {}
+                        _ => break,
+                    },
+                    Some(line) = lines.recv() => {
+                        if link.send(&ToHolder::Input(line.into_bytes())).await.is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+            held.gone(&name, &member, &out).await;
+        });
+    }
+
+    /// Carries out what a line meant.
+    async fn apply(&self, holder: &str, effects: Vec<Effect>, out: &Outbox) {
+        for effect in effects {
+            match effect {
+                Effect::Emit(emit) => out.emit(emit).await,
+                Effect::Waiting {
+                    permission,
+                    request_id,
+                    input,
+                } => {
+                    self.shared.lock().unwrap().waiting.insert(
+                        permission,
+                        Waiting {
+                            holder: holder.to_string(),
+                            request_id,
+                            input,
+                        },
+                    );
+                }
+                Effect::Write(line) => {
+                    let shared = self.shared.lock().unwrap();
+                    if let Some(session) = shared.sessions.get(holder) {
+                        let _ = session.input.send(line);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The session ended: its agent leaves and its requests are withdrawn.
+    async fn gone(&self, holder: &str, member: &MemberId, out: &Outbox) {
+        let withdrawn: Vec<PermissionId> = {
+            let mut shared = self.shared.lock().unwrap();
+            shared.sessions.remove(holder);
+            let ids: Vec<PermissionId> = shared
+                .waiting
+                .iter()
+                .filter(|(_, w)| w.holder == holder)
+                .map(|(id, _)| id.clone())
+                .collect();
+            for id in &ids {
+                shared.waiting.remove(id);
+            }
+            ids
+        };
+        for permission in withdrawn {
+            out.emit(Emit::Event(DomainEvent::PermissionWithdrawn { permission }))
+                .await;
+        }
+        out.emit(Emit::Change(Change::Presence {
+            member: member.clone(),
+            presence: Presence::Gone,
+        }))
+        .await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pretty_assertions::assert_eq;
+
+    fn reader() -> Reader {
+        Reader {
+            agent: MemberId::new("claude:c1"),
+            me: MemberId::new("pedro"),
+            about: About::Project(ProjectId::new("ground-control")),
+            answered: HashSet::new(),
+        }
+    }
+
+    fn effects(line: &str) -> Vec<Effect> {
+        reader().line(line, &mut || PermissionId::new(7u64))
+    }
+
+    fn said(effects: &[Effect]) -> Vec<(String, String)> {
+        effects
+            .iter()
+            .filter_map(|e| match e {
+                Effect::Emit(Emit::Post {
+                    content: Content::Chat(chat),
+                    ..
+                }) => Some((chat.from.to_string(), chat.text.clone())),
+                Effect::Emit(Emit::Post {
+                    content: Content::Event(event),
+                    ..
+                }) => Some(("event".into(), event.text.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn prompts_replies_and_tool_calls_are_posted() {
+        let prompt = r#"{"type":"user","message":{"role":"user","content":"roda os testes"},"session_id":"37e6a786-43a7-487e-a7e4-eabed91ecf56"}"#;
+        assert_eq!(
+            said(&effects(prompt)),
+            [("pedro".into(), "roda os testes".into())]
+        );
+        let reply = r#"{"type":"assistant","message":{"id":"m1","role":"assistant","model":"claude","content":[{"type":"text","text":"Vou rodar."},{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"cargo test"}}]},"session_id":"s"}"#;
+        assert_eq!(
+            said(&effects(reply)),
+            [
+                ("claude:c1".into(), "Vou rodar.".into()),
+                ("event".into(), "Bash · cargo test".into())
+            ]
+        );
+        let result = r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]},"session_id":"37e6a786-43a7-487e-a7e4-eabed91ecf56"}"#;
+        assert!(said(&effects(result)).is_empty());
+    }
+
+    #[test]
+    fn a_permission_request_becomes_a_card_waiting_on_you() {
+        let line = r#"{"type":"control_request","request_id":"a52be34e","request":{"subtype":"can_use_tool","tool_name":"Write","display_name":"Write","input":{"file_path":"/tmp/probe.txt","content":"hi\n"},"description":"probe.txt","permission_suggestions":[],"tool_use_id":"toolu_01"}}"#;
+        let effects = effects(line);
+        assert!(effects.iter().any(|e| matches!(e,
+            Effect::Emit(Emit::Post { content: Content::Permission(p), .. })
+                if p.tool == "Write" && p.summary == "/tmp/probe.txt" && p.state == PermissionState::Pending)));
+        assert!(effects.iter().any(|e| matches!(e,
+            Effect::Waiting { request_id, .. } if request_id == "a52be34e")));
+    }
+
+    #[test]
+    fn decisions_answer_in_the_protocol() {
+        let input = json!({"file_path": "/tmp/probe.txt"});
+        let allow: Value =
+            serde_json::from_str(&decision_line("r1", Decision::Approve, &input, "")).unwrap();
+        assert_eq!(allow["response"]["request_id"], "r1");
+        assert_eq!(allow["response"]["response"]["behavior"], "allow");
+        assert_eq!(allow["response"]["response"]["updatedInput"], input);
+        let deny: Value =
+            serde_json::from_str(&decision_line("r1", Decision::Deny, &input, "no")).unwrap();
+        assert_eq!(
+            deny["response"]["response"],
+            json!({"behavior": "deny", "message": "no"})
+        );
+    }
+
+    #[test]
+    fn questions_go_to_the_chat() {
+        let line = r#"{"type":"control_request","request_id":"q1","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":{"questions":[{"question":"Qual crate?","header":"Crate","options":[],"multiSelect":false}]},"permission_suggestions":[]}}"#;
+        let effects = effects(line);
+        assert_eq!(said(&effects), [("claude:c1".into(), "Qual crate?".into())]);
+        assert!(
+            effects
+                .iter()
+                .any(|e| matches!(e, Effect::Write(line) if line.contains("\"deny\"")))
+        );
+    }
+
+    #[test]
+    fn requests_answered_in_the_history_are_not_asked_again() {
+        let request = r#"{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"ls"},"permission_suggestions":[],"tool_use_id":"toolu_9"}}"#;
+        let result = r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_9","content":"ok"}]},"session_id":"37e6a786-43a7-487e-a7e4-eabed91ecf56"}"#;
+        let mut replaying = reader();
+        replaying.answered = answered(&format!("{request}\n{result}\n"));
+        assert!(
+            replaying
+                .line(request, &mut || PermissionId::new(1u64))
+                .is_empty()
+        );
+        assert!(
+            !reader()
+                .line(request, &mut || PermissionId::new(1u64))
+                .is_empty()
+        );
+    }
+}

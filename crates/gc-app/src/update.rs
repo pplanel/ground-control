@@ -129,6 +129,15 @@ fn step_model(model: &mut Model, msg: Msg) -> Vec<Effect> {
                 DomainEvent::Posted(message) => Some(message.clone()),
                 _ => None,
             };
+            let decided = match &event {
+                DomainEvent::PermissionResolved { permission, .. }
+                | DomainEvent::PermissionWithdrawn { permission } => Some(permission.clone()),
+                _ => None,
+            };
+            if decided.is_some() && decided == model.asking {
+                model.asking = None;
+                model.status = None;
+            }
             model.world.apply(event);
             // What arrives in the open room is seen as it arrives.
             if let (Some(message), Screen::Room(room)) = (arrived, &model.screen)
@@ -149,6 +158,7 @@ fn step_model(model: &mut Model, msg: Msg) -> Vec<Effect> {
                         "{} · A to answer",
                         permission_title(model, &request)
                     )));
+                    model.asking = Some(request.id.clone());
                 } else {
                     model.form = Some(permission_popup(model, &request));
                 }

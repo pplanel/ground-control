@@ -89,6 +89,25 @@ pub fn request_from_hook(agent: &str, input: &str) -> Option<Request> {
         return None;
     }
     let tool_input = input.tool_input.unwrap_or_default();
+    Some(Request {
+        agent: agent.into(),
+        session: input.session_id,
+        cwd: input.cwd,
+        tool: input.tool_name,
+        summary: summary(&tool_input),
+    })
+}
+
+/// What a tool's input would do, in a line: its command, file, URL,
+/// pattern or description, else its fields.
+///
+/// ```
+/// use gc_backend::permissions::summary;
+///
+/// assert_eq!(summary(&serde_json::json!({"command": "cargo test"})), "cargo test");
+/// assert_eq!(summary(&serde_json::json!({"a": 1})), "a: 1");
+/// ```
+pub fn summary(tool_input: &serde_json::Value) -> String {
     let field = |name: &str| {
         tool_input
             .get(name)
@@ -100,15 +119,8 @@ pub fn request_from_hook(agent: &str, input: &str) -> Option<Request> {
         .or_else(|| field("url"))
         .or_else(|| field("pattern"))
         .or_else(|| field("description"))
-        .unwrap_or_else(|| readable(&tool_input));
-    let summary: String = summary.chars().take(200).collect();
-    Some(Request {
-        agent: agent.into(),
-        session: input.session_id,
-        cwd: input.cwd,
-        tool: input.tool_name,
-        summary,
-    })
+        .unwrap_or_else(|| readable(tool_input));
+    summary.chars().take(200).collect()
 }
 
 /// Tools that ask you something rather than ask to do something; the

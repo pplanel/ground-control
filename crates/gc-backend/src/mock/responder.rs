@@ -40,14 +40,28 @@ const QUOTE_WIDTH: usize = 40;
 ///
 /// The mock owns presence too, as claude-mesh would, so an agent's reply
 /// and the mesh's own script can cross: a draft limit of the mock.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Responder {
     me: MemberId,
     members: BTreeMap<MemberId, Member>,
     joined: BTreeMap<ProjectId, BTreeSet<MemberId>>,
     /// Replies given so far, to rotate their wording.
     replies: usize,
+    /// Where something real carries the chat, and the mock stays out.
+    quiet: Option<Quiet>,
 }
+
+impl std::fmt::Debug for Responder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Responder")
+            .field("me", &self.me)
+            .field("replies", &self.replies)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Tells where the mock stays out.
+type Quiet = std::sync::Arc<dyn Fn(&About) -> bool + Send + Sync>;
 
 impl Responder {
     /// A responder for `me`, owning the members and memberships in
@@ -74,6 +88,7 @@ impl Responder {
             members,
             joined,
             replies: 0,
+            quiet: None,
         }
     }
 
@@ -211,8 +226,20 @@ impl Connector for Responder {
     }
 }
 
+impl Responder {
+    /// The same responder, staying out of the rooms where `quiet` says
+    /// something real carries the chat, such as a Claude session.
+    pub fn quiet_where(mut self, quiet: impl Fn(&About) -> bool + Send + Sync + 'static) -> Self {
+        self.quiet = Some(std::sync::Arc::new(quiet));
+        self
+    }
+}
+
 impl Chat for Responder {
     async fn post(&mut self, about: About, text: String, out: &Outbox) {
+        if self.quiet.as_ref().is_some_and(|quiet| quiet(&about)) {
+            return;
+        }
         out.play(self.answer(&about, &text));
     }
 }

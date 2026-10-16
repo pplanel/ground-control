@@ -3,7 +3,7 @@
 use crokey::KeyCombination;
 use gc_domain::World;
 use gc_domain::action::Capabilities;
-use gc_domain::id::{MemberId, MessageId, ProjectId, TabId};
+use gc_domain::id::{MemberId, MessageId, PermissionId, ProjectId, TabId};
 use gc_domain::plug::Plug;
 use gc_domain::room::Room;
 use gc_domain::signal::{SignalSpec, SubjectKind};
@@ -60,6 +60,9 @@ pub struct Model {
     pub(crate) now: Timestamp,
     pub(crate) mode: Mode,
     pub(crate) status: Option<Status>,
+    /// The permission request the status line announces, so the line
+    /// goes once it is decided.
+    pub(crate) asking: Option<PermissionId>,
     /// Every action, its commands and its keys.
     pub(crate) registry: Registry,
     /// What the plugged connectors can do, together.
@@ -114,6 +117,7 @@ impl Model {
             now,
             mode: Mode::default(),
             status: None,
+            asking: None,
             registry: Registry::core(),
             capabilities: Capabilities::default(),
             signals: Vec::new(),

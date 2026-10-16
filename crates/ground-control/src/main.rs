@@ -37,9 +37,12 @@ use color_eyre::Result;
 use futures::StreamExt;
 use gc_app::nav::Direction;
 use gc_app::{Effect, Model, Msg, update, view};
-use gc_backend::claude::ClaudeSessions;
-use gc_backend::connector::{Outbox, Plugged, Stamper, spawn, spawn_agents, spawn_chat};
+use gc_backend::claude::{Claude, ClaudeSessions, Held};
+use gc_backend::connector::{
+    Outbox, Plugged, Stamper, spawn, spawn_agents, spawn_chat, spawn_chat_agents,
+};
 use gc_backend::domain::id::HostId;
+use gc_backend::domain::message::About;
 use gc_backend::github::GhGithub;
 use gc_backend::hooks::{self, AgentHooks};
 use gc_backend::mock::{MockGithub, MockLinear, MockMesh, Responder, fixtures};
@@ -143,6 +146,11 @@ fn start_logging(path: Option<PathBuf>) -> Option<PathBuf> {
 /// Runs an agent's hook: the step from standard input, recorded for the
 /// app. Nothing it does can fail the agent.
 fn record_step(agent: &str, event: Option<&str>) {
+    // Sessions Ground Control holds report through their own stream;
+    // through the hook too, they'd show twice and ask twice.
+    if std::env::var_os("GROUND_CONTROL_HEADLESS").is_some() {
+        return;
+    }
     use std::io::Read as _;
     let mut stdin = String::new();
     // Hooks send a JSON object; a few megabytes is plenty.
@@ -273,6 +281,13 @@ enum Sub {
         /// Rows, until someone attaches.
         #[arg(long, default_value_t = 40)]
         rows: u16,
+        /// The program talks JSON lines through pipes (such as `claude -p
+        /// --output-format stream-json`) rather than through a terminal.
+        #[arg(long)]
+        lines: bool,
+        /// A line to write to the program's input as it starts.
+        #[arg(long)]
+        first: Option<String>,
         /// Be the holder, rather than start one (what `hold` runs).
         #[arg(long, hide = true)]
         inner: bool,
@@ -287,6 +302,11 @@ enum Sub {
     },
     /// List the held programs.
     Terms,
+    /// End a held program.
+    Kill {
+        /// The holder's name.
+        name: String,
+    },
     /// Hooks the agents on this machine into Ground Control.
     Hooks {
         /// What to do with them.
@@ -374,17 +394,26 @@ async fn main() -> Result<()> {
             cwd,
             cols,
             rows,
+            lines,
+            first,
             inner,
             command,
         }) => {
             if *inner {
                 start_logging(args.log.clone());
             }
-            let spec = term::spec(name.clone(), cwd.as_deref(), *cols, *rows, command.clone())?;
+            let spec = term::spec(
+                name.clone(),
+                cwd.as_deref(),
+                (*cols, *rows),
+                (*lines, first.clone()),
+                command.clone(),
+            )?;
             return term::hold(spec, *inner).await;
         }
         Some(Sub::Attach { name }) => return term::attach(name).await,
         Some(Sub::Terms) => return term::list().await,
+        Some(Sub::Kill { name }) => return term::kill(name).await,
         None => {}
     }
     let log = start_logging(args.log.clone());
@@ -435,10 +464,26 @@ async fn run(
             out.clone(),
         ),
     };
+    // Claude sessions held here; the mock stays out of their rooms.
+    let sources = args.sources.clone().unwrap_or_else(default_sources);
+    let paths: Vec<_> = projects
+        .iter()
+        .map(|p| (p.clone(), sources.join(p.to_string())))
+        .collect();
+    let held = gc_term::client::default_dir()
+        .map(|dir| Held::new(dir, this_host(), paths.clone(), fixtures::me()));
     let mut connectors = vec![
         spawn_agents(MockMesh::new(fixtures::world(now)), out.clone()),
         spawn_chat(
-            Responder::new(fixtures::me(), &fixtures::events(now)),
+            Responder::new(fixtures::me(), &fixtures::events(now)).quiet_where({
+                let held = held.clone();
+                move |about| match about {
+                    About::Project(project) => {
+                        held.as_ref().is_some_and(|h| h.has_session(project))
+                    }
+                    _ => false,
+                }
+            }),
             out.clone(),
         ),
         github,
@@ -448,19 +493,19 @@ async fn run(
         let agents = AgentHooks::new(dir, this_host(), projects.clone());
         connectors.push(spawn(agents, out.clone()));
     }
-    if let Some(socket) = permissions::default_socket() {
-        let requests = AgentPermissions::new(socket, this_host(), projects.clone());
-        connectors.push(spawn_agents(requests, out.clone()));
-    }
-    if let Some(config) = &args.claude {
-        let sources = args.sources.clone().unwrap_or_else(default_sources);
-        let paths = projects
-            .iter()
-            .map(|p| (p.clone(), sources.join(p.to_string())));
+    // Claude Code, one connector: sessions held here, terminal sessions'
+    // permission requests, and (with --claude) their transcripts.
+    let hook = permissions::default_socket()
+        .map(|socket| AgentPermissions::new(socket, this_host(), projects.clone()));
+    let transcripts = args.claude.as_ref().map(|config| {
         let name = capitalized(&args.claude_agent);
         let agent = (args.claude_agent.as_str(), name.as_str(), this_host());
-        let sessions = ClaudeSessions::new(config.clone(), paths, fixtures::me(), agent);
-        connectors.push(spawn(sessions, out));
+        ClaudeSessions::new(config.clone(), paths.clone(), fixtures::me(), agent)
+    });
+    if let Some(held) = held {
+        let binary = std::env::current_exe()?.canonicalize()?;
+        let claude = Claude::new(binary, held, hook, transcripts);
+        connectors.push(spawn_chat_agents(claude, out));
     }
     for Plugged { plug, .. } in &connectors {
         tracing::info!(

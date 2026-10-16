@@ -30,6 +30,8 @@ pty-process = { version = "0.5", features = ["async"] }
 nix = { version = "0.30", features = ["process"] }
 tokio-util = { version = "0.7", features = ["codec"] }
 postcard = { version = "1", features = ["use-std"] }
+# Claude Code's stream-json protocol, types only: holders run the process.
+claude-codes = { version = "2.1", default-features = false, features = ["types"] }
 clap = { version = "4", features = ["derive"] }
 color-eyre = "0.6"
 thiserror = "2"

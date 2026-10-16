@@ -1262,6 +1262,26 @@ fn a_request_never_takes_the_keyboard_while_you_write() {
 }
 
 #[test]
+fn the_note_about_a_request_goes_once_it_is_decided() {
+    let mut m = in_ground_control();
+    press(&mut m, "i");
+    update(&mut m, Msg::Domain(new_request(79)));
+    assert!(m.status().is_some(), "announced while you write");
+    update(
+        &mut m,
+        Msg::Domain(DomainEvent::PermissionResolved {
+            permission: PermissionId::new(79u64),
+            decision: Decision::Deny,
+        }),
+    );
+    assert_eq!(
+        m.status(),
+        None,
+        "decided elsewhere, nothing left to answer"
+    );
+}
+
+#[test]
 fn one_overlay_at_a_time_the_one_on_top_takes_the_keys() {
     let mut m = lobby(120, 36);
     press(&mut m, "?");
