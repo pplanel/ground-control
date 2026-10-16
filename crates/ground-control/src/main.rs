@@ -34,7 +34,9 @@ use color_eyre::Result;
 use futures::StreamExt;
 use gc_app::nav::Direction;
 use gc_app::{Effect, Model, Msg, update, view};
+use gc_backend::claude::ClaudeSessions;
 use gc_backend::connector::{Outbox, Plugged, Stamper, spawn, spawn_agents, spawn_chat};
+use gc_backend::domain::id::HostId;
 use gc_backend::github::GhGithub;
 use gc_backend::mock::{MockGithub, MockLinear, MockMesh, Responder, fixtures};
 use gc_ui::Theme;
@@ -83,6 +85,21 @@ struct Args {
     #[arg(long, default_value = "pplanel")]
     github_owner: String,
 
+    /// Follow Claude Code's sessions from this config directory (such as
+    /// `~/.claude`): each project's newest session shows in its room.
+    #[arg(long)]
+    claude: Option<PathBuf>,
+
+    /// Who the Claude Code agent is in the rooms, such as `liet`.
+    #[arg(long, default_value = "claude")]
+    claude_agent: String,
+
+    /// Where the projects' working copies are: each project is the
+    /// directory of the same name. Default: `~/src/pplanel` if it exists,
+    /// otherwise `~/src`.
+    #[arg(long)]
+    sources: Option<PathBuf>,
+
     /// Where to write the log; how much goes in it follows `RUST_LOG`
     /// (`info` by default, `debug` for every command a connector takes).
     /// Default: `~/Library/Logs/ground-control.log`.
@@ -112,6 +129,41 @@ fn start_logging(path: Option<PathBuf>) -> Option<PathBuf> {
         .with_env_filter(filter)
         .init();
     Some(path)
+}
+
+/// Where projects are by default: `~/src/pplanel` on the machine where
+/// personal projects live under it, `~/src` elsewhere.
+fn default_sources() -> PathBuf {
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_default();
+    let personal = home.join("src/pplanel");
+    if personal.is_dir() {
+        personal
+    } else {
+        home.join("src")
+    }
+}
+
+/// This machine's short name, such as `arrakis`.
+fn this_host() -> HostId {
+    let name = std::process::Command::new("hostname")
+        .arg("-s")
+        .output()
+        .ok()
+        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_lowercase())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "localhost".into());
+    HostId::new(name)
+}
+
+/// `name` with its first letter capital, as members are shown: `Liet`.
+fn capitalized(name: &str) -> String {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .map(|first| first.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
 }
 
 /// Parses a positive, finite number, for `--speed`.
@@ -213,15 +265,25 @@ async fn run(
             out.clone(),
         ),
     };
-    let connectors = [
+    let mut connectors = vec![
         spawn_agents(MockMesh::new(fixtures::world(now)), out.clone()),
         spawn_chat(
             Responder::new(fixtures::me(), &fixtures::events(now)),
             out.clone(),
         ),
         github,
-        spawn(MockLinear::new(projects), out),
+        spawn(MockLinear::new(projects.clone()), out.clone()),
     ];
+    if let Some(config) = &args.claude {
+        let sources = args.sources.clone().unwrap_or_else(default_sources);
+        let paths = projects
+            .iter()
+            .map(|p| (p.clone(), sources.join(p.to_string())));
+        let name = capitalized(&args.claude_agent);
+        let agent = (args.claude_agent.as_str(), name.as_str(), this_host());
+        let sessions = ClaudeSessions::new(config.clone(), paths, fixtures::me(), agent);
+        connectors.push(spawn(sessions, out));
+    }
     for Plugged { plug, .. } in &connectors {
         tracing::info!(
             connector = %plug.name,

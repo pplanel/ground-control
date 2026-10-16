@@ -46,7 +46,9 @@ fn authors(timeline: &[Timed]) -> Vec<String> {
     timeline
         .iter()
         .filter_map(|t| match &t.emit {
-            Emit::Post { content, .. } => content.author().map(ToString::to_string),
+            Emit::Post { content, .. } | Emit::PostAt { content, .. } => {
+                content.author().map(ToString::to_string)
+            }
             Emit::Event(_) | Emit::Change(_) => None,
         })
         .collect()
@@ -55,7 +57,7 @@ fn authors(timeline: &[Timed]) -> Vec<String> {
 /// What `emit` is, in a few words.
 fn show(emit: Emit) -> String {
     match emit {
-        Emit::Post { content, .. } => match content {
+        Emit::Post { content, .. } | Emit::PostAt { content, .. } => match content {
             Content::Chat(chat) => format!("{}: {}", chat.from, chat.text),
             Content::Event(event) => format!("event: {}", event.text),
             other => format!("{other:?}"),
@@ -578,4 +580,62 @@ async fn a_real_release_asks_to_deploy_and_the_answer_goes_back_to_github_only()
         ],
         "linear ignores what github asked"
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn claude_sessions_post_what_was_said_once_and_follow_new_lines() {
+    use gc_backend::claude::{ClaudeSessions, transcripts};
+    use std::io::Write as _;
+
+    let root = std::env::temp_dir().join(format!("gc-claude-{}", std::process::id()));
+    let project_path = root.join("src/airshell");
+    let dir = transcripts(&root.join("config"), &project_path);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("session.jsonl");
+    let line = |uuid: &str, kind: &str, text: &str| {
+        format!(
+            r#"{{"type":"{kind}","uuid":"{uuid}","timestamp":"2026-10-16T10:00:00Z","message":{{"content":"{text}"}}}}"#
+        )
+    };
+    std::fs::write(
+        &file,
+        [
+            line("a", "user", "run the tests"),
+            line("b", "assistant", "on it"),
+        ]
+        .join("\n")
+            + "\n",
+    )
+    .unwrap();
+
+    let sessions = ClaudeSessions::new(
+        root.join("config"),
+        [(ProjectId::new("airshell"), project_path)],
+        fixtures::me(),
+        (
+            "thufir",
+            "Thufir",
+            gc_backend::domain::id::HostId::new("imperium"),
+        ),
+    );
+    let (out, mut seen) = Outbox::channel(64);
+    let _claude = spawn(sessions, out);
+    let first = record_for(&mut seen, Instant::now(), Duration::from_secs(1)).await;
+    assert_eq!(first.len(), 4, "{first:?}");
+    assert!(first[0].contains("MemberUpserted") && first[1].contains("Joined"));
+    assert_eq!(
+        &first[2..],
+        ["0ms pedro: run the tests", "0ms thufir: on it"]
+    );
+
+    let mut append = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&file)
+        .unwrap();
+    writeln!(append, "{}", line("c", "assistant", "all green")).unwrap();
+    let start = Instant::now();
+    let next = record_for(&mut seen, start, Duration::from_secs(12)).await;
+    assert_eq!(next.len(), 1, "only the new line: {next:?}");
+    assert!(next[0].ends_with("thufir: all green"), "at the next look");
+    std::fs::remove_dir_all(&root).ok();
 }

@@ -662,6 +662,16 @@ pub enum Emit {
         /// What it says.
         content: Content,
     },
+    /// A message that already happened, such as a line of a transcript:
+    /// the [`Stamper`] gives it an id and keeps its time.
+    PostAt {
+        /// What it is about.
+        about: About,
+        /// What it says.
+        content: Content,
+        /// When it was said.
+        at: Timestamp,
+    },
     /// A change of state happening now, which the [`Stamper`] gives the
     /// time it is delivered. For connectors that don't know better, such
     /// as scripted ones.
@@ -780,6 +790,20 @@ impl Stamper {
                 value,
                 at,
             },
+            Emit::PostAt {
+                about,
+                content,
+                at: said,
+            } => {
+                let id = self.next.clone();
+                self.next = id.next();
+                DomainEvent::Posted(Message {
+                    id,
+                    at: said,
+                    about,
+                    content,
+                })
+            }
             Emit::Post { about, content } => {
                 let id = self.next.clone();
                 self.next = id.next();
