@@ -10,7 +10,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Rect;
 use ratatui_textarea::TextArea;
 
-use crate::complete::{Step, complete};
+use crate::complete::{Step, accept, cancel, complete};
 use crate::model::{Mode, Model, Screen, Status};
 use crate::nav::{Direction, Intent, Panel, Resolution, step};
 use crate::present;
@@ -241,8 +241,9 @@ fn open_room(model: &mut Model, room: Room) {
 
 /// A key in Insert mode: Enter sends and stays here for the next line, as
 /// a chat does; Esc goes back to Normal keeping the draft; Tab and
-/// Shift-Tab complete; anything else edits the bar, clearing what the
-/// bottom line said about the last one.
+/// Shift-Tab complete, and while candidates show, Enter takes one and Esc
+/// undoes; anything else edits the bar, clearing what the bottom line
+/// said about the last one.
 fn insert(model: &mut Model, key: KeyEvent) -> Vec<Effect> {
     match key.code {
         KeyCode::Tab => {
@@ -253,6 +254,10 @@ fn insert(model: &mut Model, key: KeyEvent) -> Vec<Effect> {
             complete(model, Step::Previous);
             return vec![];
         }
+        // With candidates showing, Enter takes one and Esc undoes: neither
+        // sends nor leaves the bar.
+        KeyCode::Enter if accept(model) => return vec![],
+        KeyCode::Esc if cancel(model) => return vec![],
         _ => model.completion = None,
     }
     match key.code {

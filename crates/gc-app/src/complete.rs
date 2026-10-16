@@ -2,8 +2,10 @@
 //!
 //! Tab completes the word before the cursor and Shift-Tab goes back. With
 //! several candidates, each further Tab replaces the last one with the
-//! next, as vim's wildmenu does, and the bottom line shows them all. Any
-//! other key keeps what is there and ends the round.
+//! next, as vim's wildmenu does, and the bottom line shows them all.
+//! While they show, Enter takes the one in place (it doesn't send) and Esc
+//! puts back what was typed; any other key keeps what is there and ends
+//! the round.
 //!
 //! - A line starting with `/` completes to a command of the registry,
 //!   connectors' included (`/gh r` → `/gh rerun`).
@@ -22,6 +24,8 @@ use crate::present;
 pub(crate) struct Completion {
     /// The column, in characters, where the completed text starts.
     start: usize,
+    /// What was typed there before Tab, for Esc to put back.
+    typed: String,
     /// What can go there.
     pub(crate) candidates: Vec<Candidate>,
     /// The candidate in place now.
@@ -60,7 +64,7 @@ pub(crate) fn complete(model: &mut Model, step: Step) {
         model.completion = Some(round);
         return;
     }
-    let Some((start, candidates)) = candidates(model) else {
+    let Some((start, typed, candidates)) = candidates(model) else {
         return;
     };
     let index = match step {
@@ -71,10 +75,26 @@ pub(crate) fn complete(model: &mut Model, step: Step) {
     if candidates.len() > 1 {
         model.completion = Some(Completion {
             start,
+            typed,
             candidates,
             index,
         });
     }
+}
+
+/// Ends the round keeping the candidate in place; whether one was under
+/// way.
+pub(crate) fn accept(model: &mut Model) -> bool {
+    model.completion.take().is_some()
+}
+
+/// Ends the round putting back what was typed; whether one was under way.
+pub(crate) fn cancel(model: &mut Model) -> bool {
+    let Some(round) = model.completion.take() else {
+        return false;
+    };
+    replace(model, round.start, &round.typed);
+    true
 }
 
 /// Puts `text` in place of everything from column `start` to the cursor.
@@ -89,14 +109,16 @@ fn replace(model: &mut Model, start: usize, text: &str) {
     model.bar.insert_str(text);
 }
 
-/// Where the word before the cursor starts, and what it can become; `None`
-/// when it is neither a command nor a mention, or nothing matches.
-fn candidates(model: &Model) -> Option<(usize, Vec<Candidate>)> {
+/// Where the word before the cursor starts, what was typed of it, and
+/// what it can become; `None` when it is neither a command nor a mention,
+/// or nothing matches.
+fn candidates(model: &Model) -> Option<(usize, String, Vec<Candidate>)> {
     let (row, col) = (model.bar.cursor().0, model.bar.cursor().1);
     let before: Vec<char> = model.bar.lines().get(row)?.chars().take(col).collect();
-    let (start, candidates) = if row == 0 && before.first() == Some(&'/') {
+    let (start, typed, candidates) = if row == 0 && before.first() == Some(&'/') {
         let typed: String = before[1..].iter().collect();
-        (1, commands(model, &typed))
+        let candidates = commands(model, &typed);
+        (1, typed, candidates)
     } else {
         let word_start = before
             .iter()
@@ -106,9 +128,10 @@ fn candidates(model: &Model) -> Option<(usize, Vec<Candidate>)> {
             return None;
         }
         let typed: String = before[word_start + 1..].iter().collect();
-        (word_start + 1, mentions(model, &typed))
+        let candidates = mentions(model, &typed);
+        (word_start + 1, typed, candidates)
     };
-    (!candidates.is_empty()).then_some((start, candidates))
+    (!candidates.is_empty()).then_some((start, typed, candidates))
 }
 
 /// The registry's commands that start with `typed`, each by its first

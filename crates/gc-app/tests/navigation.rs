@@ -690,3 +690,35 @@ fn wildmenu_shows_the_candidates_120x36() {
     tab(&mut m);
     insta::assert_snapshot!(render(&m, 120, 36));
 }
+
+#[test]
+fn enter_takes_the_candidate_without_sending() {
+    let mut m = in_ground_control();
+    press(&mut m, "i@");
+    tab(&mut m);
+    tab(&mut m);
+    assert_eq!(enter(&mut m), vec![], "nothing sent");
+    assert_eq!(m.draft(), "@liet ");
+    assert_eq!(m.mode(), &gc_app::Mode::Insert);
+    press(&mut m, "go");
+    assert!(
+        matches!(enter(&mut m).as_slice(), [Effect::Send(Command::Post { text, .. })] if text == "@liet go"),
+        "the next Enter sends"
+    );
+}
+
+#[test]
+fn esc_puts_back_what_was_typed_and_stays_in_the_bar() {
+    let mut m = in_ground_control();
+    press(&mut m, "ihi @r");
+    tab(&mut m);
+    assert_eq!(m.draft(), "hi @rooms ", "one candidate: no round");
+    press(&mut m, "@");
+    tab(&mut m);
+    assert_eq!(m.draft(), "hi @rooms @coord-ground-control ");
+    esc(&mut m);
+    assert_eq!(m.draft(), "hi @rooms @");
+    assert_eq!(m.mode(), &gc_app::Mode::Insert);
+    esc(&mut m);
+    assert_eq!(m.mode(), &gc_app::Mode::Normal, "a second Esc leaves");
+}
