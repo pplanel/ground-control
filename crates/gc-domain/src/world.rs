@@ -1,54 +1,57 @@
 //! Everything known, as a fold over [`DomainEvent`]s.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::event::DomainEvent;
 use crate::host::Host;
-use crate::id::{HostId, MemberId, ProjectId};
+use crate::id::{HostId, MemberId, MessageId, ProjectId};
 use crate::member::{Member, MemberKind};
-use crate::message::{Message, PermissionRequest};
+use crate::message::{About, Content, Message, PermissionRequest, PermissionState};
 use crate::project::Project;
-use crate::room::{Room, RoomId};
+use crate::room::{DirectId, Room};
 
-/// Hosts, projects, members and rooms.
+/// Hosts, projects, members, and every message in one log.
 ///
 /// The world only changes through [`World::apply`]. It is also a
 /// collection of events: build one with `collect`, add a batch with
-/// `extend`.
+/// `extend`. Rooms are [`Room`] queries over its messages.
 ///
 /// ```
 /// use gc_domain::event::DomainEvent;
-/// use gc_domain::id::ProjectId;
-/// use gc_domain::project::{CiState, Project};
-/// use gc_domain::room::RoomId;
+/// use gc_domain::id::{MemberId, MessageId, ProjectId};
+/// use gc_domain::message::{About, Chat, Content, Message};
+/// use gc_domain::room::Room;
 /// use gc_domain::world::World;
 ///
-/// let id = ProjectId::new("ground-control");
-/// let world: World = [DomainEvent::ProjectUpserted(Project {
-///     id: id.clone(),
-///     branch: Some("main".into()),
-///     ci: CiState::Passing,
+/// let project = ProjectId::new("ground-control");
+/// let world: World = [DomainEvent::Posted(Message {
+///     id: MessageId::new(1u64),
+///     at: "2026-10-16T12:00:00Z".parse().unwrap(),
+///     about: About::Project(project.clone()),
+///     content: Content::Chat(Chat { from: MemberId::new("liet"), text: "hi".into(), mentions: vec![] }),
 /// })]
 /// .into_iter()
 /// .collect();
 ///
-/// assert_eq!(world.projects().count(), 1);
-/// assert!(world.room(&RoomId::Project(id)).is_some(), "a project comes with its room");
+/// assert_eq!(world.messages(&Room::Project(project)).count(), 1);
+/// assert_eq!(world.unread(&Room::Alerts, &MemberId::new("pedro")).count(), 0);
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct World {
     hosts: BTreeMap<HostId, Host>,
     projects: BTreeMap<ProjectId, Project>,
     members: BTreeMap<MemberId, Member>,
-    rooms: BTreeMap<RoomId, Room>,
+    joined: BTreeMap<ProjectId, BTreeSet<MemberId>>,
+    messages: Vec<Message>,
+    read: BTreeMap<(MemberId, Room), MessageId>,
 }
 
 impl World {
     /// Folds one event into the world.
     ///
     /// Events may arrive in any order from several sources, so `apply`
-    /// never fails: a message or a join for a room not seen yet creates the
-    /// room, and an event about an unknown agent or request changes nothing.
+    /// never fails: an event about an unknown agent or request changes
+    /// nothing, and a read marker never moves back.
     pub fn apply(&mut self, event: DomainEvent) {
         match event {
             DomainEvent::Snapshot(world) => *self = *world,
@@ -56,16 +59,13 @@ impl World {
                 self.hosts.insert(host.id.clone(), host);
             }
             DomainEvent::ProjectUpserted(project) => {
-                self.rooms
-                    .entry(RoomId::Project(project.id.clone()))
-                    .or_default();
                 self.projects.insert(project.id.clone(), project);
             }
             DomainEvent::MemberUpserted(member) => {
                 self.members.insert(member.id.clone(), member);
             }
-            DomainEvent::Joined { room, member } => {
-                self.rooms.entry(room).or_default().join(member)
+            DomainEvent::Joined { project, member } => {
+                self.joined.entry(project).or_default().insert(member);
             }
             DomainEvent::PresenceChanged { member, presence } => {
                 if let Some(Member {
@@ -76,26 +76,30 @@ impl World {
                     agent.presence = presence;
                 }
             }
-            DomainEvent::Posted { room, message } => {
-                self.rooms.entry(room).or_default().post(message)
-            }
+            DomainEvent::Posted(message) => self.messages.push(message),
             DomainEvent::PermissionResolved {
                 permission,
                 decision,
             } => {
-                // A request lives in exactly one room; stop at the first.
-                let _ = self
-                    .rooms
-                    .values_mut()
-                    .any(|room| room.resolve(&permission, decision));
+                let request = self.messages.iter_mut().find_map(|m| match &mut m.content {
+                    Content::Permission(request) if request.id == permission => Some(request),
+                    _ => None,
+                });
+                if let Some(request) = request {
+                    request.state = decision.outcome();
+                }
             }
             DomainEvent::Read {
                 room,
                 member,
                 up_to,
             } => {
-                if let Some(room) = self.rooms.get_mut(&room) {
-                    room.mark_read(member, up_to);
+                let marker = self
+                    .read
+                    .entry((member, room))
+                    .or_insert_with(|| up_to.clone());
+                if up_to > *marker {
+                    *marker = up_to;
                 }
             }
         }
@@ -121,21 +125,66 @@ impl World {
         self.members.get(id)
     }
 
-    /// All rooms, project rooms first.
-    pub fn rooms(&self) -> impl Iterator<Item = (&RoomId, &Room)> {
-        self.rooms.iter()
+    /// The members who joined `project`, known ones only.
+    pub fn members_of(&self, project: &ProjectId) -> impl Iterator<Item = &Member> {
+        self.joined
+            .get(project)
+            .into_iter()
+            .flatten()
+            .filter_map(|id| self.members.get(id))
     }
 
-    /// One room.
-    pub fn room(&self, id: &RoomId) -> Option<&Room> {
-        self.rooms.get(id)
+    /// Every message, in arrival order.
+    pub fn all_messages(&self) -> impl Iterator<Item = &Message> {
+        self.messages.iter()
     }
 
-    /// Every undecided permission request, with its room and message.
-    pub fn pending(&self) -> impl Iterator<Item = (&RoomId, &Message, &PermissionRequest)> {
-        self.rooms
+    /// The messages `room` shows, in arrival order.
+    pub fn messages<'a>(&'a self, room: &'a Room) -> impl Iterator<Item = &'a Message> {
+        self.messages.iter().filter(move |m| room.matches(m))
+    }
+
+    /// Messages in `room` that `member` hasn't seen, leaving out what they
+    /// wrote.
+    pub fn unread<'a>(
+        &'a self,
+        room: &'a Room,
+        member: &'a MemberId,
+    ) -> impl Iterator<Item = &'a Message> {
+        let seen = self.read.get(&(member.clone(), room.clone()));
+        self.messages(room)
+            .filter(move |m| seen.is_none_or(|seen| m.id > *seen))
+            .filter(move |m| m.content.author() != Some(member))
+    }
+
+    /// Undecided permission requests, in `room` or everywhere, with their
+    /// messages.
+    pub fn pending<'a>(
+        &'a self,
+        room: Option<&'a Room>,
+    ) -> impl Iterator<Item = (&'a Message, &'a PermissionRequest)> {
+        self.messages
             .iter()
-            .flat_map(|(id, room)| room.pending().map(move |(m, r)| (id, m, r)))
+            .filter(move |m| room.is_none_or(|room| room.matches(m)))
+            .filter_map(|m| match &m.content {
+                Content::Permission(request) if request.state == PermissionState::Pending => {
+                    Some((m, request))
+                }
+                _ => None,
+            })
+    }
+
+    /// The direct conversations `member` takes part in, by id.
+    pub fn directs<'a>(&'a self, member: &'a MemberId) -> impl Iterator<Item = &'a DirectId> {
+        let ids: BTreeSet<&DirectId> = self
+            .messages
+            .iter()
+            .filter_map(|m| match &m.about {
+                About::Direct(direct) if direct.other(member).is_some() => Some(direct),
+                _ => None,
+            })
+            .collect();
+        ids.into_iter()
     }
 }
 

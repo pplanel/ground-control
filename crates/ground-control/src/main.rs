@@ -28,7 +28,10 @@ use clap::Parser;
 use color_eyre::Result;
 use futures::StreamExt;
 use gc_app::{Effect, Model, Msg, update, view};
+use gc_backend::domain::DomainEvent;
+use gc_backend::mock::fixtures;
 use gc_ui::Theme;
+use jiff::Timestamp;
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{Event, EventStream, KeyEventKind};
 
@@ -50,7 +53,19 @@ async fn main() -> Result<()> {
 /// Draws, waits for the next event, updates, and carries out effects until
 /// one of them is [`Effect::Quit`].
 async fn run(terminal: &mut DefaultTerminal) -> Result<()> {
-    let mut model = Model::new(Theme::default(), env!("CARGO_PKG_VERSION"));
+    let now = Timestamp::now();
+    let mut model = Model::new(
+        Theme::default(),
+        env!("CARGO_PKG_VERSION"),
+        fixtures::me(),
+        now,
+    );
+    // Until the backend boundary lands (HGR-223), the mock's fixtures stand
+    // in for it as one snapshot.
+    update(
+        &mut model,
+        Msg::Domain(DomainEvent::Snapshot(Box::new(fixtures::world(now)))),
+    );
     let mut events = EventStream::new();
     loop {
         terminal.draw(|frame| view(&model, frame))?;

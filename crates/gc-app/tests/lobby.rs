@@ -1,14 +1,32 @@
-//! The empty lobby: how it looks at the contract sizes, and the `:` line.
+//! The lobby: empty and populated, at the contract sizes, and the `:` line.
 //! Review snapshot changes with `cargo insta review`.
 
 use gc_app::{Effect, Mode, Model, Msg, Status, update, view};
+use gc_backend::domain::DomainEvent;
+use gc_backend::mock::fixtures;
 use gc_ui::Theme;
+use jiff::Timestamp;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-fn model() -> Model {
-    Model::new(Theme::default(), "0.1.0")
+fn now() -> Timestamp {
+    "2026-10-16T12:00:00Z".parse().unwrap()
+}
+
+/// A model with nothing known yet.
+fn empty() -> Model {
+    Model::new(Theme::default(), "0.1.0", fixtures::me(), now())
+}
+
+/// A model that has received the fixture world.
+fn populated() -> Model {
+    let mut model = empty();
+    update(
+        &mut model,
+        Msg::Domain(DomainEvent::Snapshot(Box::new(fixtures::world(now())))),
+    );
+    model
 }
 
 fn key(code: KeyCode) -> Msg {
@@ -29,17 +47,37 @@ fn render(model: &Model, width: u16, height: u16) -> TestBackend {
 
 #[test]
 fn empty_lobby_80x24() {
-    insta::assert_snapshot!(render(&model(), 80, 24));
+    insta::assert_snapshot!(render(&empty(), 80, 24));
 }
 
 #[test]
 fn empty_lobby_120x36() {
-    insta::assert_snapshot!(render(&model(), 120, 36));
+    insta::assert_snapshot!(render(&empty(), 120, 36));
+}
+
+#[test]
+fn lobby_160x48() {
+    insta::assert_snapshot!(render(&populated(), 160, 48));
+}
+
+#[test]
+fn lobby_120x36() {
+    insta::assert_snapshot!(render(&populated(), 120, 36));
+}
+
+#[test]
+fn lobby_without_sidebar_90x30() {
+    insta::assert_snapshot!(render(&populated(), 90, 30));
+}
+
+#[test]
+fn lobby_feed_only_70x24() {
+    insta::assert_snapshot!(render(&populated(), 70, 24));
 }
 
 #[test]
 fn typing_a_command_shows_it_on_the_bottom_line() {
-    let mut m = model();
+    let mut m = empty();
     type_str(&mut m, ":qu");
     assert_eq!(m.mode(), &Mode::Command("qu".into()));
     insta::assert_snapshot!(render(&m, 80, 24));
@@ -47,14 +85,14 @@ fn typing_a_command_shows_it_on_the_bottom_line() {
 
 #[test]
 fn colon_q_enter_quits() {
-    let mut m = model();
+    let mut m = empty();
     type_str(&mut m, ":q");
     assert_eq!(update(&mut m, key(KeyCode::Enter)), vec![Effect::Quit]);
 }
 
 #[test]
 fn ctrl_c_quits_from_any_mode() {
-    let mut m = model();
+    let mut m = empty();
     type_str(&mut m, ":");
     let ctrl_c = Msg::Key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
     assert_eq!(update(&mut m, ctrl_c), vec![Effect::Quit]);
@@ -62,7 +100,7 @@ fn ctrl_c_quits_from_any_mode() {
 
 #[test]
 fn unknown_command_reports_and_returns_to_normal() {
-    let mut m = model();
+    let mut m = empty();
     type_str(&mut m, ":frob");
     assert_eq!(update(&mut m, key(KeyCode::Enter)), vec![]);
     assert_eq!(m.mode(), &Mode::Normal);
@@ -74,7 +112,7 @@ fn unknown_command_reports_and_returns_to_normal() {
 
 #[test]
 fn esc_and_backspace_on_empty_line_cancel() {
-    let mut m = model();
+    let mut m = empty();
     type_str(&mut m, ":");
     update(&mut m, key(KeyCode::Esc));
     assert_eq!(m.mode(), &Mode::Normal);
@@ -84,4 +122,11 @@ fn esc_and_backspace_on_empty_line_cancel() {
     assert_eq!(m.mode(), &Mode::Command(String::new()));
     update(&mut m, key(KeyCode::Backspace));
     assert_eq!(m.mode(), &Mode::Normal);
+}
+
+#[test]
+fn domain_events_reach_the_world() {
+    let m = populated();
+    assert_eq!(m.world().projects().count(), 6);
+    assert_eq!(m.world().pending(None).count(), 2);
 }

@@ -721,6 +721,7 @@ dependencies = [
 name = "gc-app"
 version = "0.1.0"
 dependencies = [
+ "gc-backend",
  "gc-domain",
  "gc-ui",
  "insta",
@@ -811,6 +812,7 @@ dependencies = [
  "gc-app",
  "gc-backend",
  "gc-ui",
+ "jiff",
  "ratatui",
  "tokio",
 ]

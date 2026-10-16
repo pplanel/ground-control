@@ -8,7 +8,8 @@
 
 use jiff::Timestamp;
 
-use crate::id::{MemberId, MessageId, PermissionId};
+use crate::id::{HostId, MemberId, MessageId, PermissionId, ProjectId};
+use crate::room::DirectId;
 
 /// One entry in a room.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -17,8 +18,22 @@ pub struct Message {
     pub id: MessageId,
     /// When it happened.
     pub at: Timestamp,
+    /// What it is about; rooms select messages by it.
+    pub about: About,
     /// What it says.
     pub content: Content,
+}
+
+/// What a message relates to. A room is a query, and most rooms select
+/// messages by this.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum About {
+    /// A project: its chat, CI, pull requests, agents.
+    Project(ProjectId),
+    /// A conversation between two members.
+    Direct(DirectId),
+    /// A machine, outside any project.
+    Host(HostId),
 }
 
 /// What a message carries.
@@ -50,6 +65,18 @@ pub struct Event {
     pub source: Source,
     /// What happened, in one line.
     pub text: String,
+    /// Whether it calls for attention.
+    pub level: Level,
+}
+
+/// How much an [`Event`] matters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Level {
+    /// Worth knowing: a push, a merged pull request, a passing run.
+    #[default]
+    Info,
+    /// Worth acting on: a failed run, a machine gone offline, a crash.
+    Alert,
 }
 
 /// Where an [`Event`] comes from.
@@ -118,9 +145,13 @@ impl Content {
     /// The namespaced event type a Matrix transport would use.
     ///
     /// ```
-    /// use gc_domain::message::{Content, Event, Source};
+    /// use gc_domain::message::{Content, Event, Level, Source};
     ///
-    /// let ci = Content::Event(Event { source: Source::Ci, text: "cargo test failed".into() });
+    /// let ci = Content::Event(Event {
+    ///     source: Source::Ci,
+    ///     text: "cargo test failed".into(),
+    ///     level: Level::Alert,
+    /// });
     /// assert_eq!(ci.event_type(), "dev.groundcontrol.event");
     /// ```
     pub fn event_type(&self) -> &'static str {
@@ -145,12 +176,13 @@ impl Message {
     /// Plain text for clients that don't understand the event type.
     ///
     /// ```
-    /// use gc_domain::id::{MemberId, MessageId, PermissionId};
-    /// use gc_domain::message::{Content, Message, PermissionRequest, PermissionState};
+    /// use gc_domain::id::{MemberId, MessageId, PermissionId, ProjectId};
+    /// use gc_domain::message::{About, Content, Message, PermissionRequest, PermissionState};
     ///
     /// let message = Message {
     ///     id: MessageId::new(1u64),
     ///     at: "2026-10-16T12:00:00Z".parse().unwrap(),
+    ///     about: About::Project(ProjectId::new("ground-control")),
     ///     content: Content::Permission(PermissionRequest {
     ///         id: PermissionId::new(7u64),
     ///         from: MemberId::new("liet"),

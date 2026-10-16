@@ -9,12 +9,16 @@
 //! Command edits an ex command line opened with `:` (see [`ExCommand`]),
 //! and Insert, for the composer, arrives with it.
 //!
-//! This crate owns state and decisions; [`gc_ui`] owns drawing. Screens here
-//! compose `gc_ui` widgets from view models, so nothing in `gc_ui` needs to
-//! know what a room or an agent is.
+//! This crate owns state and decisions; [`gc_ui`] owns drawing. Presenters
+//! here turn the [`gc_domain::World`] into the view models `gc_ui` widgets
+//! take (counts, names, relative times are decided here), and screens lay
+//! those widgets out in named regions. Nothing in `gc_ui` needs to know
+//! what a room or an agent is.
 
 mod command;
+mod lobby;
 mod model;
+mod present;
 mod update;
 mod view;
 

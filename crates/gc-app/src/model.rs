@@ -1,7 +1,10 @@
 //! What the app knows and shows.
 
+use gc_domain::World;
+use gc_domain::id::MemberId;
 use gc_ui::Theme;
 use gc_ui::logo::Logo;
+use jiff::Timestamp;
 
 /// Which vim mode the app is in.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -25,20 +28,32 @@ pub enum Status {
 pub struct Model {
     pub(crate) theme: Theme,
     pub(crate) logo: Logo,
+    pub(crate) world: World,
+    pub(crate) me: MemberId,
+    pub(crate) now: Timestamp,
     pub(crate) mode: Mode,
     pub(crate) status: Option<Status>,
 }
 
 impl Model {
-    /// A fresh app in Normal mode, drawn with `theme`, showing `version`.
-    pub fn new(theme: Theme, version: &str) -> Self {
+    /// A fresh app for `me`, in Normal mode, drawn with `theme`, showing
+    /// `version`, with times shown relative to `now`.
+    pub fn new(theme: Theme, version: &str, me: MemberId, now: Timestamp) -> Self {
         let logo = Logo::new(&theme, version);
         Self {
             theme,
             logo,
+            world: World::default(),
+            me,
+            now,
             mode: Mode::default(),
             status: None,
         }
+    }
+
+    /// Everything known so far.
+    pub fn world(&self) -> &World {
+        &self.world
     }
 
     /// The current mode.

@@ -14,6 +14,7 @@ ratatui.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+gc-backend.workspace = true
 insta.workspace = true
 pretty_assertions.workspace = true
 

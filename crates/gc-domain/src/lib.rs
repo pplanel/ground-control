@@ -1,9 +1,11 @@
 //! The vocabulary of Ground Control, with no UI and no I/O.
 //!
 //! Ground Control is a chat lobby for projects and the agents working on
-//! them: every project is a room, agents and people are its members, and
-//! what happens around the project (CI, pull requests, issues, permission
-//! requests) arrives as messages in the room's feed.
+//! them. Agents and people are members; what happens around a project (its
+//! chat, CI, pull requests, permission requests) arrives as messages; and
+//! rooms are queries that select messages: a project's room shows
+//! everything about the project, a view such as Alerts cuts across all of
+//! them.
 //!
 //! This crate holds those concepts as plain data, the [`event::DomainEvent`]s
 //! that change them, and the [`world::World`] that folds those events. It
@@ -13,13 +15,16 @@
 //! world questions, and the UI names semantic states (presence, CI) with its
 //! types.
 //!
-//! The pieces compose through events and iterators:
+//! The pieces compose through events, queries and iterators:
 //!
 //! - the world is built and updated only by folding events, as a collection
 //!   (`collect`, `extend`) or one at a time ([`world::World::apply`]);
-//! - queries ([`room::Room::unread`], [`room::Room::pending`],
-//!   [`world::World::pending`]) return iterators, so callers count, filter
-//!   and sort without copying.
+//! - every message says what it is [`message::About`], and a
+//!   [`room::Room`] is a query over messages, so a new room is a new query
+//!   with no change to the data;
+//! - questions ([`world::World::messages`], [`world::World::unread`],
+//!   [`world::World::pending`]) take a room and return iterators, so callers
+//!   count, filter and sort without copying.
 //!
 //! # Status: draft
 //!
@@ -30,8 +35,8 @@
 //! Likely to hold:
 //! - the world changes only by folding events, so several backends,
 //!   replays and syncing between machines fit;
-//! - rooms, members and messages as separate concepts; the permission
-//!   request lifecycle; read markers per member;
+//! - rooms as queries over one log of messages; the permission request
+//!   lifecycle; read markers per member and room;
 //! - typed identifiers, and no I/O or clock in this crate.
 //!
 //! Provisional:
@@ -39,6 +44,9 @@
 //!   more than one source or machine creates messages; it will likely
 //!   become an id that carries its origin (or a ULID), with ordering by
 //!   timestamp.
+//! - Rooms are a closed set of queries. "Assigned to me" waits for issues,
+//!   which the domain doesn't have yet; queries that combine others may
+//!   follow.
 //! - [`project::Project`] only knows a branch and CI state: no repository
 //!   path, no projects spanning several repositories, no hosts.
 //! - Long-running processes aren't a concept yet; they only appear as

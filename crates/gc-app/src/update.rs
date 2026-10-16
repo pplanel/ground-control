@@ -1,5 +1,6 @@
 //! The only place the model changes.
 
+use gc_domain::DomainEvent;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::command::ExCommand;
@@ -13,6 +14,8 @@ pub enum Msg {
     /// The terminal changed size; views lay out from the frame, so there is
     /// nothing to store, but the runtime redraws.
     Resize,
+    /// Something happened in the world, reported by a backend.
+    Domain(DomainEvent),
 }
 
 /// Work for the runtime, returned by [`update`] instead of done inside it.
@@ -26,10 +29,12 @@ pub enum Effect {
 ///
 /// ```
 /// use gc_app::{Effect, Model, Msg, update};
+/// use gc_domain::id::MemberId;
 /// use gc_ui::Theme;
 /// use ratatui::crossterm::event::{KeyCode, KeyEvent};
 ///
-/// let mut model = Model::new(Theme::default(), "0.1.0");
+/// let now = "2026-10-16T12:00:00Z".parse().unwrap();
+/// let mut model = Model::new(Theme::default(), "0.1.0", MemberId::new("pedro"), now);
 /// let key = |c| Msg::Key(KeyEvent::from(KeyCode::Char(c)));
 /// update(&mut model, key(':'));
 /// update(&mut model, key('q'));
@@ -45,6 +50,10 @@ pub fn update(model: &mut Model, msg: Msg) -> Vec<Effect> {
             }
         },
         Msg::Resize => vec![],
+        Msg::Domain(event) => {
+            model.world.apply(event);
+            vec![]
+        }
     }
 }
 

@@ -3,11 +3,11 @@
 //! [`World`]: crate::world::World
 
 use crate::host::Host;
-use crate::id::{MemberId, MessageId, PermissionId};
+use crate::id::{MemberId, MessageId, PermissionId, ProjectId};
 use crate::member::{Member, Presence};
 use crate::message::{Decision, Message};
 use crate::project::Project;
-use crate::room::RoomId;
+use crate::room::Room;
 use crate::world::World;
 
 /// Something that happened.
@@ -17,14 +17,14 @@ pub enum DomainEvent {
     Snapshot(Box<World>),
     /// A machine appeared or changed.
     HostUpserted(Host),
-    /// A project appeared or changed; its room exists from then on.
+    /// A project appeared or changed.
     ProjectUpserted(Project),
     /// A member appeared or changed.
     MemberUpserted(Member),
-    /// A member joined a room.
+    /// A member joined a project.
     Joined {
-        /// The room.
-        room: RoomId,
+        /// The project.
+        project: ProjectId,
         /// Who joined.
         member: MemberId,
     },
@@ -35,13 +35,8 @@ pub enum DomainEvent {
         /// What it is doing now.
         presence: Presence,
     },
-    /// A message arrived in a room.
-    Posted {
-        /// The room.
-        room: RoomId,
-        /// The message.
-        message: Message,
-    },
+    /// A message arrived.
+    Posted(Message),
     /// Someone decided a permission request.
     PermissionResolved {
         /// The request.
@@ -49,13 +44,13 @@ pub enum DomainEvent {
         /// The decision.
         decision: Decision,
     },
-    /// A member read a room up to a message.
+    /// A member has seen a room up to a message.
     Read {
         /// The room.
-        room: RoomId,
-        /// Who read it.
+        room: Room,
+        /// Who.
         member: MemberId,
-        /// The last message they have seen.
+        /// The last message they have seen there.
         up_to: MessageId,
     },
 }

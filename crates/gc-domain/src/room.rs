@@ -1,17 +1,58 @@
-//! Rooms: a project's conversation, or a direct one between two members.
+//! Rooms are queries over the world's messages.
+//!
+//! A room doesn't hold messages; it selects them. A project's room is
+//! "everything about this project", a direct room is "everything between
+//! these two members", and views such as [`Room::Alerts`] cut across
+//! projects. New rooms are new queries, with no change to the data.
 
-use std::collections::{BTreeMap, BTreeSet};
+use crate::id::{MemberId, ProjectId};
+use crate::message::{About, Content, Level, Message, PermissionState};
 
-use crate::id::{MemberId, MessageId, PermissionId, ProjectId};
-use crate::message::{Content, Decision, Message, PermissionRequest, PermissionState};
-
-/// Which room.
+/// A room: which messages it shows.
+///
+/// ```
+/// use gc_domain::id::{MessageId, ProjectId};
+/// use gc_domain::message::{About, Content, Event, Level, Message, Source};
+/// use gc_domain::room::Room;
+///
+/// let failed = Message {
+///     id: MessageId::new(1u64),
+///     at: "2026-10-16T12:00:00Z".parse().unwrap(),
+///     about: About::Project(ProjectId::new("claude-mesh")),
+///     content: Content::Event(Event {
+///         source: Source::Ci,
+///         text: "#38 cargo test failed".into(),
+///         level: Level::Alert,
+///     }),
+/// };
+/// assert!(Room::Project(ProjectId::new("claude-mesh")).matches(&failed));
+/// assert!(Room::Alerts.matches(&failed), "an alert shows in Alerts too");
+/// assert!(!Room::Project(ProjectId::new("airshell")).matches(&failed));
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum RoomId {
-    /// A project's room.
+pub enum Room {
+    /// Everything about a project.
     Project(ProjectId),
-    /// A conversation between two members.
+    /// Everything between two members.
     Direct(DirectId),
+    /// What calls for attention anywhere: undecided permission requests
+    /// and events at [`Level::Alert`].
+    Alerts,
+}
+
+impl Room {
+    /// Whether this room shows `message`.
+    pub fn matches(&self, message: &Message) -> bool {
+        match self {
+            Self::Project(project) => message.about == About::Project(project.clone()),
+            Self::Direct(direct) => message.about == About::Direct(direct.clone()),
+            Self::Alerts => match &message.content {
+                Content::Permission(request) => request.state == PermissionState::Pending,
+                Content::Event(event) => event.level == Level::Alert,
+                Content::Chat(_) => false,
+            },
+        }
+    }
 }
 
 /// The two members of a direct conversation, in no particular order: the
@@ -49,81 +90,5 @@ impl DirectId {
             m if *m == self.high => Some(&self.low),
             _ => None,
         }
-    }
-}
-
-/// A room's members, messages, and how far each member has read.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct Room {
-    members: BTreeSet<MemberId>,
-    messages: Vec<Message>,
-    read: BTreeMap<MemberId, MessageId>,
-}
-
-impl Room {
-    /// Its members.
-    pub fn members(&self) -> impl Iterator<Item = &MemberId> {
-        self.members.iter()
-    }
-
-    /// Its messages, oldest first.
-    pub fn messages(&self) -> &[Message] {
-        &self.messages
-    }
-
-    /// The newest message, if any.
-    pub fn last(&self) -> Option<&Message> {
-        self.messages.last()
-    }
-
-    /// The last message `member` has read, if any.
-    pub fn read_up_to(&self, member: &MemberId) -> Option<&MessageId> {
-        self.read.get(member)
-    }
-
-    /// Messages `member` hasn't read yet, leaving out what they wrote.
-    pub fn unread<'a>(&'a self, member: &'a MemberId) -> impl Iterator<Item = &'a Message> {
-        let seen = self.read.get(member);
-        self.messages
-            .iter()
-            .filter(move |m| seen.is_none_or(|seen| m.id > *seen))
-            .filter(move |m| m.content.author() != Some(member))
-    }
-
-    /// Permission requests nobody has decided yet, with their messages.
-    pub fn pending(&self) -> impl Iterator<Item = (&Message, &PermissionRequest)> {
-        self.messages.iter().filter_map(|m| match &m.content {
-            Content::Permission(request) if request.state == PermissionState::Pending => {
-                Some((m, request))
-            }
-            _ => None,
-        })
-    }
-
-    pub(crate) fn join(&mut self, member: MemberId) {
-        self.members.insert(member);
-    }
-
-    pub(crate) fn post(&mut self, message: Message) {
-        self.messages.push(message);
-    }
-
-    /// Moves `member`'s read marker forward to `up_to`; never backwards.
-    pub(crate) fn mark_read(&mut self, member: MemberId, up_to: MessageId) {
-        let marker = self.read.entry(member).or_insert_with(|| up_to.clone());
-        if up_to > *marker {
-            *marker = up_to;
-        }
-    }
-
-    /// Settles `permission` if it is in this room; reports whether it was.
-    pub(crate) fn resolve(&mut self, permission: &PermissionId, decision: Decision) -> bool {
-        let found = self.messages.iter_mut().find_map(|m| match &mut m.content {
-            Content::Permission(request) if request.id == *permission => Some(request),
-            _ => None,
-        });
-        found
-            .map(|request| request.state = decision.outcome())
-            .is_some()
     }
 }

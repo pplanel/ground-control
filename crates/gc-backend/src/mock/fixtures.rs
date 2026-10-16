@@ -5,11 +5,13 @@
 //!
 //! ```
 //! use gc_backend::mock::fixtures;
+//! use gc_domain::room::Room;
 //!
 //! let now = "2026-10-16T12:00:00Z".parse().unwrap();
 //! let world = fixtures::world(now);
 //! assert_eq!(world.projects().count(), 6);
-//! assert_eq!(world.pending().count(), 2, "two agents wait for permission");
+//! assert_eq!(world.pending(None).count(), 2, "two agents wait for permission");
+//! assert_eq!(world.messages(&Room::Alerts).count(), 4, "two requests, a failed run, a host down");
 //! ```
 
 use gc_domain::event::DomainEvent;
@@ -17,10 +19,10 @@ use gc_domain::host::Host;
 use gc_domain::id::{HostId, MemberId, MessageId, PermissionId, ProjectId};
 use gc_domain::member::{Agent, AgentRole, Member, MemberKind, Presence};
 use gc_domain::message::{
-    Chat, Content, Event, Message, PermissionRequest, PermissionState, Source,
+    About, Chat, Content, Event, Level, Message, PermissionRequest, PermissionState, Source,
 };
 use gc_domain::project::{CiState, Project};
-use gc_domain::room::{DirectId, RoomId};
+use gc_domain::room::{DirectId, Room};
 use gc_domain::world::World;
 use jiff::{SignedDuration, Timestamp};
 
@@ -38,35 +40,11 @@ pub fn world(now: Timestamp) -> World {
 pub fn events(now: Timestamp) -> Vec<DomainEvent> {
     let mut b = Builder::new(now);
 
-    for (host, online) in [("arrakis", true), ("caladan", true), ("imperium", true)] {
+    for (host, online) in [("arrakis", true), ("caladan", true), ("imperium", false)] {
         b.push(DomainEvent::HostUpserted(Host {
             id: HostId::new(host),
             online,
         }));
-    }
-
-    for (project, branch, ci) in [
-        ("ground-control", "main", CiState::Passing),
-        ("claude-mesh", "fix/tail-race", CiState::Failing),
-        ("airshell", "main", CiState::Passing),
-        ("nix-darwin", "main", CiState::Running),
-        ("crush_ui", "main", CiState::Unknown),
-        ("groundcontrol.nvim", "main", CiState::Passing),
-    ] {
-        b.push(DomainEvent::ProjectUpserted(Project {
-            id: ProjectId::new(project),
-            branch: Some(branch.into()),
-            ci,
-        }));
-        b.join(project, "pedro");
-        b.agent(
-            &format!("coord-{project}"),
-            "coordinator",
-            "arrakis",
-            AgentRole::Coordinator,
-            Presence::Idle,
-        );
-        b.join(project, &format!("coord-{project}"));
     }
 
     b.human("pedro", "Pedro", "pplanel");
@@ -97,7 +75,7 @@ pub fn events(now: Timestamp) -> Vec<DomainEvent> {
         "rooms",
         "arrakis",
         AgentRole::Worker,
-        Presence::Working,
+        Presence::Waiting,
     );
     b.agent(
         "tail-fix",
@@ -106,6 +84,31 @@ pub fn events(now: Timestamp) -> Vec<DomainEvent> {
         AgentRole::Worker,
         Presence::Waiting,
     );
+
+    for (project, branch, ci) in [
+        ("ground-control", "main", CiState::Passing),
+        ("claude-mesh", "fix/tail-race", CiState::Failing),
+        ("airshell", "main", CiState::Passing),
+        ("nix-darwin", "main", CiState::Running),
+        ("crush_ui", "main", CiState::Unknown),
+        ("groundcontrol.nvim", "main", CiState::Passing),
+    ] {
+        b.push(DomainEvent::ProjectUpserted(Project {
+            id: ProjectId::new(project),
+            branch: Some(branch.into()),
+            ci,
+        }));
+        let coordinator = format!("coord-{project}");
+        b.agent(
+            &coordinator,
+            "coordinator",
+            "arrakis",
+            AgentRole::Coordinator,
+            Presence::Idle,
+        );
+        b.join(project, "pedro");
+        b.join(project, &coordinator);
+    }
     for (project, member) in [
         ("ground-control", "liet"),
         ("ground-control", "rooms"),
@@ -118,84 +121,114 @@ pub fn events(now: Timestamp) -> Vec<DomainEvent> {
     }
 
     b.event(
-        "airshell",
+        project("airshell"),
         50,
         Source::GitHub,
+        Level::Info,
         "PR #25 merged: AIR-57 crate split",
     );
     b.event(
-        "nix-darwin",
+        project("nix-darwin"),
         40,
         Source::Git,
+        Level::Info,
         "pedro pushed 2 commits to main",
     );
-    b.event("nix-darwin", 38, Source::Ci, "darwin-rebuild check running");
+    b.event(
+        project("nix-darwin"),
+        38,
+        Source::Ci,
+        Level::Info,
+        "darwin-rebuild check running",
+    );
     b.chat(
-        "ground-control",
+        project("ground-control"),
         30,
         "pedro",
         "@coordinator let's start the room screen",
     );
     b.chat(
-        "ground-control",
+        project("ground-control"),
         29,
         "coord-ground-control",
         "Dispatched rooms on arrakis for HGR-220.",
     );
     b.event(
-        "claude-mesh",
+        project("claude-mesh"),
         25,
         Source::Ci,
+        Level::Alert,
         "#38 cargo test failed on aarch64-darwin",
     );
     b.event(
-        "airshell",
+        project("airshell"),
         20,
         Source::Linear,
+        Level::Info,
         "AIR-61 moved to In Progress",
     );
-    b.direct(
-        "ana",
+    b.event(
+        host("imperium"),
+        18,
+        Source::Host,
+        Level::Alert,
+        "imperium stopped answering",
+    );
+    b.chat(
+        direct("ana"),
         15,
         "ana",
         "Can you look at the airshell pairing doc when you have a minute?",
     );
     b.event(
-        "ground-control",
+        project("ground-control"),
         12,
         Source::GitHub,
+        Level::Info,
         "PR #4 opened: room screen skeleton",
     );
     b.chat(
-        "claude-mesh",
+        project("claude-mesh"),
         6,
         "duncan",
         "Looking at the tail race in sync.rs",
     );
     b.chat(
-        "ground-control",
+        project("ground-control"),
         4,
         "liet",
         "Domain crate is in; presenters next.",
     );
     b.permission(
-        "claude-mesh",
+        project("claude-mesh"),
         2,
         "tail-fix",
         "Bash",
         "cargo test -p claude-mesh sync::tail",
     );
     b.permission(
-        "ground-control",
+        project("ground-control"),
         1,
         "rooms",
         "Edit",
         "crates/gc-app/src/view.rs",
     );
 
-    b.read("nix-darwin");
-    b.read("airshell");
+    b.read(Room::Project(ProjectId::new("nix-darwin")));
+    b.read(Room::Project(ProjectId::new("airshell")));
     b.events
+}
+
+fn project(id: &str) -> About {
+    About::Project(ProjectId::new(id))
+}
+
+fn host(id: &str) -> About {
+    About::Host(HostId::new(id))
+}
+
+fn direct(with: &str) -> About {
+    About::Direct(DirectId::between(me(), MemberId::new(with)))
 }
 
 /// Accumulates events, handing out increasing message and permission ids.
@@ -248,48 +281,45 @@ impl Builder {
 
     fn join(&mut self, project: &str, member: &str) {
         self.push(DomainEvent::Joined {
-            room: project_room(project),
+            project: ProjectId::new(project),
             member: MemberId::new(member),
         });
     }
 
-    fn post(&mut self, room: RoomId, minutes_ago: i64, content: Content) {
+    fn post(&mut self, about: About, minutes_ago: i64, content: Content) {
         let message = Message {
             id: MessageId::new(self.next()),
             at: self.now - SignedDuration::from_mins(minutes_ago),
+            about,
             content,
         };
-        self.push(DomainEvent::Posted { room, message });
+        self.push(DomainEvent::Posted(message));
     }
 
-    fn chat(&mut self, project: &str, minutes_ago: i64, from: &str, text: &str) {
-        self.post(project_room(project), minutes_ago, chat(from, text));
-    }
-
-    fn direct(&mut self, with: &str, minutes_ago: i64, from: &str, text: &str) {
-        let room = RoomId::Direct(DirectId::between(me(), MemberId::new(with)));
-        self.push(DomainEvent::Joined {
-            room: room.clone(),
-            member: MemberId::new(with),
-        });
-        self.push(DomainEvent::Joined {
-            room: room.clone(),
-            member: me(),
-        });
-        self.post(room, minutes_ago, chat(from, text));
-    }
-
-    fn event(&mut self, project: &str, minutes_ago: i64, source: Source, text: &str) {
-        let content = Content::Event(Event {
-            source,
+    fn chat(&mut self, about: About, minutes_ago: i64, from: &str, text: &str) {
+        let content = Content::Chat(Chat {
+            from: MemberId::new(from),
             text: text.into(),
+            mentions: mentions(text),
         });
-        self.post(project_room(project), minutes_ago, content);
+        self.post(about, minutes_ago, content);
+    }
+
+    fn event(&mut self, about: About, minutes_ago: i64, source: Source, level: Level, text: &str) {
+        self.post(
+            about,
+            minutes_ago,
+            Content::Event(Event {
+                source,
+                text: text.into(),
+                level,
+            }),
+        );
     }
 
     fn permission(
         &mut self,
-        project: &str,
+        about: About,
         minutes_ago: i64,
         from: &str,
         tool: &str,
@@ -302,14 +332,13 @@ impl Builder {
             summary: summary.into(),
             state: PermissionState::Pending,
         });
-        self.post(project_room(project), minutes_ago, content);
+        self.post(about, minutes_ago, content);
     }
 
-    /// Marks everything posted so far in `project`'s room as read by [`me`].
-    fn read(&mut self, project: &str) {
-        let room = project_room(project);
+    /// Marks everything posted so far in `room` as seen by [`me`].
+    fn read(&mut self, room: Room) {
         let last = self.events.iter().rev().find_map(|e| match e {
-            DomainEvent::Posted { room: r, message } if *r == room => Some(message.id.clone()),
+            DomainEvent::Posted(message) if room.matches(message) => Some(message.id.clone()),
             _ => None,
         });
         if let Some(up_to) = last {
@@ -320,18 +349,6 @@ impl Builder {
             });
         }
     }
-}
-
-fn project_room(project: &str) -> RoomId {
-    RoomId::Project(ProjectId::new(project))
-}
-
-fn chat(from: &str, text: &str) -> Content {
-    Content::Chat(Chat {
-        from: MemberId::new(from),
-        text: text.into(),
-        mentions: mentions(text),
-    })
 }
 
 /// The `@names` in `text`, as member ids.

@@ -6,6 +6,7 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Block;
 
+use crate::lobby;
 use crate::model::{Mode, Model, Status};
 
 /// Draws the whole screen for `model`.
@@ -18,12 +19,16 @@ pub fn view(model: &Model, frame: &mut Frame) {
 
     let [main, bottom] =
         Layout::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(frame.area());
-    lobby(model, frame, main);
+    if model.world.projects().next().is_some() {
+        lobby::render(model, frame, main);
+    } else {
+        empty(model, frame, main);
+    }
     bottom_line(model, frame, bottom);
 }
 
-/// The lobby, empty until rooms arrive: the wordmark and a note, centered.
-fn lobby(model: &Model, frame: &mut Frame, area: Rect) {
+/// Before any project is known: the wordmark and a note, centered.
+fn empty(model: &Model, frame: &mut Frame, area: Rect) {
     let size = model.logo.size();
     let [column] = Layout::horizontal([Constraint::Length(size.width)])
         .flex(Flex::Center)

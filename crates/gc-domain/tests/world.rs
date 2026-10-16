@@ -1,14 +1,15 @@
-//! How the world folds events.
+//! How the world folds events, and how rooms select from it.
 
 use gc_domain::event::DomainEvent;
 use gc_domain::host::Host;
 use gc_domain::id::{HostId, MemberId, MessageId, PermissionId, ProjectId};
 use gc_domain::member::{Agent, AgentRole, Member, MemberKind, Presence};
 use gc_domain::message::{
-    Chat, Content, Decision, Event, Message, PermissionRequest, PermissionState, Source,
+    About, Chat, Content, Decision, Event, Level, Message, PermissionRequest, PermissionState,
+    Source,
 };
 use gc_domain::project::{CiState, Project};
-use gc_domain::room::{DirectId, RoomId};
+use gc_domain::room::{DirectId, Room};
 use gc_domain::world::World;
 use pretty_assertions::assert_eq;
 
@@ -20,46 +21,43 @@ fn liet() -> MemberId {
     MemberId::new("liet")
 }
 
-fn room() -> RoomId {
-    RoomId::Project(ProjectId::new("ground-control"))
+fn gc() -> ProjectId {
+    ProjectId::new("ground-control")
 }
 
-fn message(id: u64, content: Content) -> Message {
-    Message {
+fn posted(id: u64, about: About, content: Content) -> DomainEvent {
+    DomainEvent::Posted(Message {
         id: MessageId::new(id),
         at: "2026-10-16T12:00:00Z".parse().unwrap(),
+        about,
         content,
-    }
+    })
 }
 
 fn chat(id: u64, from: MemberId, text: &str) -> DomainEvent {
-    DomainEvent::Posted {
-        room: room(),
-        message: message(
-            id,
-            Content::Chat(Chat {
-                from,
-                text: text.into(),
-                mentions: vec![],
-            }),
-        ),
-    }
+    posted(
+        id,
+        About::Project(gc()),
+        Content::Chat(Chat {
+            from,
+            text: text.into(),
+            mentions: vec![],
+        }),
+    )
 }
 
 fn permission(id: u64, permission: u64) -> DomainEvent {
-    DomainEvent::Posted {
-        room: room(),
-        message: message(
-            id,
-            Content::Permission(PermissionRequest {
-                id: PermissionId::new(permission),
-                from: liet(),
-                tool: "Bash".into(),
-                summary: "cargo test".into(),
-                state: PermissionState::Pending,
-            }),
-        ),
-    }
+    posted(
+        id,
+        About::Project(gc()),
+        Content::Permission(PermissionRequest {
+            id: PermissionId::new(permission),
+            from: liet(),
+            tool: "Bash".into(),
+            summary: "cargo test".into(),
+            state: PermissionState::Pending,
+        }),
+    )
 }
 
 fn world(events: impl IntoIterator<Item = DomainEvent>) -> World {
@@ -68,23 +66,24 @@ fn world(events: impl IntoIterator<Item = DomainEvent>) -> World {
 
 #[test]
 fn unread_counts_others_messages_after_the_read_marker() {
+    let room = Room::Project(gc());
     let mut w = world([
         chat(1, liet(), "hi"),
         chat(2, pedro(), "hey"),
         chat(3, liet(), "news"),
     ]);
-    let unread = |w: &World| w.room(&room()).unwrap().unread(&pedro()).count();
+    let unread = |w: &World| w.unread(&room, &pedro()).count();
     assert_eq!(unread(&w), 2, "own messages never count as unread");
 
     w.apply(DomainEvent::Read {
-        room: room(),
+        room: room.clone(),
         member: pedro(),
         up_to: MessageId::new(1u64),
     });
     assert_eq!(unread(&w), 1);
 
     w.apply(DomainEvent::Read {
-        room: room(),
+        room: room.clone(),
         member: pedro(),
         up_to: MessageId::new(0u64),
     });
@@ -92,16 +91,51 @@ fn unread_counts_others_messages_after_the_read_marker() {
 }
 
 #[test]
-fn resolving_a_permission_leaves_the_pending_list() {
+fn one_message_shows_in_every_room_that_selects_it_with_separate_read_markers() {
+    let failed = posted(
+        1,
+        About::Project(gc()),
+        Content::Event(Event {
+            source: Source::Ci,
+            text: "cargo test failed".into(),
+            level: Level::Alert,
+        }),
+    );
+    let mut w = world([failed]);
+    assert_eq!(w.messages(&Room::Project(gc())).count(), 1);
+    assert_eq!(w.messages(&Room::Alerts).count(), 1);
+
+    w.apply(DomainEvent::Read {
+        room: Room::Alerts,
+        member: pedro(),
+        up_to: MessageId::new(1u64),
+    });
+    assert_eq!(w.unread(&Room::Alerts, &pedro()).count(), 0);
+    assert_eq!(
+        w.unread(&Room::Project(gc()), &pedro()).count(),
+        1,
+        "reading Alerts leaves the project unread"
+    );
+}
+
+#[test]
+fn resolving_a_permission_leaves_pending_and_alerts() {
     let mut w = world([permission(1, 7), permission(2, 8)]);
-    assert_eq!(w.pending().count(), 2);
+    assert_eq!(w.pending(None).count(), 2);
+    assert_eq!(w.messages(&Room::Alerts).count(), 2);
 
     w.apply(DomainEvent::PermissionResolved {
         permission: PermissionId::new(7u64),
         decision: Decision::Approve,
     });
-    let pending: Vec<_> = w.pending().map(|(_, _, r)| r.id.clone()).collect();
+    let pending: Vec<_> = w.pending(None).map(|(_, r)| r.id.clone()).collect();
     assert_eq!(pending, [PermissionId::new(8u64)]);
+    assert_eq!(w.messages(&Room::Alerts).count(), 1);
+    assert_eq!(
+        w.messages(&Room::Project(gc())).count(),
+        2,
+        "the project keeps its history"
+    );
 }
 
 #[test]
@@ -146,27 +180,44 @@ fn presence_changes_only_touch_agents() {
 }
 
 #[test]
-fn events_for_unseen_rooms_create_them() {
-    let dm = RoomId::Direct(DirectId::between(pedro(), liet()));
+fn direct_conversations_are_found_from_either_side() {
+    let dm = DirectId::between(pedro(), liet());
+    let w = world([posted(
+        1,
+        About::Direct(dm.clone()),
+        Content::Chat(Chat {
+            from: liet(),
+            text: "hi".into(),
+            mentions: vec![],
+        }),
+    )]);
+    assert_eq!(w.directs(&pedro()).collect::<Vec<_>>(), [&dm]);
+    assert_eq!(w.directs(&liet()).collect::<Vec<_>>(), [&dm]);
+    assert_eq!(w.directs(&MemberId::new("ana")).count(), 0);
+    assert_eq!(w.messages(&Room::Direct(dm)).count(), 1);
+}
+
+#[test]
+fn joining_a_project_lists_known_members() {
     let w = world([
+        DomainEvent::MemberUpserted(Member {
+            id: pedro(),
+            name: "Pedro".into(),
+            kind: MemberKind::Human {
+                handle: "pplanel".into(),
+            },
+        }),
         DomainEvent::Joined {
-            room: dm.clone(),
-            member: liet(),
+            project: gc(),
+            member: pedro(),
         },
-        DomainEvent::Posted {
-            room: dm.clone(),
-            message: message(
-                1,
-                Content::Event(Event {
-                    source: Source::Host,
-                    text: "arrakis rebuilt".into(),
-                }),
-            ),
+        DomainEvent::Joined {
+            project: gc(),
+            member: MemberId::new("ghost"),
         },
     ]);
-    let room = w.room(&dm).expect("room created");
-    assert_eq!(room.members().collect::<Vec<_>>(), [&liet()]);
-    assert_eq!(room.messages().len(), 1);
+    let names: Vec<_> = w.members_of(&gc()).map(|m| m.name.as_str()).collect();
+    assert_eq!(names, ["Pedro"], "members not known yet are left out");
 }
 
 #[test]

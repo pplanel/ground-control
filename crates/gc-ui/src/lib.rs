@@ -10,8 +10,15 @@
 //! CIELAB the way lipgloss does, and [`logo`] draws the GROUND/CONTROL
 //! wordmark in the half-block letterforms Crush uses.
 
+pub mod feed;
 pub mod gradient;
+pub mod hosts;
 pub mod logo;
+pub mod marker;
+pub mod needs;
+pub mod projects;
+pub mod rooms;
+pub mod section;
 pub mod text;
 pub mod theme;
 

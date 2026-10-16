@@ -1,0 +1,198 @@
+//! A feed of messages, newest at the bottom, as a chat shows it.
+
+use gc_domain::message::{PermissionState, Source};
+use ratatui::buffer::Buffer;
+use ratatui::layout::Rect;
+use ratatui::style::Style;
+use ratatui::text::{Line, Span, Text};
+use ratatui::widgets::{List, ListDirection, ListItem, Widget};
+use unicode_width::UnicodeWidthStr;
+
+use crate::marker::Marker;
+use crate::text::{truncate, wrap_after};
+use crate::theme::Theme;
+
+/// The widest a room name gets in the feed's room column.
+const ROOM_COLUMN_MAX: usize = 16;
+
+/// One message as the feed shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FeedRow {
+    /// When, already relative to now: `now`, `4m`, `2h`, `3d`.
+    pub time: String,
+    /// The room it came from, for feeds that mix rooms.
+    pub room: Option<String>,
+    /// What it says.
+    pub line: FeedLine,
+}
+
+/// The body of a feed row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FeedLine {
+    /// A member said something.
+    Chat {
+        /// Who.
+        author: Author,
+        /// What.
+        text: String,
+    },
+    /// Something happened around the project.
+    Event {
+        /// Where it comes from.
+        source: Source,
+        /// What happened.
+        text: String,
+    },
+    /// An agent asks before going on.
+    Permission {
+        /// The agent asking.
+        author: Author,
+        /// The tool it wants, such as `Bash`.
+        tool: String,
+        /// What exactly.
+        summary: String,
+        /// Whether someone decided.
+        state: PermissionState,
+    },
+}
+
+/// Who wrote a message, as far as drawing goes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Author {
+    /// The name to show.
+    pub name: String,
+    /// Person or agent; they read in different colors.
+    pub kind: AuthorKind,
+}
+
+/// Whether an author is a person or an agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuthorKind {
+    /// A person.
+    Human,
+    /// An agent.
+    Agent,
+}
+
+impl Author {
+    /// The name in its kind's color.
+    pub(crate) fn span(&self, theme: &Theme) -> Span<'static> {
+        let color = match self.kind {
+            AuthorKind::Human => theme.text_strong,
+            AuthorKind::Agent => theme.secondary,
+        };
+        Span::styled(self.name.clone(), Style::new().fg(color))
+    }
+}
+
+/// Messages oldest to newest, drawn from the bottom up so the newest sits
+/// just above whatever comes below, and older ones scroll off the top.
+///
+/// Each row starts with the time and, when rows carry one, the room; the
+/// text wraps under itself, never under the time.
+#[derive(Debug, Clone, Copy)]
+pub struct Feed<'a> {
+    rows: &'a [FeedRow],
+    theme: &'a Theme,
+}
+
+impl<'a> Feed<'a> {
+    /// A feed of `rows`, oldest first, in `theme`.
+    pub fn new(rows: &'a [FeedRow], theme: &'a Theme) -> Self {
+        Self { rows, theme }
+    }
+
+    fn room_column(&self) -> usize {
+        self.rows
+            .iter()
+            .filter_map(|r| r.room.as_deref())
+            .map(UnicodeWidthStr::width)
+            .max()
+            .unwrap_or(0)
+            .min(ROOM_COLUMN_MAX)
+    }
+
+    fn item(&self, row: &FeedRow, width: usize, room_column: usize) -> ListItem<'static> {
+        let theme = self.theme;
+        let mut prefix = vec![Span::styled(format!("{:>3} ", row.time), theme.text_subtle)];
+        if room_column > 0 {
+            let room = truncate(row.room.as_deref().unwrap_or_default(), room_column);
+            prefix.push(Span::styled(format!("{room:<room_column$} "), theme.text));
+        }
+        let indent = Line::from(prefix.clone()).width();
+        let (head, body, body_style) = self.parts(&row.line);
+        let lines = wrap_after(
+            Line::from(head.clone()).width(),
+            &body,
+            width.saturating_sub(indent),
+        );
+
+        let mut first = prefix;
+        first.extend(head);
+        first.push(Span::styled(
+            lines.first().cloned().unwrap_or_default(),
+            body_style,
+        ));
+        let rest = lines.iter().skip(1).map(|line| {
+            Line::from(vec![
+                Span::raw(" ".repeat(indent)),
+                Span::styled(line.clone(), body_style),
+            ])
+        });
+        ListItem::new(Text::from_iter(
+            std::iter::once(Line::from(first)).chain(rest),
+        ))
+    }
+
+    /// The styled lead of a row (author, marker) and its wrappable text.
+    fn parts(&self, line: &FeedLine) -> (Vec<Span<'static>>, String, Style) {
+        let theme = self.theme;
+        match line {
+            FeedLine::Chat { author, text } => (
+                vec![author.span(theme), Span::raw(" ")],
+                text.clone(),
+                Style::new().fg(theme.text),
+            ),
+            FeedLine::Event { source, text } => (
+                vec![source.span(theme), Span::raw(" ")],
+                text.clone(),
+                Style::new().fg(theme.text_subtle),
+            ),
+            FeedLine::Permission {
+                author,
+                tool,
+                summary,
+                state,
+            } => (
+                vec![
+                    state.span(theme),
+                    Span::raw(" "),
+                    author.span(theme),
+                    Span::raw(" "),
+                    Span::styled(tool.clone(), theme.text_strong),
+                    Span::raw(" "),
+                ],
+                summary.clone(),
+                Style::new().fg(theme.text),
+            ),
+        }
+    }
+}
+
+impl Widget for Feed<'_> {
+    fn render(self, area: Rect, buf: &mut Buffer) {
+        let width = area.width as usize;
+        let room_column = self.room_column();
+        let items: Vec<ListItem> = self
+            .rows
+            .iter()
+            .rev()
+            .map(|row| self.item(row, width, room_column))
+            .collect();
+        Widget::render(
+            List::new(items).direction(ListDirection::BottomToTop),
+            area,
+            buf,
+        );
+    }
+}
