@@ -394,6 +394,8 @@ pub struct Held {
     host: HostId,
     projects: Vec<(ProjectId, PathBuf)>,
     me: MemberId,
+    /// Claude Code's config directory sessions run with, if not the default.
+    config: Option<PathBuf>,
     shared: Arc<Mutex<Shared>>,
 }
 
@@ -420,8 +422,16 @@ impl Held {
             host,
             projects: projects.into_iter().collect(),
             me,
+            config: None,
             shared: Arc::default(),
         }
+    }
+
+    /// The same sessions, run with Claude Code's config directory `dir`
+    /// (`CLAUDE_CONFIG_DIR`), so they use that account and settings.
+    pub fn with_config(mut self, dir: Option<PathBuf>) -> Self {
+        self.config = dir;
+        self
     }
 
     /// The project at `cwd`, or holding it.
@@ -462,6 +472,13 @@ impl Held {
             rows: 24,
             kind: Kind::Lines,
             first: Some(GREETING.into()),
+            // Which account: never left to whoever started the app (on a
+            // machine where plain `claude` is another account).
+            env: self
+                .config
+                .iter()
+                .map(|dir| ("CLAUDE_CONFIG_DIR".to_string(), dir.display().to_string()))
+                .collect(),
         };
         holder::launch(binary, &spec)?;
         Ok(name)
@@ -481,7 +498,10 @@ impl Held {
             .filter(|(_, s)| s.project.as_ref() == Some(project))
             .map(|(name, _)| name)
             .collect();
-        let mentioned = here.iter().find(|name| text.contains(&format!("@{name}")));
+        // By name, or by member id, which is what completion inserts.
+        let mentioned = here.iter().find(|name| {
+            text.contains(&format!("@claude:{name}")) || text.contains(&format!("@{name}"))
+        });
         let to = mentioned
             .map(|name| (*name).clone())
             .or_else(|| {
@@ -501,6 +521,41 @@ impl Held {
             shared.last.insert(project.clone(), to);
         }
         sent
+    }
+
+    /// The session `name` names in `project`, else the one spoken to last
+    /// there, else the only one there.
+    fn pick(&self, project: &ProjectId, name: &str) -> Option<String> {
+        let shared = self.shared.lock().unwrap();
+        let here: Vec<&String> = shared
+            .sessions
+            .iter()
+            .filter(|(_, s)| s.project.as_ref() == Some(project))
+            .map(|(n, _)| n)
+            .collect();
+        let name = name
+            .trim()
+            .trim_start_matches('@')
+            .trim_start_matches("claude:");
+        if !name.is_empty() {
+            return here.into_iter().find(|n| n.as_str() == name).cloned();
+        }
+        shared
+            .last
+            .get(project)
+            .filter(|n| here.contains(n))
+            .cloned()
+            .or_else(|| (here.len() == 1).then(|| here[0].clone()))
+    }
+
+    /// Ends a session in `project` (see [`Held::pick`] for which): its
+    /// holder closes its input, so Claude finishes and records the turn.
+    /// Its name, if there was one to end.
+    pub async fn end(&self, project: &ProjectId, name: &str) -> Option<String> {
+        let name = self.pick(project, name)?;
+        let (_, mut link) = client::connect(&self.dir, &name).await.ok()?;
+        link.send(&ToHolder::Kill).await.ok()?;
+        Some(name)
     }
 
     /// Whether `project` has a session here.

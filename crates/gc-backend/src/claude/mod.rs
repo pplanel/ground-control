@@ -8,6 +8,8 @@
 //!   `/claude new` in a room.
 //! - The permission hook ([`crate::permissions`]): sessions running in
 //!   Claude Code's own terminal ask through the hook, decided in the room.
+//! - [`peers`]: terminal sessions (the machines' own agents) hear what is
+//!   written to them in a room through their Claude Code inbox.
 //! - [`mod@transcripts`]: what those terminal sessions say, read from their
 //!   transcripts and posted in the room, read-only.
 //!
@@ -16,6 +18,7 @@
 //! twice.
 
 pub mod held;
+pub mod peers;
 pub mod transcripts;
 
 use std::future::Future;
@@ -27,6 +30,7 @@ use gc_domain::message::{About, Content, Decision, Event, Level, Source};
 use strum::{Display, EnumString, VariantArray};
 
 pub use held::Held;
+pub use peers::Peers;
 pub use transcripts::{ClaudeSessions, Said, said, transcripts};
 
 use crate::connector::{Actions, Agents, Chat, Connector, Emit, NoSignals, NoTabs, Outbox, Spec};
@@ -38,6 +42,10 @@ pub enum ClaudeAction {
     /// Start a session held by Ground Control in the room's project.
     #[strum(serialize = "new")]
     New,
+    /// End a held session in the room: the one named, else the one spoken
+    /// to last.
+    #[strum(serialize = "end")]
+    End,
 }
 
 impl Actions for ClaudeAction {
@@ -46,6 +54,9 @@ impl Actions for ClaudeAction {
             Self::New => Spec::new("start a Claude session here", Scope::Project)
                 .command("claude new")
                 .keys("g a c"),
+            Self::End => Spec::new("end a Claude session here", Scope::Project)
+                .command("claude end")
+                .keys("g a shift-c"),
         }
     }
 }
@@ -56,6 +67,7 @@ impl Actions for ClaudeAction {
 pub struct Claude {
     binary: PathBuf,
     held: Held,
+    peers: Option<Peers>,
     hook: Option<AgentPermissions>,
     transcripts: Option<ClaudeSessions>,
 }
@@ -73,9 +85,17 @@ impl Claude {
         Self {
             binary: binary.into(),
             held,
+            peers: None,
             hook,
             transcripts,
         }
+    }
+
+    /// The same, also reaching the sessions in `peers` (Claude Code
+    /// sessions it doesn't hold) through their inboxes.
+    pub fn with_peers(mut self, peers: Peers) -> Self {
+        self.peers = Some(peers);
+        self
     }
 }
 
@@ -125,11 +145,32 @@ impl Connector for Claude {
                     Err(_) => {}
                 }
             }
+            ClaudeAction::End => {
+                let Some(project) = context.project else {
+                    return;
+                };
+                let about = About::Project(project.clone());
+                match self.held.end(&project, &context.args).await {
+                    Some(name) => note(out, about, format!("ending {name}"), Level::Info).await,
+                    None => {
+                        note(
+                            out,
+                            about,
+                            "no Claude session here to end".into(),
+                            Level::Info,
+                        )
+                        .await;
+                    }
+                }
+            }
         }
     }
 
     fn watch(&mut self, out: Outbox) -> impl Future<Output = ()> + Send + 'static {
         tokio::spawn(self.held.watch(out.clone()));
+        if let Some(peers) = &self.peers {
+            tokio::spawn(peers.watch(out.clone()));
+        }
         if let Some(hook) = &mut self.hook {
             tokio::spawn(hook.watch(out.clone()));
         }
@@ -142,7 +183,13 @@ impl Connector for Claude {
 
 impl Chat for Claude {
     async fn post(&mut self, about: About, text: String, _out: &Outbox) {
-        self.held.post(&about, &text);
+        // A held session takes what is written to it; sessions in their
+        // own terminals hear only what mentions them.
+        if !self.held.post(&about, &text)
+            && let Some(peers) = &self.peers
+        {
+            peers.post(&about, &text);
+        }
     }
 }
 

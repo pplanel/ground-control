@@ -64,6 +64,8 @@ pub struct Spec {
     /// A line written to the program's input as it starts (a newline is
     /// added), such as a protocol's greeting.
     pub first: Option<String>,
+    /// Variables set for the program, beyond those it inherits.
+    pub env: Vec<(String, String)>,
 }
 
 /// What can go wrong starting or running a holder.
@@ -123,6 +125,9 @@ impl Spec {
         }
         if let Some(first) = &self.first {
             args.extend(["--first".into(), first.clone()]);
+        }
+        for (key, value) in &self.env {
+            args.extend(["--env".into(), format!("{key}={value}")]);
         }
         args.extend([self.name.clone(), "--".into()]);
         args.extend(self.command.iter().cloned());
@@ -320,6 +325,7 @@ fn start_program(spec: &Spec) -> Result<Program, Error> {
                 .env("TERM", "xterm-256color")
                 .env("COLORTERM", "truecolor")
                 .env("GROUND_CONTROL_TERM", &spec.name)
+                .envs(spec.env.iter().map(|(k, v)| (k, v)))
                 .spawn(pts)
                 .map_err(pty)?;
             let (reader, writer) = master.into_split();
@@ -336,6 +342,7 @@ fn start_program(spec: &Spec) -> Result<Program, Error> {
                 .current_dir(&spec.cwd)
                 .env("GROUND_CONTROL_TERM", &spec.name)
                 .env("GROUND_CONTROL_HEADLESS", "1")
+                .envs(spec.env.iter().map(|(k, v)| (k, v)))
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null())

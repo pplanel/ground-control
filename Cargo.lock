@@ -1009,6 +1009,7 @@ dependencies = [
  "gc-domain",
  "gc-term",
  "jiff",
+ "nix 0.30.1",
  "pretty_assertions",
  "serde",
  "serde_json",

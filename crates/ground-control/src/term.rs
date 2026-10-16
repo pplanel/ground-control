@@ -170,8 +170,17 @@ pub fn spec(
     cwd: Option<&Path>,
     (cols, rows): (u16, u16),
     (lines, first): (bool, Option<String>),
+    env: &[String],
     command: Vec<String>,
 ) -> Result<Spec> {
+    let env = env
+        .iter()
+        .map(|pair| {
+            pair.split_once('=')
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .ok_or_else(|| eyre!("--env takes KEY=VALUE, not {pair:?}"))
+        })
+        .collect::<Result<Vec<_>>>()?;
     let cwd = match cwd {
         Some(dir) => dir.canonicalize()?,
         None => std::env::current_dir()?,
@@ -184,5 +193,6 @@ pub fn spec(
         rows,
         kind: if lines { Kind::Lines } else { Kind::Pty },
         first,
+        env,
     })
 }

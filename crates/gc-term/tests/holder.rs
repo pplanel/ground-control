@@ -31,6 +31,7 @@ async fn attach_type_and_see_the_program_end() {
         rows: 10,
         kind: Kind::Pty,
         first: None,
+        env: Vec::new(),
     };
     let listener = UnixListener::bind(client::socket(&dir, "sh")).unwrap();
     let held = tokio::spawn(holder::serve(listener, spec));
@@ -83,6 +84,7 @@ async fn listing_finds_holders_and_clears_dead_sockets() {
         rows: 24,
         kind: Kind::Pty,
         first: None,
+        env: Vec::new(),
     };
     let listener = UnixListener::bind(client::socket(&dir, "sleeper")).unwrap();
     let held = tokio::spawn(holder::serve(listener, spec));
@@ -131,6 +133,7 @@ async fn whoever_types_last_sets_the_size() {
         rows: 24,
         kind: Kind::Pty,
         first: None,
+        env: Vec::new(),
     };
     let listener = UnixListener::bind(client::socket(&dir, "size")).unwrap();
     let held = tokio::spawn(holder::serve(listener, spec));
@@ -194,6 +197,7 @@ async fn resizing_tells_the_program() {
         rows: 24,
         kind: Kind::Pty,
         first: None,
+        env: Vec::new(),
     };
     let listener = UnixListener::bind(client::socket(&dir, "winch")).unwrap();
     let held = tokio::spawn(holder::serve(listener, spec));
@@ -244,6 +248,7 @@ async fn full_screen_programs_redraw_when_resized() {
         rows: 24,
         kind: Kind::Pty,
         first: None,
+        env: Vec::new(),
     };
     let listener = UnixListener::bind(client::socket(&dir, "vim")).unwrap();
     let held = tokio::spawn(holder::serve(listener, spec));
@@ -312,6 +317,7 @@ async fn a_lines_program_keeps_its_log_for_whoever_attaches() {
         rows: 24,
         kind: Kind::Lines,
         first: Some("hi".into()),
+        env: Vec::new(),
     };
     let listener = UnixListener::bind(client::socket(&dir, "json")).unwrap();
     let held = tokio::spawn(holder::serve(listener, spec));

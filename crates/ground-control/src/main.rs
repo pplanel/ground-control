@@ -37,7 +37,7 @@ use color_eyre::Result;
 use futures::StreamExt;
 use gc_app::nav::Direction;
 use gc_app::{Effect, Model, Msg, update, view};
-use gc_backend::claude::{Claude, ClaudeSessions, Held};
+use gc_backend::claude::{Claude, ClaudeSessions, Held, Peers};
 use gc_backend::connector::{
     Outbox, Plugged, Stamper, spawn, spawn_agents, spawn_chat, spawn_chat_agents,
 };
@@ -225,6 +225,23 @@ fn default_sources() -> PathBuf {
     }
 }
 
+/// Claude Code's config directory, for the sessions Ground Control starts
+/// and lists: `--claude`, else `$CLAUDE_CONFIG_DIR`, else the personal one
+/// next to the personal projects (`~/src/pplanel/.claude`), else none
+/// (Claude Code's default). Never left to chance on a machine where plain
+/// `claude` is another account.
+fn claude_config(args: &Args) -> Option<PathBuf> {
+    args.claude
+        .clone()
+        .or_else(|| std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from))
+        .or_else(|| {
+            let personal = std::env::var_os("HOME")
+                .map(PathBuf::from)?
+                .join("src/pplanel/.claude");
+            personal.is_dir().then_some(personal)
+        })
+}
+
 /// This machine's short name, such as `arrakis`.
 fn this_host() -> HostId {
     let name = std::process::Command::new("hostname")
@@ -288,6 +305,9 @@ enum Sub {
         /// A line to write to the program's input as it starts.
         #[arg(long)]
         first: Option<String>,
+        /// A variable for the program, KEY=VALUE; repeatable.
+        #[arg(long)]
+        env: Vec<String>,
         /// Be the holder, rather than start one (what `hold` runs).
         #[arg(long, hide = true)]
         inner: bool,
@@ -396,6 +416,7 @@ async fn main() -> Result<()> {
             rows,
             lines,
             first,
+            env,
             inner,
             command,
         }) => {
@@ -407,6 +428,7 @@ async fn main() -> Result<()> {
                 cwd.as_deref(),
                 (*cols, *rows),
                 (*lines, first.clone()),
+                env,
                 command.clone(),
             )?;
             return term::hold(spec, *inner).await;
@@ -470,8 +492,12 @@ async fn run(
         .iter()
         .map(|p| (p.clone(), sources.join(p.to_string())))
         .collect();
-    let held = gc_term::client::default_dir()
-        .map(|dir| Held::new(dir, this_host(), paths.clone(), fixtures::me()));
+    let config = claude_config(args);
+    tracing::info!(config = ?config, "claude sessions use this config directory");
+    let held = gc_term::client::default_dir().map(|dir| {
+        Held::new(dir, this_host(), paths.clone(), fixtures::me()).with_config(config.clone())
+    });
+    let peers = Peers::new(config, this_host(), paths.clone(), "ground-control");
     let mut connectors = vec![
         spawn_agents(MockMesh::new(fixtures::world(now)), out.clone()),
         spawn_chat(
@@ -504,7 +530,7 @@ async fn run(
     });
     if let Some(held) = held {
         let binary = std::env::current_exe()?.canonicalize()?;
-        let claude = Claude::new(binary, held, hook, transcripts);
+        let claude = Claude::new(binary, held, hook, transcripts).with_peers(peers);
         connectors.push(spawn_chat_agents(claude, out));
     }
     for Plugged { plug, .. } in &connectors {
