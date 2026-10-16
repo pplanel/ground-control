@@ -806,7 +806,7 @@ impl Held {
             .or_else(|| (here.len() == 1).then(|| here[0].clone()))
     }
 
-    /// Ends a session in `project` (see [`Held::pick`] for which): its
+    /// Ends a session in `project` (see `Held::pick` for which): its
     /// holder closes its input, so Claude finishes and records the turn.
     /// Its name, if there was one to end.
     pub async fn end(&self, project: &ProjectId, name: &str) -> Option<String> {
@@ -816,7 +816,7 @@ impl Held {
         Some(name)
     }
 
-    /// Interrupts the turn of a session in `project` (see [`Held::pick`]
+    /// Interrupts the turn of a session in `project` (see `Held::pick`
     /// for which), as Esc does: Claude stops, the session goes on. Its
     /// name, if there was one to interrupt.
     pub fn stop(&self, project: &ProjectId, name: &str) -> Option<String> {
@@ -832,14 +832,14 @@ impl Held {
         Some(name)
     }
 
-    /// Switches a session in `project` (see [`Held::pick`] for which) to
+    /// Switches a session in `project` (see `Held::pick` for which) to
     /// permission mode `mode`, one of [`MODES`]. Its name, if there was
     /// one and the mode is listed; a refusal comes later, in the room.
     pub fn set_mode(&self, project: &ProjectId, name: &str, mode: &str) -> Option<String> {
         self.control(project, name, "mode", |id| mode_line(id, mode))
     }
 
-    /// Switches a session in `project` (see [`Held::pick`] for which) to
+    /// Switches a session in `project` (see `Held::pick` for which) to
     /// `model`, one of [`MODELS`]. Its name, if there was one and the
     /// model is listed; a refusal comes later, in the room.
     pub fn set_model(&self, project: &ProjectId, name: &str, model: &str) -> Option<String> {
