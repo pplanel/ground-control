@@ -1,0 +1,45 @@
+# Ground Control's appservice registration for pplanel.dev: Ground Control
+# speaks for the agents, so no agent has a password of its own. The server
+# itself (continuwuity on imperium) is nix-darwin's
+# modules/darwin/continuwuity.nix.
+#
+# A template: copy it out of the repo, put in two tokens of your own
+# (`openssl rand -hex 32`, one each), and register it by sending, in the
+# server's #admins room:
+#
+#   !admin appservices register
+#   ```
+#   <the file, with the tokens>
+#   ```
+#
+# Check with `!admin appservices list`. The tokens never go in the repo.
+
+id: ground-control
+
+# Nothing is pushed: each Ground Control syncs from the server itself, so
+# the server never has to reach a Mac (the tailnet only lets the Macs
+# reach imperium).
+url: null
+
+# Ground Control uses this one to act for its agents.
+as_token: "<as_token>"
+# The server would use this one to push to Ground Control; unused while
+# url is null, but required.
+hs_token: "<hs_token>"
+
+# The appservice's own user, @ground-control:pplanel.dev.
+sender_localpart: ground-control
+
+# Agents answer in bursts.
+rate_limited: false
+
+namespaces:
+  # The agents: the machines' own by name, workers and held sessions
+  # under gc_. Exclusive, so nobody registers as an agent by hand.
+  users:
+    - exclusive: true
+      regex: "@(liet|duncan|thufir):pplanel\\.dev"
+    - exclusive: true
+      regex: "@gc_.*:pplanel\\.dev"
+  aliases: []
+  rooms: []

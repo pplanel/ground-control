@@ -1,2 +1,5 @@
 /target
+!flake.*
 *.snap.new
+# ShadowPTY recordings can hold secrets (a first-run token, a home listing).
+/recordings/
