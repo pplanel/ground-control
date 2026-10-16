@@ -17,7 +17,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use claude_codes::io::{
-    ClaudeInput, ClaudeOutput, ContentBlock, ControlRequestPayload, SystemSubtype,
+    ClaudeInput, ClaudeOutput, ContentBlock, ControlRequestPayload, ControlResponse,
+    ControlResponsePayload, SystemSubtype,
 };
 use gc_domain::event::DomainEvent;
 use gc_domain::form::Answers;
@@ -150,6 +151,64 @@ pub fn user_line(text: &str) -> String {
 /// `request_id` must be one Claude Code hasn't seen in this session.
 pub fn interrupt_line(request_id: &str) -> String {
     serde_json::to_string(&ClaudeInput::interrupt(request_id)).unwrap_or_default() + "\n"
+}
+
+/// What `claude mode` and `claude model` were asked for: the value (one
+/// of `allowed`) and the session named, if any. The value is the first
+/// word of `args` when it is listed, the rest naming the session; else
+/// it is `answer` (from the form) when listed, and all of `args` names the
+/// session. None when neither is listed.
+pub fn choose(args: &str, answer: Option<&str>, allowed: &[&str]) -> Option<(String, String)> {
+    let args = args.trim();
+    let (first, rest) = args.split_once(char::is_whitespace).unwrap_or((args, ""));
+    if allowed.contains(&first) {
+        return Some((first.to_string(), rest.trim().to_string()));
+    }
+    answer
+        .filter(|answer| allowed.contains(answer))
+        .map(|answer| (answer.to_string(), args.to_string()))
+}
+
+/// The line that switches a running session to permission mode `mode`.
+/// Only [`MODES`] pass, so `bypassPermissions` never does: anything that
+/// can write in a room could then turn approvals off. `request_id` must be
+/// one Claude Code hasn't seen in this session.
+pub fn mode_line(request_id: &str, mode: &str) -> Option<String> {
+    MODES.contains(&mode).then(|| {
+        json!({
+            "type": "control_request",
+            "request_id": request_id,
+            "request": {"subtype": "set_permission_mode", "mode": mode},
+        })
+        .to_string()
+            + "\n"
+    })
+}
+
+/// The line that switches a running session to `model`; `default` hands
+/// it back to the config. Only [`MODELS`] pass. `request_id` must be one
+/// Claude Code hasn't seen in this session.
+pub fn model_line(request_id: &str, model: &str) -> Option<String> {
+    let mut request = json!({"subtype": "set_model"});
+    if model != "default" {
+        request["model"] = model.into();
+    }
+    MODELS.contains(&model).then(|| {
+        json!({"type": "control_request", "request_id": request_id, "request": request}).to_string()
+            + "\n"
+    })
+}
+
+/// What a request of ours was for, by its id, when Claude Code's refusal
+/// of it is worth telling the room.
+fn asked_for(request_id: &str) -> Option<&'static str> {
+    if request_id.starts_with("ground-control-mode-") {
+        Some("the mode")
+    } else if request_id.starts_with("ground-control-model-") {
+        Some("the model")
+    } else {
+        None
+    }
 }
 
 /// The line that answers permission request `request_id` with
@@ -422,6 +481,18 @@ impl Reader {
                     ]
                 }
                 _ => Vec::new(),
+            },
+            // A mode or model change Claude Code refused; the rest of its
+            // answers need nothing from the room.
+            ClaudeOutput::ControlResponse(ControlResponse {
+                response: ControlResponsePayload::Error { request_id, error },
+            }) => match asked_for(&request_id) {
+                Some(what) => vec![post(Content::Event(Event {
+                    source: Source::Process,
+                    text: format!("couldn't change {what}: {error}"),
+                    level: Level::Alert,
+                }))],
+                None => Vec::new(),
             },
             ClaudeOutput::System(system) if matches!(system.subtype, SystemSubtype::Init) => {
                 vec![presence(Presence::Idle)]
@@ -758,6 +829,40 @@ impl Held {
         let shared = self.shared.lock().unwrap();
         let session = shared.sessions.get(&name)?;
         session.input.send(interrupt_line(&request_id)).ok()?;
+        Some(name)
+    }
+
+    /// Switches a session in `project` (see [`Held::pick`] for which) to
+    /// permission mode `mode`, one of [`MODES`]. Its name, if there was
+    /// one and the mode is listed; a refusal comes later, in the room.
+    pub fn set_mode(&self, project: &ProjectId, name: &str, mode: &str) -> Option<String> {
+        self.control(project, name, "mode", |id| mode_line(id, mode))
+    }
+
+    /// Switches a session in `project` (see [`Held::pick`] for which) to
+    /// `model`, one of [`MODELS`]. Its name, if there was one and the
+    /// model is listed; a refusal comes later, in the room.
+    pub fn set_model(&self, project: &ProjectId, name: &str, model: &str) -> Option<String> {
+        self.control(project, name, "model", |id| model_line(id, model))
+    }
+
+    /// Sends a session the control request `line` makes from a fresh
+    /// request id, marked `what` it is for (see [`asked_for`]).
+    fn control(
+        &self,
+        project: &ProjectId,
+        name: &str,
+        what: &str,
+        line: impl FnOnce(&str) -> Option<String>,
+    ) -> Option<String> {
+        let name = self.pick(project, name)?;
+        let request_id = format!(
+            "ground-control-{what}-{}",
+            jiff::Timestamp::now().as_nanosecond()
+        );
+        let line = line(&request_id)?;
+        let shared = self.shared.lock().unwrap();
+        shared.sessions.get(&name)?.input.send(line).ok()?;
         Some(name)
     }
 
@@ -1419,5 +1524,153 @@ mod tests {
     fn a_subagents_prompt_is_not_yours() {
         let line = r#"{"type":"user","message":{"role":"user","content":"Você é o subagente de índice 2."},"parent_tool_use_id":"toolu_7","session_id":"37e6a786-43a7-487e-a7e4-eabed91ecf56"}"#;
         assert!(said(&effects(line)).is_empty());
+    }
+
+    #[test]
+    fn mode_and_model_changes_are_control_requests() {
+        let line = mode_line("ground-control-mode-1", "plan").unwrap();
+        assert!(line.ends_with('\n'));
+        assert_eq!(
+            serde_json::from_str::<Value>(&line).unwrap(),
+            json!({
+                "type": "control_request",
+                "request_id": "ground-control-mode-1",
+                "request": {"subtype": "set_permission_mode", "mode": "plan"},
+            })
+        );
+        let line = model_line("ground-control-model-1", "haiku").unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&line).unwrap()["request"],
+            json!({"subtype": "set_model", "model": "haiku"})
+        );
+        let line = model_line("ground-control-model-2", "default").unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&line).unwrap()["request"],
+            json!({"subtype": "set_model"}),
+            "default hands it back to the config"
+        );
+    }
+
+    #[test]
+    fn only_listed_modes_and_models_are_sent() {
+        assert_eq!(mode_line("r", "bypassPermissions"), None);
+        assert_eq!(mode_line("r", "default"), None);
+        assert_eq!(model_line("r", "--dangerously-skip-permissions"), None);
+        assert_eq!(choose("bypassPermissions", None, MODES), None);
+        assert_eq!(
+            choose("bypassPermissions", Some("bypassPermissions"), MODES),
+            None
+        );
+    }
+
+    #[test]
+    fn what_is_typed_wins_over_the_form() {
+        let chose = |args: &str, answer: Option<&str>| choose(args, answer, MODES);
+        assert_eq!(chose("plan", None), Some(("plan".into(), String::new())));
+        assert_eq!(
+            chose("plan  claude-gc-2 ", Some("manual")),
+            Some(("plan".into(), "claude-gc-2".into()))
+        );
+        assert_eq!(
+            chose("claude-gc-2", Some("acceptEdits")),
+            Some(("acceptEdits".into(), "claude-gc-2".into())),
+            "not a mode: the form's answer, and the args name the session"
+        );
+        assert_eq!(
+            chose("", Some("auto")),
+            Some(("auto".into(), String::new()))
+        );
+    }
+
+    #[test]
+    fn a_refused_change_is_an_alert() {
+        let refused = r#"{"type":"control_response","response":{"subtype":"error","request_id":"ground-control-mode-17","error":"Invalid permission mode"}}"#;
+        assert_eq!(
+            said(&effects(refused)),
+            [(
+                "event".into(),
+                "couldn't change the mode: Invalid permission mode".into()
+            )]
+        );
+        let fine = r#"{"type":"control_response","response":{"subtype":"success","request_id":"ground-control-model-17"}}"#;
+        assert!(effects(fine).is_empty());
+        let others = r#"{"type":"control_response","response":{"subtype":"error","request_id":"ground-control-init","error":"x"}}"#;
+        assert!(effects(others).is_empty());
+    }
+
+    #[test]
+    fn mode_switches_the_session_spoken_to_and_says_so() {
+        use crate::claude::{Claude, ClaudeAction};
+        use crate::connector::Connector as _;
+        use gc_domain::action::Context;
+
+        let held = Held::new(
+            "/nonexistent",
+            HostId::new("arrakis"),
+            [],
+            MemberId::new("pedro"),
+        );
+        let project = ProjectId::new("ground-control");
+        let mut claude = Claude::new("/nonexistent", held.clone(), None, None);
+        let (out, mut emits) = Outbox::channel(8);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let mut invoke = |action: ClaudeAction, args: &str| {
+            let context = Context {
+                project: Some(project.clone()),
+                args: args.into(),
+                ..Context::default()
+            };
+            runtime.block_on(claude.invoke(action, context, &out));
+            match emits.try_recv() {
+                Ok(Emit::Post {
+                    content: Content::Event(event),
+                    ..
+                }) => (event.text, event.level),
+                other => panic!("expected a note, got {other:?}"),
+            }
+        };
+
+        assert_eq!(
+            invoke(ClaudeAction::Mode, "plan"),
+            (
+                "no Claude session here to change the mode of".into(),
+                Level::Alert
+            )
+        );
+
+        let (input, mut lines) = mpsc::unbounded_channel();
+        held.shared.lock().unwrap().sessions.insert(
+            "claude-ground-control-1".into(),
+            Session {
+                project: Some(project.clone()),
+                input,
+                posted: Posted::default(),
+            },
+        );
+        assert_eq!(
+            invoke(ClaudeAction::Mode, "bypassPermissions").1,
+            Level::Alert
+        );
+        assert!(lines.try_recv().is_err(), "nothing sent");
+        assert_eq!(
+            invoke(ClaudeAction::Mode, "plan"),
+            ("claude-ground-control-1 now in plan".into(), Level::Info)
+        );
+        let line: Value = serde_json::from_str(&lines.try_recv().unwrap()).unwrap();
+        assert_eq!(line["request"]["mode"], "plan");
+        assert_eq!(
+            invoke(ClaudeAction::Model, "haiku claude-ground-control-1"),
+            ("claude-ground-control-1 now on haiku".into(), Level::Info)
+        );
+        let line: Value = serde_json::from_str(&lines.try_recv().unwrap()).unwrap();
+        assert_eq!(line["request"]["model"], "haiku");
+        assert!(
+            line["request_id"]
+                .as_str()
+                .unwrap()
+                .starts_with("ground-control-model-")
+        );
     }
 }

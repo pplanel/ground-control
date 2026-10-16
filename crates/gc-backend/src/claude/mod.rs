@@ -51,6 +51,17 @@ pub enum ClaudeAction {
     /// one named, else the one spoken to last. The session goes on.
     #[strum(serialize = "stop")]
     Stop,
+    /// Switch a held session in the room to another permission mode
+    /// (`claude mode plan [session]`): the one named, else the one spoken
+    /// to last. Only [`held::MODES`] pass, never `bypassPermissions`:
+    /// anything that can write in a room could then turn approvals off.
+    #[strum(serialize = "mode")]
+    Mode,
+    /// Switch a held session in the room to another model (`claude model
+    /// sonnet [session]`): the one named, else the one spoken to last.
+    /// Only [`held::MODELS`] pass.
+    #[strum(serialize = "model")]
+    Model,
 }
 
 impl Actions for ClaudeAction {
@@ -81,6 +92,15 @@ impl Actions for ClaudeAction {
             Self::Stop => Spec::new("interrupt a Claude session here", Scope::Project)
                 .command("claude stop")
                 .keys("g a x"),
+            // What's typed after the command wins over the form's answer.
+            Self::Mode => Spec::new("change a Claude session's mode here", Scope::Project)
+                .command("claude mode")
+                .keys("g a p")
+                .form(vec![Field::choice("mode", "Mode", held::MODES)]),
+            Self::Model => Spec::new("change a Claude session's model here", Scope::Project)
+                .command("claude model")
+                .keys("g a m")
+                .form(vec![Field::choice("model", "Model", held::MODELS)]),
         }
     }
 }
@@ -199,6 +219,35 @@ impl Connector for Claude {
                     None => "no Claude session here to stop".into(),
                 };
                 note(out, about, text, Level::Info).await;
+            }
+            ClaudeAction::Mode | ClaudeAction::Model => {
+                let Some(project) = context.project else {
+                    return;
+                };
+                let about = About::Project(project.clone());
+                let (field, allowed) = match action {
+                    ClaudeAction::Mode => ("mode", held::MODES),
+                    _ => ("model", held::MODELS),
+                };
+                let answer = context.answers.get(field).map(String::as_str);
+                let Some((value, name)) = held::choose(&context.args, answer, allowed) else {
+                    let text = format!("no such {field}; one of {}", allowed.join(", "));
+                    note(out, about, text, Level::Alert).await;
+                    return;
+                };
+                let (set, now) = match action {
+                    ClaudeAction::Mode => (self.held.set_mode(&project, &name, &value), "in"),
+                    _ => (self.held.set_model(&project, &name, &value), "on"),
+                };
+                match set {
+                    Some(name) => {
+                        note(out, about, format!("{name} now {now} {value}"), Level::Info).await;
+                    }
+                    None => {
+                        let text = format!("no Claude session here to change the {field} of");
+                        note(out, about, text, Level::Alert).await;
+                    }
+                }
             }
         }
     }
