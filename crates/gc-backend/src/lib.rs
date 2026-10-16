@@ -18,4 +18,5 @@ pub use gc_domain as domain;
 pub mod claude;
 pub mod connector;
 pub mod github;
+pub mod hooks;
 pub mod mock;

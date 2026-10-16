@@ -29,6 +29,8 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
 
+mod install;
+
 use clap::{Parser, ValueEnum};
 use color_eyre::Result;
 use futures::StreamExt;
@@ -38,6 +40,7 @@ use gc_backend::claude::ClaudeSessions;
 use gc_backend::connector::{Outbox, Plugged, Stamper, spawn, spawn_agents, spawn_chat};
 use gc_backend::domain::id::HostId;
 use gc_backend::github::GhGithub;
+use gc_backend::hooks::{self, AgentHooks};
 use gc_backend::mock::{MockGithub, MockLinear, MockMesh, Responder, fixtures};
 use gc_ui::Theme;
 use gc_ui::icons::Icons;
@@ -59,6 +62,10 @@ const CLOCK: Duration = Duration::from_secs(15);
 #[derive(Debug, Parser)]
 #[command(version, about)]
 struct Args {
+    /// Something to do instead of opening the app.
+    #[command(subcommand)]
+    command: Option<Sub>,
+
     /// Which icons to draw. `auto` uses Nerd Font glyphs when the terminal
     /// is known to render them (set `NERD_FONT=1` to force it) and plain
     /// Unicode otherwise, as over SSH.
@@ -131,6 +138,24 @@ fn start_logging(path: Option<PathBuf>) -> Option<PathBuf> {
     Some(path)
 }
 
+/// Runs an agent's hook: the step from standard input, recorded for the
+/// app. Nothing it does can fail the agent.
+fn record_step(agent: &str, event: Option<&str>) {
+    use std::io::Read as _;
+    let mut stdin = String::new();
+    // Hooks send a JSON object; a few megabytes is plenty.
+    let _ = std::io::stdin().take(8 << 20).read_to_string(&mut stdin);
+    if let Some(dir) = hooks::default_dir() {
+        hooks::run(
+            &dir,
+            agent,
+            event,
+            &stdin,
+            std::os::unix::process::parent_id(),
+        );
+    }
+}
+
 /// Where projects are by default: `~/src/pplanel` on the machine where
 /// personal projects live under it, `~/src` elsewhere.
 fn default_sources() -> PathBuf {
@@ -172,6 +197,40 @@ fn positive(text: &str) -> Result<f64, String> {
         Ok(n) if n.is_finite() && n > 0.0 => Ok(n),
         _ => Err(format!("{text:?} isn't a positive number")),
     }
+}
+
+/// What `ground-control` can do besides opening the app.
+#[derive(Debug, clap::Subcommand)]
+enum Sub {
+    /// Record an agent's step, for an agent's hook to run: reads the step
+    /// from standard input and keeps the session's state where the app
+    /// reads it. Never fails and prints nothing, so it can't get in the
+    /// agent's way.
+    Hook {
+        /// Which agent: `claude`, `gemini` or `pi`.
+        agent: String,
+        /// The step, for agents that don't put it in the input (pi).
+        event: Option<String>,
+    },
+    /// Hooks the agents on this machine into Ground Control.
+    Hooks {
+        /// What to do with them.
+        #[command(subcommand)]
+        action: HooksAction,
+    },
+}
+
+/// What `ground-control hooks` does.
+#[derive(Debug, clap::Subcommand)]
+enum HooksAction {
+    /// Add Ground Control's hook to Claude Code's settings, Gemini CLI's
+    /// settings and pi's extensions, next to the hooks already there.
+    Install {
+        /// Claude Code's config directory. Default: `$CLAUDE_CONFIG_DIR`,
+        /// or `~/.claude`.
+        #[arg(long)]
+        claude_config: Option<PathBuf>,
+    },
 }
 
 /// The choice behind `--github`.
@@ -217,6 +276,26 @@ impl IconSet {
 async fn main() -> Result<()> {
     color_eyre::install()?;
     let args = Args::parse();
+    match &args.command {
+        Some(Sub::Hook { agent, event }) => {
+            record_step(agent, event.as_deref());
+            return Ok(());
+        }
+        Some(Sub::Hooks {
+            action: HooksAction::Install { claude_config },
+        }) => {
+            let binary = std::env::current_exe()?.canonicalize()?;
+            let said = install::install(&binary, claude_config.clone());
+            if said.is_empty() {
+                println!("already hooked");
+            }
+            for line in said {
+                println!("{line}");
+            }
+            return Ok(());
+        }
+        None => {}
+    }
     let log = start_logging(args.log.clone());
     tracing::info!(version = env!("CARGO_PKG_VERSION"), speed = args.speed, log = ?log, "starting");
     let theme = Theme {
@@ -274,6 +353,10 @@ async fn run(
         github,
         spawn(MockLinear::new(projects.clone()), out.clone()),
     ];
+    if let Some(dir) = hooks::default_dir() {
+        let agents = AgentHooks::new(dir, this_host(), projects.clone());
+        connectors.push(spawn(agents, out.clone()));
+    }
     if let Some(config) = &args.claude {
         let sources = args.sources.clone().unwrap_or_else(default_sources);
         let paths = projects

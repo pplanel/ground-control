@@ -980,6 +980,7 @@ dependencies = [
  "has-nerd-font",
  "jiff",
  "ratatui",
+ "serde_json",
  "tokio",
  "tracing",
  "tracing-subscriber",
