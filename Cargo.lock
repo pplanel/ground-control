@@ -771,6 +771,8 @@ version = "0.1.0"
 dependencies = [
  "gc-domain",
  "jiff",
+ "pretty_assertions",
+ "textwrap",
 ]
 
 [[package]]

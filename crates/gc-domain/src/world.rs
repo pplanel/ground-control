@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::event::DomainEvent;
 use crate::host::Host;
 use crate::id::{HostId, MemberId, MessageId, ProjectId};
-use crate::member::{Member, MemberKind};
+use crate::member::Member;
 use crate::message::{About, Content, Message, PermissionRequest, PermissionState};
 use crate::project::Project;
 use crate::room::{DirectId, Room};
@@ -68,11 +68,7 @@ impl World {
                 self.joined.entry(project).or_default().insert(member);
             }
             DomainEvent::PresenceChanged { member, presence } => {
-                if let Some(Member {
-                    kind: MemberKind::Agent(agent),
-                    ..
-                }) = self.members.get_mut(&member)
-                {
+                if let Some(agent) = self.members.get_mut(&member).and_then(Member::agent_mut) {
                     agent.presence = presence;
                 }
             }
@@ -134,13 +130,14 @@ impl World {
             .filter_map(|id| self.members.get(id))
     }
 
-    /// Every message, in arrival order.
-    pub fn all_messages(&self) -> impl Iterator<Item = &Message> {
+    /// Every message, in arrival order; `rev` walks back from the newest.
+    pub fn all_messages(&self) -> impl DoubleEndedIterator<Item = &Message> {
         self.messages.iter()
     }
 
-    /// The messages `room` shows, in arrival order.
-    pub fn messages<'a>(&'a self, room: &'a Room) -> impl Iterator<Item = &'a Message> {
+    /// The messages `room` shows, in arrival order; `rev` walks back from
+    /// the newest.
+    pub fn messages<'a>(&'a self, room: &'a Room) -> impl DoubleEndedIterator<Item = &'a Message> {
         self.messages.iter().filter(move |m| room.matches(m))
     }
 

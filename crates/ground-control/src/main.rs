@@ -24,18 +24,28 @@
 //! - `gc-app` keeps the state, decides, and lays out the screens.
 //! - `gc-ui` draws view models in the charmtone theme.
 
+use std::ops::ControlFlow;
+use std::time::Duration;
+
 use clap::{Parser, ValueEnum};
 use color_eyre::Result;
 use futures::StreamExt;
 use gc_app::nav::Direction;
 use gc_app::{Effect, Model, Msg, update, view};
-use gc_backend::domain::DomainEvent;
-use gc_backend::mock::fixtures;
+use gc_backend::domain::{Command, DomainEvent, World};
+use gc_backend::mock::{Responder, fixtures};
 use gc_ui::Theme;
 use gc_ui::icons::Icons;
 use jiff::Timestamp;
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{Event, EventStream, KeyEventKind};
+use tokio::sync::mpsc;
+use tokio::time::{Instant, MissedTickBehavior};
+
+/// How many backend events may wait before senders have to.
+const BACKLOG: usize = 1024;
+/// How often the clock moves on, for "4m ago" to stay true.
+const CLOCK: Duration = Duration::from_secs(15);
 
 /// Command-line options.
 #[derive(Debug, Parser)]
@@ -92,17 +102,25 @@ async fn main() -> Result<()> {
     result
 }
 
-/// Draws, waits for the next event, updates, and carries out effects until
-/// one of them is [`Effect::Quit`].
+/// Draws, waits for the next key, backend event or clock tick, updates,
+/// and carries out effects until one of them is [`Effect::Quit`].
+///
+/// Backend events reach the model through one channel, so the model has a
+/// single owner and needs no lock. Everything waiting in the channel is
+/// applied before the next draw, so a burst of events costs one frame.
 async fn run(terminal: &mut DefaultTerminal, theme: Theme) -> Result<()> {
     let now = Timestamp::now();
     let mut model = Model::new(theme, env!("CARGO_PKG_VERSION"), fixtures::me(), now);
-    // Until the backend boundary lands (HGR-223), the mock's fixtures stand
-    // in for it as one snapshot.
+    // Until the backend boundary lands (HGR-223), the mock stands in for
+    // it: its fixtures as one snapshot, and its responder for commands.
+    let events = fixtures::events(now);
+    let mut mock = Responder::new(fixtures::me(), &events);
+    let world: World = events.into_iter().collect();
     update(
         &mut model,
-        Msg::Domain(DomainEvent::Snapshot(Box::new(fixtures::world(now)))),
+        Msg::Domain(DomainEvent::Snapshot(Box::new(world))),
     );
+    let (tx, mut rx) = mpsc::channel(BACKLOG);
     let size = terminal.size()?;
     update(
         &mut model,
@@ -111,24 +129,66 @@ async fn run(terminal: &mut DefaultTerminal, theme: Theme) -> Result<()> {
             height: size.height,
         },
     );
-    let mut events = EventStream::new();
+    let mut terminal_events = EventStream::new();
+    let mut clock = tokio::time::interval(CLOCK);
+    clock.set_missed_tick_behavior(MissedTickBehavior::Skip);
     loop {
         terminal.draw(|frame| view(&model, frame))?;
-        let Some(event) = events.next().await else {
-            return Ok(());
+        let msgs = tokio::select! {
+            event = terminal_events.next() => {
+                let Some(event) = event else { return Ok(()) };
+                match event? {
+                    Event::Key(key) if key.kind == KeyEventKind::Press => vec![Msg::Key(key)],
+                    Event::Resize(width, height) => vec![Msg::Resize { width, height }],
+                    _ => continue,
+                }
+            }
+            Some(event) = rx.recv() => {
+                let mut msgs = vec![Msg::Now(Timestamp::now()), Msg::Domain(event)];
+                while let Ok(event) = rx.try_recv() {
+                    msgs.push(Msg::Domain(event));
+                }
+                msgs
+            }
+            _ = clock.tick() => vec![Msg::Now(Timestamp::now())],
         };
-        let msg = match event? {
-            Event::Key(key) if key.kind == KeyEventKind::Press => Msg::Key(key),
-            Event::Resize(width, height) => Msg::Resize { width, height },
-            _ => continue,
-        };
-        for effect in update(&mut model, msg) {
-            match effect {
-                Effect::Quit => return Ok(()),
-                Effect::FocusPane(direction) => focus_tmux_pane(direction),
+        for msg in msgs {
+            for effect in update(&mut model, msg) {
+                if carry_out(effect, &mut mock, &tx).is_break() {
+                    return Ok(());
+                }
             }
         }
     }
+}
+
+/// Does what an effect asks, outside the model. Breaks on [`Effect::Quit`].
+fn carry_out(
+    effect: Effect,
+    mock: &mut Responder,
+    tx: &mpsc::Sender<DomainEvent>,
+) -> ControlFlow<()> {
+    match effect {
+        Effect::Quit => return ControlFlow::Break(()),
+        Effect::FocusPane(direction) => focus_tmux_pane(direction),
+        Effect::Send(command) => send(command, mock, tx.clone()),
+    }
+    ControlFlow::Continue(())
+}
+
+/// Hands `command` to the mock and plays back what follows, each event at
+/// its time, in order, on a task of its own.
+fn send(command: Command, mock: &mut Responder, tx: mpsc::Sender<DomainEvent>) {
+    let sent = Instant::now();
+    let timeline = mock.handle(command, Timestamp::now());
+    tokio::spawn(async move {
+        for timed in timeline {
+            tokio::time::sleep_until(sent + timed.after.unsigned_abs()).await;
+            if tx.send(timed.event).await.is_err() {
+                return; // The app is gone.
+            }
+        }
+    });
 }
 
 /// Moves focus to the tmux pane in `direction`, as vim-tmux-navigator does

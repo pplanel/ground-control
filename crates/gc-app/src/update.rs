@@ -1,10 +1,9 @@
 //! The only place the model changes.
 
 use crokey::KeyCombination;
-use gc_domain::DomainEvent;
-use gc_domain::id::MessageId;
-use gc_domain::message::{Chat, Content, Message, mentions};
 use gc_domain::room::Room;
+use gc_domain::{Command, DomainEvent};
+use jiff::Timestamp;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Rect;
 use ratatui_textarea::TextArea;
@@ -28,6 +27,9 @@ pub enum Msg {
     },
     /// Something happened in the world, reported by a backend.
     Domain(DomainEvent),
+    /// The time is now this, for showing how long ago things happened.
+    /// The runtime sends it every so often and before new events.
+    Now(Timestamp),
 }
 
 /// Work for the runtime, returned by [`update`] instead of done inside it.
@@ -38,6 +40,9 @@ pub enum Effect {
     /// Focus went past the edge of the app in this direction; hand it to
     /// whatever is there, such as the neighbouring tmux pane.
     FocusPane(Direction),
+    /// Hand this to the backend. What comes of it arrives later as
+    /// [`Msg::Domain`] events.
+    Send(Command),
 }
 
 /// Applies `msg` to `model` and returns what the runtime should do next.
@@ -67,7 +72,25 @@ pub fn update(model: &mut Model, msg: Msg) -> Vec<Effect> {
             vec![]
         }
         Msg::Domain(event) => {
+            let arrived = match &event {
+                DomainEvent::Posted(message) => Some(message.clone()),
+                _ => None,
+            };
             model.world.apply(event);
+            // What arrives in the open room is seen as it arrives.
+            if let (Some(message), Screen::Room(room)) = (arrived, &model.screen)
+                && room.matches(&message)
+            {
+                model.world.apply(DomainEvent::Read {
+                    room: room.clone(),
+                    member: model.me.clone(),
+                    up_to: message.id,
+                });
+            }
+            vec![]
+        }
+        Msg::Now(now) => {
+            model.now = now;
             vec![]
         }
     }
@@ -218,42 +241,25 @@ fn submit(model: &mut Model) -> Vec<Effect> {
             }
         };
     }
-    post(model, text);
-    vec![]
+    post(model, text).map(Effect::Send).into_iter().collect()
 }
 
-/// Posts `text` as `me` in the open room.
-fn post(model: &mut Model, text: String) {
+/// The command that posts `text` in the open room, or `None`, with a
+/// status saying why, where nothing can be written. The message shows up
+/// once the backend reports it.
+fn post(model: &mut Model, text: String) -> Option<Command> {
     let about = match &model.screen {
         Screen::Room(room) => room.about(),
         Screen::Lobby => {
             model.status = Some(Status::Info("open a room to write in it".into()));
-            return;
+            return None;
         }
     };
     let Some(about) = about else {
         model.status = Some(Status::Info(
             "this room gathers messages; open a project to write".into(),
         ));
-        return;
+        return None;
     };
-    // Until commands reach a backend, the message is folded in locally,
-    // with the next id after the newest known.
-    let id = model
-        .world
-        .all_messages()
-        .map(|m| m.id.clone())
-        .max()
-        .map_or(MessageId::new(1u64), |id| id.next());
-    let content = Content::Chat(Chat {
-        from: model.me.clone(),
-        mentions: mentions(&text),
-        text,
-    });
-    model.world.apply(DomainEvent::Posted(Message {
-        id,
-        at: model.now,
-        about,
-        content,
-    }));
+    Some(Command::Post { about, text })
 }

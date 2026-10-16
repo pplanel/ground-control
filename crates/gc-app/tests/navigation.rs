@@ -2,10 +2,11 @@
 
 use gc_app::nav::{Direction, Panel};
 use gc_app::{Effect, Model, Msg, Screen, update, view};
-use gc_backend::domain::DomainEvent;
-use gc_backend::domain::id::{MessageId, ProjectId};
+use gc_backend::domain::id::{MemberId, MessageId, ProjectId};
+use gc_backend::domain::message::About;
 use gc_backend::domain::room::Room;
-use gc_backend::mock::fixtures;
+use gc_backend::domain::{Command, DomainEvent};
+use gc_backend::mock::{Responder, fixtures};
 use gc_ui::Theme;
 use jiff::Timestamp;
 use ratatui::Terminal;
@@ -356,24 +357,75 @@ fn write(model: &mut Model, text: &str) -> Vec<Effect> {
 }
 
 #[test]
-fn writing_in_a_project_room_posts_a_message_from_me() {
+fn writing_in_a_project_room_sends_a_post_and_changes_nothing_yet() {
     let mut m = lobby(120, 36);
     select(&mut m, &project("ground-control"));
     enter(&mut m);
-    let before = m.world().messages(&project("ground-control")).count();
-    write(&mut m, "@liet run the tests");
+    let before = m.world().clone();
+    let effects = write(&mut m, "@liet run the tests");
+    assert_eq!(
+        effects,
+        vec![Effect::Send(Command::Post {
+            about: About::Project(ProjectId::new("ground-control")),
+            text: "@liet run the tests".into(),
+        })]
+    );
     assert_eq!(
         m.mode(),
         &gc_app::Mode::Normal,
         "sending goes back to Normal"
     );
     assert_eq!(m.draft(), "", "and empties the bar");
+    assert_eq!(
+        m.world(),
+        &before,
+        "the post shows once the backend says so"
+    );
+}
+
+#[test]
+fn a_post_comes_back_with_a_reply_and_the_open_room_stays_read() {
+    let mut m = lobby(120, 36);
     let room = project("ground-control");
-    let messages: Vec<_> = m.world().messages(&room).collect();
-    assert_eq!(messages.len(), before + 1);
-    let last = messages.last().expect("posted");
-    assert_eq!(last.content.author(), Some(&fixtures::me()));
-    assert_eq!(last.fallback_body(), "@liet run the tests");
+    select(&mut m, &room);
+    enter(&mut m);
+    let mut mock = Responder::new(fixtures::me(), &fixtures::events(now()));
+    for effect in write(&mut m, "@liet run the tests") {
+        let Effect::Send(command) = effect else {
+            panic!("expected a command, got {effect:?}");
+        };
+        for timed in mock.handle(command, now()) {
+            update(&mut m, Msg::Domain(timed.event));
+        }
+    }
+    let authors: Vec<_> = m
+        .world()
+        .messages(&room)
+        .rev()
+        .take(2)
+        .filter_map(|message| message.content.author().cloned())
+        .collect();
+    assert_eq!(authors, [MemberId::new("liet"), fixtures::me()]);
+    assert_eq!(
+        m.world().unread(&room, &fixtures::me()).count(),
+        0,
+        "what arrives in the open room is read"
+    );
+}
+
+#[test]
+fn the_clock_moves_relative_times_on() {
+    let mut m = lobby(120, 36);
+    let screen = |m: &Model| format!("{:?}", render(m, 120, 36).buffer());
+    assert!(
+        screen(&m).contains("4m"),
+        "Liet's last message, 4 minutes ago"
+    );
+    update(
+        &mut m,
+        Msg::Now(now() + jiff::SignedDuration::from_mins(60)),
+    );
+    assert!(screen(&m).contains("1h"), "an hour later");
 }
 
 #[test]

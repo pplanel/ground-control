@@ -1,0 +1,26 @@
+//! What the person at the keyboard asks the world to do.
+//!
+//! A command is a wish, not a fact: the app sends it to a backend and
+//! changes nothing itself. What actually happened comes back later as
+//! [`DomainEvent`]s, from the backend that carried the command out, so the
+//! world has one way in whether a change started here, on another Mac, or
+//! in GitHub.
+//!
+//! [`DomainEvent`]: crate::event::DomainEvent
+
+use crate::message::About;
+
+/// Something to do on behalf of the person using the app. Who that is is
+/// the backend's to know, as a chat server knows who is logged in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Command {
+    /// Say something in a room. It shows up when the backend reports it
+    /// as [`DomainEvent::Posted`](crate::event::DomainEvent::Posted), with
+    /// the id and time the backend gave it.
+    Post {
+        /// Where it goes: the project or the direct conversation.
+        about: About,
+        /// What it says; `@name` mentions are found in it.
+        text: String,
+    },
+}

@@ -71,4 +71,12 @@ impl Member {
             MemberKind::Human { .. } => None,
         }
     }
+
+    /// The agent part, to change, if this member is an agent.
+    pub fn agent_mut(&mut self) -> Option<&mut Agent> {
+        match &mut self.kind {
+            MemberKind::Agent(agent) => Some(agent),
+            MemberKind::Human { .. } => None,
+        }
+    }
 }

@@ -54,14 +54,15 @@
 //! - The variants of [`member::Presence`], [`project::CiState`],
 //!   [`message::Source`] and [`member::AgentRole`] are guesses from workmux
 //!   and GitHub, to be revised against real data.
-//! - Commands (post, approve, spawn) and the data behind the room tabs are
-//!   still missing.
+//! - [`command::Command`] only knows how to post; approving, spawning and
+//!   the data behind the room tabs are still missing.
 //! - Integrations are closed enums here ([`message::Source`]; the room tabs
 //!   to come). They should come from the adapters instead: each plugged
 //!   adapter (git, GitHub, Linear…) brings its events, tabs, commands, key
 //!   bindings and views, and an unplugged one brings none. To shape when
 //!   the backend boundary lands (HGR-223).
 
+pub mod command;
 pub mod event;
 pub mod host;
 pub mod id;
@@ -71,5 +72,6 @@ pub mod project;
 pub mod room;
 pub mod world;
 
+pub use command::Command;
 pub use event::DomainEvent;
 pub use world::World;

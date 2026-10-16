@@ -8,8 +8,9 @@
 //! prototype, and later adapters for workmux, GitHub, Linear, Claude Code
 //! transcripts and the other Macs.
 //!
-//! The backend trait arrives in milestone 7; for now [`mock`] provides the
-//! fixtures the prototype starts from.
+//! The backend trait arrives with HGR-223; for now [`mock`] provides the
+//! fixtures the prototype starts from and the [`mock::Responder`] that
+//! answers commands.
 
 pub use gc_domain as domain;
 
