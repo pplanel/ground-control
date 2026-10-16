@@ -11,6 +11,7 @@ use jiff::Timestamp;
 use ratatui::layout::Rect;
 use ratatui_textarea::TextArea;
 
+use crate::complete::Completion;
 use crate::nav::{self, Panel};
 use crate::registry::Registry;
 
@@ -57,6 +58,8 @@ pub struct Model {
     pub(crate) registry: Registry,
     /// The command bar's input.
     pub(crate) bar: TextArea<'static>,
+    /// A round of Tab completion under way in the bar.
+    pub(crate) completion: Option<Completion>,
     /// Keys of a sequence typed so far, such as the first `g` of `gg`.
     pub(crate) pending: Vec<KeyCombination>,
     /// The terminal's size.
@@ -85,6 +88,7 @@ impl Model {
             status: None,
             registry: Registry::core(),
             bar: TextArea::default(),
+            completion: None,
             pending: Vec::new(),
             terminal: Rect::default(),
             focus: Panel::default(),

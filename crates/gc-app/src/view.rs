@@ -9,6 +9,7 @@ use ratatui::widgets::Block;
 use gc_ui::command_bar::{self, CommandBar};
 use gc_ui::help::KeyHelp;
 use gc_ui::hints::HintBar;
+use gc_ui::wildmenu::Wildmenu;
 
 use crate::model::{Mode, Model, Screen, Status};
 use crate::nav::sequence_label;
@@ -64,13 +65,21 @@ fn empty(model: &Model, frame: &mut Frame, area: Rect) {
     );
 }
 
-/// The bottom line: a sequence being typed, the last message, or the hints.
+/// The bottom line: a sequence being typed, completions, the last
+/// message, or the hints.
 fn bottom_line(model: &Model, frame: &mut Frame, area: Rect) {
     let theme = &model.theme;
     let line = match &model.status {
         // vim's showcmd: the keys of a sequence typed so far.
         _ if !model.pending.is_empty() => {
             Line::styled(sequence_label(&model.pending), theme.text_strong).right_aligned()
+        }
+        // vim's wildmenu: what Tab can complete to.
+        _ if model.completion.is_some() => {
+            let round = model.completion.as_ref().expect("checked");
+            let labels: Vec<&str> = round.candidates.iter().map(|c| c.label.as_str()).collect();
+            frame.render_widget(Wildmenu::new(&labels, round.index, theme), area);
+            return;
         }
         Some(Status::Error(err)) => Line::styled(err.clone(), theme.error),
         Some(Status::Info(info)) => Line::styled(info.clone(), theme.text_subtle),

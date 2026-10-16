@@ -276,12 +276,12 @@ pub(crate) fn room_state(world: &World, room: &Room, me: &MemberId) -> Vec<State
 }
 
 /// The bar's hints: in Normal, the bindings the table marks for it; in
-/// Insert, how to send and how to leave.
+/// Insert, how to send, complete and leave.
 pub(crate) fn hints(registry: &Registry, mode: &Mode) -> Vec<Hint> {
     if *mode == Mode::Insert {
         // Insert's keys live in `update` for now; they join the keymap
         // with the action registry (HGR-223).
-        return [("enter", "send"), ("esc", "normal")]
+        return [("enter", "send"), ("tab", "complete"), ("esc", "normal")]
             .into_iter()
             .map(|(keys, label)| Hint {
                 keys: keys.into(),

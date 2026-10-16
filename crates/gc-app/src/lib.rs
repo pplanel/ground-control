@@ -16,6 +16,7 @@
 //! what a room or an agent is.
 
 mod columns;
+mod complete;
 mod lobby;
 mod model;
 pub mod nav;

@@ -602,3 +602,91 @@ fn help_lists_connector_keys_and_commands_120x36() {
     press(&mut m, "?");
     insta::assert_snapshot!(render(&m, 120, 36));
 }
+
+fn tab(model: &mut Model) {
+    update(model, Msg::Key(KeyEvent::from(KeyCode::Tab)));
+}
+
+fn shift_tab(model: &mut Model) {
+    update(
+        model,
+        Msg::Key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT)),
+    );
+}
+
+/// The fixture lobby with ground-control's room open.
+fn in_ground_control() -> Model {
+    let mut m = with_github(120, 36);
+    select(&mut m, &project("ground-control"));
+    enter(&mut m);
+    m
+}
+
+#[test]
+fn tab_completes_a_mention_to_a_member_id() {
+    let mut m = in_ground_control();
+    press(&mut m, "i@li");
+    tab(&mut m);
+    assert_eq!(m.draft(), "@liet ");
+    press(&mut m, "run it");
+    assert_eq!(m.draft(), "@liet run it", "typing goes on after it");
+}
+
+#[test]
+fn mentions_match_the_shown_name_too() {
+    let mut m = in_ground_control();
+    press(&mut m, "ihey @Coo");
+    tab(&mut m);
+    assert_eq!(m.draft(), "hey @coord-ground-control ");
+}
+
+#[test]
+fn tab_cycles_through_the_room_members_and_shift_tab_goes_back() {
+    let mut m = in_ground_control();
+    press(&mut m, "i@");
+    tab(&mut m);
+    assert_eq!(m.draft(), "@coord-ground-control ", "the room's order");
+    tab(&mut m);
+    assert_eq!(m.draft(), "@liet ");
+    tab(&mut m);
+    assert_eq!(m.draft(), "@rooms ");
+    tab(&mut m);
+    assert_eq!(m.draft(), "@coord-ground-control ", "and around");
+    shift_tab(&mut m);
+    assert_eq!(m.draft(), "@rooms ");
+}
+
+#[test]
+fn tab_completes_commands_connectors_included() {
+    let mut m = in_ground_control();
+    press(&mut m, "i/g");
+    tab(&mut m);
+    assert_eq!(m.draft(), "/gh rerun ");
+    let mut m = lobby(120, 36);
+    press(&mut m, "/q");
+    tab(&mut m);
+    assert_eq!(m.draft(), "/quit ");
+}
+
+#[test]
+fn the_lobby_completes_anyone_and_nothing_matching_changes_nothing() {
+    let mut m = lobby(120, 36);
+    press(&mut m, "i@an");
+    tab(&mut m);
+    assert_eq!(m.draft(), "@ana ");
+    press(&mut m, "@zz");
+    tab(&mut m);
+    assert_eq!(m.draft(), "@ana @zz");
+    press(&mut m, " plain");
+    tab(&mut m);
+    assert_eq!(m.draft(), "@ana @zz plain", "not a mention");
+}
+
+#[test]
+fn wildmenu_shows_the_candidates_120x36() {
+    let mut m = in_ground_control();
+    press(&mut m, "i@");
+    tab(&mut m);
+    tab(&mut m);
+    insta::assert_snapshot!(render(&m, 120, 36));
+}

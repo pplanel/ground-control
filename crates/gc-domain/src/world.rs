@@ -121,6 +121,11 @@ impl World {
         self.projects.get(id)
     }
 
+    /// All members, by id.
+    pub fn members(&self) -> impl Iterator<Item = &Member> {
+        self.members.values()
+    }
+
     /// One member.
     pub fn member(&self, id: &MemberId) -> Option<&Member> {
         self.members.get(id)

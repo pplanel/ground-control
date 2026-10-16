@@ -29,5 +29,6 @@ pub mod section;
 pub mod state;
 pub mod text;
 pub mod theme;
+pub mod wildmenu;
 
 pub use theme::Theme;
