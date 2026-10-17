@@ -156,6 +156,51 @@ fn new_session_id() -> String {
     )
 }
 
+/// The sessions named `name` in a project's transcripts directory `dir`
+/// (their last `customTitle`), newest first, by id.
+fn named_sessions(dir: &Path, name: &str) -> Vec<String> {
+    let title = format!(r#""customTitle":{}"#, serde_json::Value::from(name));
+    let mut found: Vec<(std::time::SystemTime, String)> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|x| x == "jsonl"))
+        .filter_map(|path| {
+            let text = std::fs::read_to_string(&path).ok()?;
+            let last = text.rmatch_indices(r#""customTitle":"#).next()?.0;
+            text[last..].starts_with(&title).then_some(())?;
+            let at = path.metadata().and_then(|m| m.modified()).ok()?;
+            Some((at, path.file_stem()?.to_string_lossy().into_owned()))
+        })
+        .collect();
+    found.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+    found.into_iter().map(|(_, id)| id).collect()
+}
+
+/// The session `wanted` resumes among `earlier` (newest first): `last`,
+/// or one of their ids (or the start of one). None for anything else.
+///
+/// ```
+/// use gc_backend::claude::held::resumed;
+///
+/// let earlier = ["b2206064-aaaa".to_string(), "24c8d94a-bbbb".to_string()];
+/// assert_eq!(resumed("last", &earlier), Some("b2206064-aaaa".into()));
+/// assert_eq!(resumed("24c8d94a", &earlier), Some("24c8d94a-bbbb".into()));
+/// assert_eq!(resumed("9735fabf", &earlier), None);
+/// assert_eq!(resumed("last", &[]), None);
+/// ```
+pub fn resumed(wanted: &str, earlier: &[String]) -> Option<String> {
+    if wanted == "last" {
+        return earlier.first().cloned();
+    }
+    let mut matching = earlier
+        .iter()
+        .filter(|id| id.starts_with(wanted) && wanted.len() >= 8);
+    let id = matching.next()?;
+    matching.next().is_none().then(|| id.clone())
+}
+
 /// The session id a held session's command gives it (`--session-id`, or
 /// `--resume`), if any.
 ///
@@ -756,9 +801,37 @@ impl Held {
         };
         let mut command = command(answers);
         command[0].clone_from(&self.program);
-        // Its id, chosen here: Ground Control knows the session's
-        // transcript and listing as its own from the start.
-        command.extend(["--session-id".into(), new_session_id()]);
+        // Its id: chosen here, so Ground Control knows the session's
+        // transcript and listing as its own from the start; or, resumed,
+        // the one asked for, if it is one of this name's here.
+        let wanted = answers.get("resume").map(|r| r.trim()).unwrap_or_default();
+        if wanted.is_empty() {
+            command.extend(["--session-id".into(), new_session_id()]);
+        } else {
+            let config = self.config.clone().or_else(|| {
+                std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".claude"))
+            });
+            let earlier = config
+                .map(|config| {
+                    named_sessions(
+                        &crate::claude::transcripts::transcripts(&config, &cwd),
+                        &name,
+                    )
+                })
+                .unwrap_or_default();
+            let id = resumed(wanted, &earlier).ok_or_else(|| {
+                holder::Error::Pty(format!(
+                    "no earlier session of {name} here is {wanted:?} (earlier: {})",
+                    earlier
+                        .iter()
+                        .take(5)
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ))
+            })?;
+            command.extend(["--resume".into(), id]);
+        }
         let spec = Spec {
             name: name.clone(),
             command,
@@ -1872,5 +1945,24 @@ mod tests {
         assert!(!end(None), "no answer: nothing happens");
         assert!(!end(Some("no")), "no: nothing happens");
         assert!(end(Some("yes")), "yes: it tries, and says so");
+    }
+
+    #[test]
+    fn earlier_sessions_are_found_by_their_last_name() {
+        let dir = std::env::temp_dir().join(format!("gc-named-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let title = |t: &str| format!(r#"{{"type":"custom-title","customTitle":"{t}"}}"#);
+        std::fs::write(dir.join("old.jsonl"), title("liet")).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(
+            dir.join("renamed.jsonl"),
+            format!("{}\n{}", title("liet"), title("liet (2)")),
+        )
+        .unwrap();
+        std::fs::write(dir.join("other.jsonl"), title("duncan")).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(dir.join("new.jsonl"), title("liet")).unwrap();
+        assert_eq!(named_sessions(&dir, "liet"), ["new", "old"]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

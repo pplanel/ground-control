@@ -84,6 +84,12 @@ impl Actions for ClaudeAction {
                         "",
                         false,
                     ),
+                    Field::text(
+                        "resume",
+                        "Resume (empty: new; last, or an id: an earlier session of that name)",
+                        "",
+                        false,
+                    ),
                 ]),
             // Asked first, `no` by default: a key off from `g a c`, and the
             // session's context goes with it.
