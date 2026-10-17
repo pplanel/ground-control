@@ -496,3 +496,56 @@ fn a_draft_shows_the_latest_text_and_goes_when_done() {
             .is_none()
     );
 }
+
+#[test]
+fn an_agent_known_by_name_gives_its_place_to_a_session_of_it() {
+    let agent = |id: &str, name: &str, host: &str| DomainEvent::MemberUpserted {
+        member: Member {
+            id: MemberId::new(id),
+            name: name.into(),
+            kind: MemberKind::Agent(Agent {
+                host: HostId::new(host),
+                role: AgentRole::HostAgent,
+                presence: Presence::Idle,
+                provider: None,
+            }),
+        },
+        at: at(0),
+    };
+    let join = |id: &str| DomainEvent::Joined {
+        project: gc(),
+        member: MemberId::new(id),
+    };
+    let ids = |w: &World| -> Vec<String> {
+        let mut ids: Vec<String> = w.members_of(&gc()).map(|m| m.id.to_string()).collect();
+        ids.sort();
+        ids
+    };
+    let mut w = world([
+        agent("liet", "Liet", "arrakis"),
+        agent("duncan", "Duncan", "caladan"),
+        join("liet"),
+        join("duncan"),
+    ]);
+    assert_eq!(
+        ids(&w),
+        ["duncan", "liet"],
+        "by name, while no session is here"
+    );
+
+    w.apply(agent("claude:liet", "liet", "arrakis"));
+    w.apply(join("claude:liet"));
+    assert_eq!(
+        ids(&w),
+        ["claude:liet", "duncan"],
+        "the session takes Liet's place"
+    );
+
+    w.apply(agent("claude:duncan", "duncan", "arrakis"));
+    w.apply(join("claude:duncan"));
+    assert_eq!(
+        ids(&w),
+        ["claude:duncan", "claude:liet", "duncan"],
+        "another host's agent of that name is another agent"
+    );
+}

@@ -33,7 +33,7 @@ use crate::host::Host;
 use crate::id::{
     HostId, MemberId, MessageId, PermissionId, ProjectId, QuestionId, SignalId, TabId,
 };
-use crate::member::{Member, Presence};
+use crate::member::{Member, MemberKind, Presence};
 use crate::message::{About, Content, Decision, Message, PermissionRequest, PermissionState};
 use crate::project::Project;
 use crate::room::{DirectId, Room};
@@ -356,13 +356,26 @@ impl World {
         self.shown_members.get(id)
     }
 
-    /// The members who joined `project`, known ones only.
+    /// The members who joined `project`, known ones only. An agent known
+    /// only by its name (`liet`, as a mesh reports it) gives its place to
+    /// a session of it here: an agent of the same name on the same host,
+    /// under another id (`claude:liet`). It's the same agent, shown once.
     pub fn members_of(&self, project: &ProjectId) -> impl Iterator<Item = &Member> {
-        self.joined
+        let here: Vec<&Member> = self
+            .joined
             .get(project)
             .into_iter()
             .flatten()
             .filter_map(|id| self.shown_members.get(id))
+            .collect();
+        let sessions: Vec<(String, HostId)> = here
+            .iter()
+            .filter(|m| m.here() && !is_by_name(m))
+            .filter_map(|m| agent_of(m))
+            .collect();
+        here.into_iter().filter(move |m| {
+            !(is_by_name(m) && agent_of(m).is_some_and(|agent| sessions.contains(&agent)))
+        })
     }
 
     /// Every message, in id order; `rev` walks back from the newest.
@@ -441,5 +454,18 @@ impl FromIterator<DomainEvent> for World {
         let mut world = Self::default();
         world.extend(events);
         world
+    }
+}
+
+/// Whether `member` is known by its name alone: its id is its name.
+fn is_by_name(member: &Member) -> bool {
+    member.id.to_string() == member.name.to_lowercase()
+}
+
+/// An agent's name, in lowercase, and host; none for a person.
+fn agent_of(member: &Member) -> Option<(String, HostId)> {
+    match &member.kind {
+        MemberKind::Agent(agent) => Some((member.name.to_lowercase(), agent.host.clone())),
+        MemberKind::Human { .. } => None,
     }
 }
