@@ -128,6 +128,52 @@ fn base_command() -> Vec<String> {
     .to_vec()
 }
 
+/// A new session id: a random UUID (version 4), from the standard
+/// library's randomly keyed hasher, as Claude Code's `--session-id` takes.
+fn new_session_id() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let half = |n: u64| {
+        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+        h.write_u64(n ^ u64::from(std::process::id()));
+        h.write_u128(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos(),
+        );
+        h.finish()
+    };
+    let bits = (u128::from(half(1)) << 64 | u128::from(half(2))) & !(0xf000 << 64) & !(0xc << 60);
+    let bits = bits | (0x4000 << 64) | (0x8 << 60);
+    let hex = format!("{bits:032x}");
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..]
+    )
+}
+
+/// The session id a held session's command gives it (`--session-id`, or
+/// `--resume`), if any.
+///
+/// ```
+/// use gc_backend::claude::held::session_id;
+///
+/// let command = |args: &[&str]| args.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+/// assert_eq!(session_id(&command(&["claude", "-p", "--session-id", "9735fabf"])), Some("9735fabf".into()));
+/// assert_eq!(session_id(&command(&["claude", "--resume", "b2206064"])), Some("b2206064".into()));
+/// assert_eq!(session_id(&command(&["claude", "-p"])), None);
+/// ```
+pub fn session_id(command: &[String]) -> Option<String> {
+    command
+        .windows(2)
+        .find(|pair| pair[0] == "--session-id" || pair[0] == "--resume")
+        .map(|pair| pair[1].clone())
+}
+
 /// Whether a holder holds a Claude Code session of ours: `claude`, or a
 /// wrapper named after it (`claude-personal`), run in stream-json.
 fn is_session(info: &gc_term::protocol::Info) -> bool {
@@ -575,6 +621,8 @@ fn texts(blocks: &[ContentBlock]) -> String {
 /// A session being followed.
 struct Session {
     project: Option<ProjectId>,
+    /// Claude Code's id for it, from its command.
+    id: Option<String>,
     /// Lines for it.
     input: mpsc::UnboundedSender<String>,
     /// What you wrote to it that it hasn't echoed yet.
@@ -708,6 +756,9 @@ impl Held {
         };
         let mut command = command(answers);
         command[0].clone_from(&self.program);
+        // Its id, chosen here: Ground Control knows the session's
+        // transcript and listing as its own from the start.
+        command.extend(["--session-id".into(), new_session_id()]);
         let spec = Spec {
             name: name.clone(),
             command,
@@ -895,6 +946,17 @@ impl Held {
         &self.me
     }
 
+    /// Whether the Claude Code session `id` is one of these: its terminal
+    /// listing and its transcript are then this session's, not another's.
+    pub fn holds(&self, id: &str) -> bool {
+        self.shared
+            .lock()
+            .unwrap()
+            .sessions
+            .values()
+            .any(|s| s.id.as_deref() == Some(id))
+    }
+
     /// Whether `project` has a session here.
     pub fn has_session(&self, project: &ProjectId) -> bool {
         let shared = self.shared.lock().unwrap();
@@ -974,6 +1036,7 @@ impl Held {
             info.name.clone(),
             Session {
                 project: project.clone(),
+                id: session_id(&info.command),
                 input,
                 posted: posted.clone(),
             },
@@ -1288,6 +1351,7 @@ mod tests {
             "claude-ground-control-1".into(),
             Session {
                 project: Some(project.clone()),
+                id: None,
                 input,
                 posted: Posted::default(),
             },
@@ -1374,6 +1438,7 @@ mod tests {
             "claude-ground-control-1".into(),
             Session {
                 project: Some(project.clone()),
+                id: None,
                 input,
                 posted: posted.clone(),
             },
@@ -1480,6 +1545,7 @@ mod tests {
             "claude-ground-control-1".into(),
             Session {
                 project: Some(project.clone()),
+                id: None,
                 input,
                 posted: Posted::default(),
             },
@@ -1672,6 +1738,7 @@ mod tests {
             "claude-ground-control-1".into(),
             Session {
                 project: Some(project.clone()),
+                id: None,
                 input,
                 posted: Posted::default(),
             },
@@ -1739,5 +1806,71 @@ mod tests {
         assert!(told(reply).is_empty());
         assert_eq!(told(end), [Presence::Idle]);
         assert!(told(end).is_empty(), "idle already");
+    }
+
+    #[test]
+    fn a_held_session_is_known_by_its_id() {
+        let held = Held::new(
+            "/nowhere",
+            HostId::new("arrakis"),
+            [],
+            MemberId::new("pedro"),
+        );
+        let (input, _lines) = mpsc::unbounded_channel();
+        held.shared.lock().unwrap().sessions.insert(
+            "liet".into(),
+            Session {
+                project: None,
+                id: Some("9735fabf".into()),
+                input,
+                posted: Posted::default(),
+            },
+        );
+        assert!(held.holds("9735fabf"));
+        assert!(!held.holds("b2206064"));
+    }
+
+    #[test]
+    fn new_session_ids_are_uuids_and_differ() {
+        let (a, b) = (new_session_id(), new_session_id());
+        assert_ne!(a, b);
+        let parts: Vec<usize> = a.split('-').map(str::len).collect();
+        assert_eq!(parts, [8, 4, 4, 4, 12]);
+        assert_eq!(&a[14..15], "4", "version 4: {a}");
+        assert!("89ab".contains(&a[19..20]), "variant: {a}");
+    }
+
+    #[test]
+    fn a_session_ends_only_once_you_say_yes() {
+        use crate::claude::{Claude, ClaudeAction};
+        use crate::connector::Connector as _;
+        use gc_domain::action::Context;
+
+        let held = Held::new(
+            "/nonexistent",
+            HostId::new("arrakis"),
+            [],
+            MemberId::new("pedro"),
+        );
+        let mut claude = Claude::new("/nonexistent", held, None, None);
+        let (out, mut emits) = Outbox::channel(8);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let mut end = |answer: Option<&str>| {
+            let context = Context {
+                project: Some(ProjectId::new("ground-control")),
+                answers: answer
+                    .map(|a| ("end".to_string(), a.to_string()))
+                    .into_iter()
+                    .collect(),
+                ..Context::default()
+            };
+            runtime.block_on(claude.invoke(ClaudeAction::End, context, &out));
+            emits.try_recv().is_ok()
+        };
+        assert!(!end(None), "no answer: nothing happens");
+        assert!(!end(Some("no")), "no: nothing happens");
+        assert!(end(Some("yes")), "yes: it tries, and says so");
     }
 }

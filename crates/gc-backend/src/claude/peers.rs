@@ -29,6 +29,7 @@ use gc_domain::message::About;
 use serde::Deserialize;
 use serde_json::json;
 
+use crate::claude::Held;
 use crate::connector::{Emit, Outbox};
 use crate::hooks;
 
@@ -139,6 +140,8 @@ pub struct Peers {
     /// Who messages come from, as the sessions see it.
     from: String,
     known: Arc<Mutex<HashMap<MemberId, Known>>>,
+    /// Sessions Ground Control holds: listed too, but not peers.
+    held: Option<Held>,
 }
 
 impl Peers {
@@ -157,6 +160,7 @@ impl Peers {
             projects: projects.into_iter().collect(),
             from: from.into(),
             known: Arc::default(),
+            held: None,
         }
     }
 
@@ -167,6 +171,13 @@ impl Peers {
             .filter(|(_, path)| cwd.starts_with(path))
             .max_by_key(|(_, path)| path.as_os_str().len())
             .map(|(project, _)| project.clone())
+    }
+
+    /// The same, leaving out the sessions `held` holds: they hear what is
+    /// written on their input, and are members as held sessions.
+    pub fn without(mut self, held: Held) -> Self {
+        self.held = Some(held);
+        self
     }
 
     /// Lists the sessions now.
@@ -221,7 +232,13 @@ impl Peers {
                 for session in peers.list().await {
                     // Background sessions Ground Control didn't start are
                     // someone's batch work; the terminals are the agents.
-                    if session.kind != "interactive" || inbox(session.pid).is_none() {
+                    if session.kind != "interactive"
+                        || inbox(session.pid).is_none()
+                        || peers
+                            .held
+                            .as_ref()
+                            .is_some_and(|h| h.holds(&session.session))
+                    {
                         continue;
                     }
                     let id = MemberId::new(hooks::member_id("claude", &session.session));

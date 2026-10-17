@@ -25,6 +25,7 @@ use gc_domain::message::{About, Chat, Content};
 use jiff::Timestamp;
 use serde::Deserialize;
 
+use crate::claude::Held;
 use crate::connector::{Connector, Emit, NoActions, NoSignals, NoTabs, Outbox};
 use crate::hooks;
 
@@ -47,6 +48,8 @@ pub struct ClaudeSessions {
     projects: Vec<(ProjectId, PathBuf)>,
     me: MemberId,
     agent: Member,
+    /// Sessions Ground Control holds: their transcripts are theirs to tell.
+    held: Option<Held>,
 }
 
 impl ClaudeSessions {
@@ -70,11 +73,19 @@ impl ClaudeSessions {
                 kind: MemberKind::Agent(Agent {
                     host,
                     role: AgentRole::HostAgent,
-                    presence: Presence::Working,
+                    presence: Presence::Idle,
                     provider: Some(Provider::Claude),
                 }),
             },
+            held: None,
         }
+    }
+
+    /// The same, leaving out the sessions `held` holds: what they say is
+    /// told by the held session itself.
+    pub fn without(mut self, held: Held) -> Self {
+        self.held = Some(held);
+        self
     }
 }
 
@@ -117,11 +128,16 @@ fn title(text: &str) -> Option<String> {
 }
 
 /// The newest transcript in `dir`, if any.
-fn newest(dir: &Path) -> Option<PathBuf> {
+fn newest(dir: &Path, skip: impl Fn(&str) -> bool) -> Option<PathBuf> {
     std::fs::read_dir(dir)
         .ok()?
         .filter_map(Result::ok)
         .filter(|e| e.path().extension().is_some_and(|x| x == "jsonl"))
+        .filter(|e| {
+            !e.path()
+                .file_stem()
+                .is_some_and(|stem| skip(&stem.to_string_lossy()))
+        })
         .max_by_key(|e| e.metadata().and_then(|m| m.modified()).ok())
         .map(|e| e.path())
 }
@@ -248,6 +264,7 @@ impl Connector for ClaudeSessions {
         let projects = self.projects.clone();
         let me = self.me.clone();
         let agent = self.agent.clone();
+        let held = self.held.clone();
         async move {
             let mut posted: HashSet<String> = HashSet::new();
             let mut sizes: Vec<u64> = vec![0; projects.len()];
@@ -255,9 +272,13 @@ impl Connector for ClaudeSessions {
             // same id, and its name (`claude --name`) when it has one.
             let mut named: HashMap<MemberId, String> = HashMap::new();
             let mut joined: HashSet<(usize, MemberId)> = HashSet::new();
+            // The session each project follows now: a newer one (a new
+            // session, `/clear`) takes its place, and the old one leaves.
+            let mut following: Vec<Option<MemberId>> = vec![None; projects.len()];
             loop {
                 for (i, (project, path)) in projects.iter().enumerate() {
-                    let Some(file) = newest(&transcripts(&config, path)) else {
+                    let held = |session: &str| held.as_ref().is_some_and(|h| h.holds(session));
+                    let Some(file) = newest(&transcripts(&config, path), held) else {
                         continue;
                     };
                     let first = sizes[i] == 0;
@@ -282,6 +303,21 @@ impl Connector for ClaudeSessions {
                         .map(|s| s.to_string_lossy().into_owned())
                         .unwrap_or_default();
                     let id = MemberId::new(hooks::member_id("claude", &session));
+                    if let Some(old) = following[i].replace(id.clone())
+                        && old != id
+                    {
+                        joined.remove(&(i, old.clone()));
+                        if !following.contains(&Some(old.clone())) {
+                            // Coming back, it's upserted and joined again.
+                            named.remove(&old);
+                            out.emit(Emit::Event(DomainEvent::PresenceChanged {
+                                member: old,
+                                presence: Presence::Gone,
+                                at: Timestamp::now(),
+                            }))
+                            .await;
+                        }
+                    }
                     let name = title(&text).unwrap_or_else(|| agent.name.clone());
                     if named.get(&id) != Some(&name) {
                         named.insert(id.clone(), name.clone());
@@ -370,5 +406,21 @@ mod tests {
         let text = &said(&line)[0].text;
         assert_eq!(text.chars().count(), LONGEST + 1);
         assert!(text.ends_with('…'));
+    }
+
+    #[test]
+    fn a_held_sessions_transcript_is_not_followed() {
+        let dir = std::env::temp_dir().join(format!("gc-newest-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("terminal.jsonl"), "").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(dir.join("held.jsonl"), "").unwrap();
+        assert_eq!(newest(&dir, |_| false), Some(dir.join("held.jsonl")));
+        assert_eq!(
+            newest(&dir, |session| session == "held"),
+            Some(dir.join("terminal.jsonl")),
+            "the newest one is held: the terminal's is followed"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -85,9 +85,16 @@ impl Actions for ClaudeAction {
                         false,
                     ),
                 ]),
+            // Asked first, `no` by default: a key off from `g a c`, and the
+            // session's context goes with it.
             Self::End => Spec::new("end a Claude session here", Scope::Project)
                 .command("claude end")
-                .keys("g a shift-c"),
+                .keys("g a shift-c")
+                .form(vec![Field::choice(
+                    "end",
+                    "End the session?",
+                    &["no", "yes"],
+                )]),
             // `g a s` is GitHub's Secrets tab.
             Self::Stop => Spec::new("interrupt a Claude session here", Scope::Project)
                 .command("claude stop")
@@ -126,6 +133,8 @@ impl Claude {
         hook: Option<AgentPermissions>,
         transcripts: Option<ClaudeSessions>,
     ) -> Self {
+        // Its own sessions are told by the held side alone.
+        let transcripts = transcripts.map(|t| t.without(held.clone()));
         Self {
             binary: binary.into(),
             held,
@@ -138,7 +147,7 @@ impl Claude {
     /// The same, also reaching the sessions in `peers` (Claude Code
     /// sessions it doesn't hold) through their inboxes.
     pub fn with_peers(mut self, peers: Peers) -> Self {
-        self.peers = Some(peers);
+        self.peers = Some(peers.without(self.held.clone()));
         self
     }
 }
@@ -196,6 +205,9 @@ impl Connector for Claude {
                     return;
                 };
                 let about = About::Project(project.clone());
+                if context.answers.get("end").map(String::as_str) != Some("yes") {
+                    return;
+                }
                 match self.held.end(&project, &context.args).await {
                     Some(name) => note(out, about, format!("ending {name}"), Level::Info).await,
                     None => {
