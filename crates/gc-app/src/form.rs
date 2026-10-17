@@ -9,7 +9,7 @@
 use gc_domain::Command;
 use gc_domain::action::Context;
 use gc_domain::form::{Answers, Field, FieldKind, FormSpec, Question};
-use gc_domain::id::{ActionId, PermissionId, ProjectId, QuestionId};
+use gc_domain::id::{ActionId, MemberId, PermissionId, ProjectId, QuestionId};
 use gc_domain::message::{Decision, PermissionRequest};
 use gc_ui::form::{FormRow, FormValue};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -38,6 +38,8 @@ enum Target {
         action: ActionId,
         project: Option<ProjectId>,
         args: String,
+        /// The member it acts on, for a member's action.
+        member: Option<MemberId>,
     },
     /// A question a connector asked while it works.
     Question { id: QuestionId, connector: String },
@@ -64,11 +66,13 @@ impl OpenForm {
         spec: FormSpec,
         project: Option<ProjectId>,
         args: String,
+        member: Option<MemberId>,
     ) -> Self {
         let target = Target::Action {
             action,
             project,
             args,
+            member,
         };
         Self::open(target, summary, spec)
     }
@@ -210,12 +214,14 @@ pub(crate) fn key(open: &mut Option<OpenForm>, key: KeyEvent) -> Option<Outcome>
                         action,
                         project,
                         args,
+                        member,
                     } => Command::Invoke {
                         action,
                         context: Context {
                             project,
                             args,
                             answers,
+                            member,
                         },
                     },
                     Target::Question { id, connector } => Command::Answer {

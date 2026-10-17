@@ -137,6 +137,7 @@ fn invoke(id: &str, project: Option<&str>) -> Command {
             project: project.map(ProjectId::new),
             args: String::new(),
             answers: Default::default(),
+            member: None,
         },
     }
 }
@@ -519,6 +520,7 @@ async fn a_workflow_runs_with_the_forms_answers() {
             project: Some(ProjectId::new("airshell")),
             args: String::new(),
             answers,
+            member: None,
         },
     });
     assert_eq!(
@@ -550,6 +552,7 @@ async fn a_real_release_asks_to_deploy_and_the_answer_goes_back_to_github_only()
             project: Some(ProjectId::new("airshell")),
             args: String::new(),
             answers,
+            member: None,
         },
     });
     let asked: Vec<String> = record(&mut seen, start)

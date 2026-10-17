@@ -567,6 +567,7 @@ fn rerun_on(project: &str) -> Vec<Effect> {
             project: Some(ProjectId::new(project)),
             args: String::new(),
             answers: Default::default(),
+            member: None,
         },
     })]
 }
@@ -1415,4 +1416,31 @@ fn the_reader_scrolls_with_j_k_and_ctrl_d_and_q_closes_it() {
     press(&mut m, "q");
     assert_eq!(m.reading(), None, "q closes it too");
     assert_eq!(m.screen(), &Screen::Room(project("ground-control")));
+}
+
+#[test]
+fn ending_a_session_needs_the_agent_selected_in_the_members_bar() {
+    use gc_backend::claude::{Claude, Held};
+    use gc_backend::domain::id::HostId;
+
+    let mut m = lobby(120, 36);
+    let held = Held::new(
+        "/nowhere",
+        HostId::new("arrakis"),
+        [],
+        MemberId::new("pedro"),
+    );
+    plug(&mut m, describe(&Claude::new("/nowhere", held, None, None)));
+    select(&mut m, &project("claude-mesh"));
+    enter(&mut m);
+    assert_eq!(
+        write(&mut m, "/claude end"),
+        vec![],
+        "from the chat, nothing ends"
+    );
+    assert!(
+        matches!(m.status(), Some(gc_app::Status::Info(s)) if s.contains("select it in the members bar")),
+        "{:?}",
+        m.status()
+    );
 }

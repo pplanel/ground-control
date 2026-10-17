@@ -8,7 +8,7 @@
 //! connector with the [`Context`] it runs in.
 
 use crate::form::{Answers, FormSpec};
-use crate::id::{ActionId, ProjectId};
+use crate::id::{ActionId, MemberId, ProjectId};
 
 /// An action as a connector offers it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,6 +40,10 @@ pub enum Scope {
     /// A project: the open project room, or the project selected in the
     /// lobby.
     Project,
+    /// A member: the one selected in the members bar, and only there. An
+    /// action on one agent, such as ending its session, never reaches
+    /// another from elsewhere in the workspace.
+    Member,
 }
 
 /// Where an action runs: what was open or selected, and what was typed
@@ -52,6 +56,9 @@ pub struct Context {
     pub args: String,
     /// The answers to the action's form, if it has one.
     pub answers: Answers,
+    /// The member selected in the members bar, for a [`Scope::Member`]
+    /// action.
+    pub member: Option<MemberId>,
 }
 
 /// What a plugged connector can do beyond its actions, for the app to

@@ -230,6 +230,17 @@ fn invoke(
         )));
         return vec![];
     }
+    // A member's action is for the agent selected in the members bar, and
+    // only from there: never one reached from elsewhere.
+    let member = (model.focus() == Panel::Members)
+        .then(|| model.selected_member.clone())
+        .flatten();
+    if scope == Scope::Member && member.is_none() {
+        model.status = Some(Status::Info(format!(
+            "{action} acts on an agent: select it in the members bar"
+        )));
+        return vec![];
+    }
     if let Some(form) = form {
         // It asks first; Enter in the form sends it.
         let summary = model
@@ -239,7 +250,7 @@ fn invoke(
             .unwrap_or_default();
         model.mode = Mode::Normal;
         model.close_overlays();
-        model.form = Some(OpenForm::new(action, summary, form, project, args));
+        model.form = Some(OpenForm::new(action, summary, form, project, args, member));
         return vec![];
     }
     vec![Effect::Send(Command::Invoke {
@@ -247,6 +258,7 @@ fn invoke(
         context: Context {
             project,
             args,
+            member,
             ..Context::default()
         },
     })]

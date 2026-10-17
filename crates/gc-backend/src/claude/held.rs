@@ -954,11 +954,14 @@ impl Held {
             .or_else(|| (here.len() == 1).then(|| here[0].clone()))
     }
 
-    /// Ends a session in `project` (see `Held::pick` for which): its
-    /// holder closes its input, so Claude finishes and records the turn.
-    /// Its name, if there was one to end.
-    pub async fn end(&self, project: &ProjectId, name: &str) -> Option<String> {
-        let name = self.pick(project, name)?;
+    /// Ends the session of `member` (`claude:<name>`), if it is one of
+    /// these: its holder closes its input, so Claude finishes and records
+    /// the turn. Its name, if there was one to end.
+    pub async fn end(&self, member: &MemberId) -> Option<String> {
+        let name = member.to_string().strip_prefix("claude:")?.to_string();
+        if !self.shared.lock().unwrap().sessions.contains_key(&name) {
+            return None;
+        }
         let (_, mut link) = client::connect(&self.dir, &name).await.ok()?;
         link.send(&ToHolder::Kill).await.ok()?;
         Some(name)
@@ -1937,6 +1940,7 @@ mod tests {
                     .map(|a| ("end".to_string(), a.to_string()))
                     .into_iter()
                     .collect(),
+                member: Some(MemberId::new("claude:liet")),
                 ..Context::default()
             };
             runtime.block_on(claude.invoke(ClaudeAction::End, context, &out));
@@ -1945,6 +1949,19 @@ mod tests {
         assert!(!end(None), "no answer: nothing happens");
         assert!(!end(Some("no")), "no: nothing happens");
         assert!(end(Some("yes")), "yes: it tries, and says so");
+        let (out2, mut emits2) = Outbox::channel(8);
+        let context = Context {
+            project: Some(ProjectId::new("ground-control")),
+            answers: [("end".to_string(), "yes".to_string())]
+                .into_iter()
+                .collect(),
+            ..Context::default()
+        };
+        runtime.block_on(claude.invoke(ClaudeAction::End, context, &out2));
+        assert!(
+            emits2.try_recv().is_err(),
+            "no agent selected: nothing ends"
+        );
     }
 
     #[test]

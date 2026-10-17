@@ -93,7 +93,8 @@ impl Actions for ClaudeAction {
                 ]),
             // Asked first, `no` by default: a key off from `g a c`, and the
             // session's context goes with it.
-            Self::End => Spec::new("end a Claude session here", Scope::Project)
+            // The agent selected in the members bar, and only it.
+            Self::End => Spec::new("end this Claude session", Scope::Member)
                 .command("claude end")
                 .keys("g a shift-c")
                 .form(vec![Field::choice(
@@ -207,20 +208,20 @@ impl Connector for Claude {
                 }
             }
             ClaudeAction::End => {
-                let Some(project) = context.project else {
+                let (Some(project), Some(member)) = (context.project, context.member) else {
                     return;
                 };
-                let about = About::Project(project.clone());
+                let about = About::Project(project);
                 if context.answers.get("end").map(String::as_str) != Some("yes") {
                     return;
                 }
-                match self.held.end(&project, &context.args).await {
+                match self.held.end(&member).await {
                     Some(name) => note(out, about, format!("ending {name}"), Level::Info).await,
                     None => {
                         note(
                             out,
                             about,
-                            "no Claude session here to end".into(),
+                            format!("{member} isn't a session held here: end it where it runs"),
                             Level::Info,
                         )
                         .await;
