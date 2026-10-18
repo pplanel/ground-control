@@ -151,6 +151,10 @@ pub enum PermissionState {
 pub enum Decision {
     /// Allow it.
     Approve,
+    /// Allow it, and don't ask again: the agent keeps the rule its
+    /// request suggested (such as `Bash(cargo test:*)`), or, with none,
+    /// allows the tool for the rest of its session.
+    Always,
     /// Refuse it.
     Deny,
 }
@@ -159,7 +163,7 @@ impl Decision {
     /// The state a request ends in after this decision.
     pub fn outcome(self) -> PermissionState {
         match self {
-            Self::Approve => PermissionState::Approved,
+            Self::Approve | Self::Always => PermissionState::Approved,
             Self::Deny => PermissionState::Denied,
         }
     }

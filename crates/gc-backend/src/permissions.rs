@@ -59,8 +59,37 @@ pub struct Request {
 pub enum Reply {
     /// The tool may run.
     Allow,
+    /// It may, and the agent shouldn't ask again (see [`always`]).
+    Always,
     /// It may not.
     Deny,
+}
+
+/// The rules an agent keeps when allowed `tool` always: those Claude Code
+/// `suggested` with its request, such as `Bash(cargo test:*)` for this
+/// project; with none, the whole tool, for the rest of the session only.
+///
+/// ```
+/// use gc_backend::permissions::always;
+/// use serde_json::json;
+///
+/// let suggested = json!([{"type": "addRules", "rules": [{"toolName": "Bash", "ruleContent": "cargo test:*"}], "behavior": "allow", "destination": "localSettings"}]);
+/// assert_eq!(always("Bash", &suggested), suggested);
+/// assert_eq!(
+///     always("Write", &json!([])),
+///     json!([{"type": "addRules", "rules": [{"toolName": "Write"}], "behavior": "allow", "destination": "session"}])
+/// );
+/// ```
+pub fn always(tool: &str, suggested: &serde_json::Value) -> serde_json::Value {
+    match suggested.as_array() {
+        Some(rules) if !rules.is_empty() => suggested.clone(),
+        _ => serde_json::json!([{
+            "type": "addRules",
+            "rules": [{"toolName": tool}],
+            "behavior": "allow",
+            "destination": "session",
+        }]),
+    }
 }
 
 /// What Claude Code's `PermissionRequest` hook input carries, as a
@@ -154,10 +183,20 @@ pub fn ask(socket: &Path, request: &Request, wait: Duration) -> Option<Reply> {
     serde_json::from_str(answer.trim()).ok()
 }
 
-/// What Claude Code reads from a `PermissionRequest` hook that decided.
-pub fn claude_output(reply: Reply) -> String {
+/// What Claude Code reads from a `PermissionRequest` hook that decided;
+/// `input` is what the hook was given, whose suggested rules an
+/// [`Reply::Always`] keeps.
+pub fn claude_output(reply: Reply, input: &str) -> String {
     let decision = match reply {
         Reply::Allow => serde_json::json!({ "behavior": "allow" }),
+        Reply::Always => {
+            let given: serde_json::Value = serde_json::from_str(input).unwrap_or_default();
+            let tool = given["tool_name"].as_str().unwrap_or_default();
+            serde_json::json!({
+                "behavior": "allow",
+                "updatedPermissions": always(tool, &given["permission_suggestions"]),
+            })
+        }
         Reply::Deny => {
             serde_json::json!({ "behavior": "deny", "message": "Denied in Ground Control" })
         }
@@ -274,6 +313,7 @@ impl Connector for AgentPermissions {
                             let Ok(decision) = decision else { return };
                             let reply = match decision {
                                 Decision::Approve => Reply::Allow,
+                                Decision::Always => Reply::Always,
                                 Decision::Deny => Reply::Deny,
                             };
                             let line = serde_json::to_string(&reply).unwrap_or_default() + "\n";
@@ -343,10 +383,23 @@ mod tests {
     #[test]
     fn claude_reads_allow_and_deny() {
         assert_eq!(
-            claude_output(Reply::Allow),
+            claude_output(Reply::Allow, ""),
             r#"{"hookSpecificOutput":{"decision":{"behavior":"allow"},"hookEventName":"PermissionRequest"}}"#
         );
-        assert!(claude_output(Reply::Deny).contains(r#""behavior":"deny""#));
+        assert!(claude_output(Reply::Deny, "").contains(r#""behavior":"deny""#));
+    }
+
+    #[test]
+    fn always_keeps_the_rules_the_request_suggested() {
+        let input = r#"{"tool_name":"Bash","permission_suggestions":[{"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"cargo test:*"}],"behavior":"allow","destination":"localSettings"}]}"#;
+        let output: serde_json::Value =
+            serde_json::from_str(&claude_output(Reply::Always, input)).unwrap();
+        let decision = &output["hookSpecificOutput"]["decision"];
+        assert_eq!(decision["behavior"], "allow");
+        assert_eq!(
+            decision["updatedPermissions"][0]["rules"][0]["ruleContent"],
+            "cargo test:*"
+        );
     }
 
     #[test]

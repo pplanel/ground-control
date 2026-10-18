@@ -102,7 +102,7 @@ impl Agents for MockMesh {
             return;
         };
         let (presence, text) = match decision {
-            Decision::Approve => (
+            Decision::Approve | Decision::Always => (
                 Presence::Working,
                 format!("Thanks, going ahead: {}.", request.what),
             ),

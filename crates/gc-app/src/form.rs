@@ -43,12 +43,12 @@ enum Target {
     },
     /// A question a connector asked while it works.
     Question { id: QuestionId, connector: String },
-    /// An agent's permission request: yes, no, or details first.
+    /// An agent's permission request: yes, always, no, or details first.
     Permission { id: PermissionId },
 }
 
 /// The answers a permission popup offers, in order.
-const PERMISSION: [&str; 3] = ["yes", "no", "details"];
+const PERMISSION: [&str; 4] = ["yes", "always", "no", "details"];
 
 /// One field's answer so far.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -101,7 +101,9 @@ impl OpenForm {
     /// The keys line the popup shows.
     pub(crate) fn keys(&self) -> &'static str {
         match self.target {
-            Target::Permission { .. } => "y yes · n no · d details in the room · esc later",
+            Target::Permission { .. } => {
+                "y yes · a always · n no · d details in the room · esc later"
+            }
             _ => "tab next · ←→ pick · space flip · enter run · esc cancel",
         }
     }
@@ -193,6 +195,9 @@ pub(crate) fn key(open: &mut Option<OpenForm>, key: KeyEvent) -> Option<Outcome>
         match (key.code, chosen) {
             (KeyCode::Char('y'), _) | (KeyCode::Enter, Some("yes")) => {
                 return decide(open, Decision::Approve);
+            }
+            (KeyCode::Char('a'), _) | (KeyCode::Enter, Some("always")) => {
+                return decide(open, Decision::Always);
             }
             (KeyCode::Char('n'), _) | (KeyCode::Enter, Some("no")) => {
                 return decide(open, Decision::Deny);

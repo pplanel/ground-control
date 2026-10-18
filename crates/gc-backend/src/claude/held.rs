@@ -303,10 +303,20 @@ fn asked_for(request_id: &str) -> Option<&'static str> {
 }
 
 /// The line that answers permission request `request_id` with
-/// `decision`, letting the tool run with `input` unchanged or refusing.
-pub fn decision_line(request_id: &str, decision: Decision, input: &Value, why: &str) -> String {
+/// `decision`, letting the tool run with `input` unchanged or refusing;
+/// always, with the rules `kept` (see [`permissions::always`]).
+pub fn decision_line(
+    request_id: &str,
+    decision: Decision,
+    input: &Value,
+    kept: &Value,
+    why: &str,
+) -> String {
     let response = match decision {
         Decision::Approve => json!({"behavior": "allow", "updatedInput": input}),
+        Decision::Always => {
+            json!({"behavior": "allow", "updatedInput": input, "updatedPermissions": kept})
+        }
         Decision::Deny => json!({"behavior": "deny", "message": why}),
     };
     json!({
@@ -330,6 +340,8 @@ pub enum Effect {
         request_id: String,
         /// The tool's input, given back when allowed.
         input: Value,
+        /// The rules the session keeps when allowed always.
+        kept: Value,
     },
     /// Write this to the session.
     Write(String),
@@ -573,12 +585,15 @@ impl Reader {
                             &request.request_id,
                             Decision::Deny,
                             &ask.input,
+                            &Value::Null,
                             "The user will answer in the chat; wait for their next message.",
                         )),
                     ]
                 }
                 ControlRequestPayload::CanUseTool(ask) => {
                     let permission = next();
+                    let suggested =
+                        serde_json::to_value(&ask.permission_suggestions).unwrap_or_default();
                     vec![
                         post(Content::Permission(PermissionRequest {
                             id: permission.clone(),
@@ -591,6 +606,7 @@ impl Reader {
                         Effect::Waiting {
                             permission,
                             request_id: request.request_id,
+                            kept: permissions::always(&ask.tool_name, &suggested),
                             input: ask.input,
                         },
                     ]
@@ -679,6 +695,8 @@ struct Waiting {
     holder: String,
     request_id: String,
     input: Value,
+    /// The rules kept when allowed always.
+    kept: Value,
 }
 
 #[derive(Default)]
@@ -1059,6 +1077,7 @@ impl Held {
                 &waiting.request_id,
                 decision,
                 &waiting.input,
+                &waiting.kept,
                 "Denied in Ground Control.",
             );
             shared
@@ -1197,6 +1216,7 @@ impl Held {
                     permission,
                     request_id,
                     input,
+                    kept,
                 } => {
                     self.shared.lock().unwrap().waiting.insert(
                         permission,
@@ -1204,6 +1224,7 @@ impl Held {
                             holder: holder.to_string(),
                             request_id,
                             input,
+                            kept,
                         },
                     );
                 }
@@ -1334,13 +1355,22 @@ mod tests {
     #[test]
     fn decisions_answer_in_the_protocol() {
         let input = json!({"file_path": "/tmp/probe.txt"});
+        let kept = permissions::always("Write", &json!([]));
         let allow: Value =
-            serde_json::from_str(&decision_line("r1", Decision::Approve, &input, "")).unwrap();
+            serde_json::from_str(&decision_line("r1", Decision::Approve, &input, &kept, ""))
+                .unwrap();
         assert_eq!(allow["response"]["request_id"], "r1");
         assert_eq!(allow["response"]["response"]["behavior"], "allow");
         assert_eq!(allow["response"]["response"]["updatedInput"], input);
+        assert!(allow["response"]["response"]["updatedPermissions"].is_null());
+        let always: Value =
+            serde_json::from_str(&decision_line("r1", Decision::Always, &input, &kept, ""))
+                .unwrap();
+        assert_eq!(always["response"]["response"]["behavior"], "allow");
+        assert_eq!(always["response"]["response"]["updatedPermissions"], kept);
         let deny: Value =
-            serde_json::from_str(&decision_line("r1", Decision::Deny, &input, "no")).unwrap();
+            serde_json::from_str(&decision_line("r1", Decision::Deny, &input, &kept, "no"))
+                .unwrap();
         assert_eq!(
             deny["response"]["response"],
             json!({"behavior": "deny", "message": "no"})
@@ -1656,6 +1686,7 @@ mod tests {
             holder: holder.into(),
             request_id: request_id.into(),
             input: json!({}),
+            kept: json!([]),
         };
         {
             let mut shared = held.shared.lock().unwrap();

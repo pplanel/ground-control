@@ -249,7 +249,7 @@ fn record_step(agent: &str, event: Option<&str>) {
             .zip(permissions::request_from_hook(agent, &stdin))
             .and_then(|(socket, request)| permissions::ask(&socket, &request, PERMISSION_WAIT));
         if let Some(reply) = decided {
-            println!("{}", permissions::claude_output(reply));
+            println!("{}", permissions::claude_output(reply, &stdin));
         }
     }
 }
