@@ -10,8 +10,9 @@
 //!
 //! What plugs in is a [`connector::Connector`]: an integration that
 //! reports events on its own and offers actions, running as tasks of its
-//! own. For now [`mock`] provides three pretend connectors, one of which
-//! reports the fixtures the prototype starts from.
+//! own. [`mock`] provides the pretend connectors of the demo, one of
+//! which reports the fixtures it starts from; outside the demo, [`local`]
+//! reports this machine, you and your projects instead.
 
 pub use gc_domain as domain;
 
@@ -19,6 +20,7 @@ pub mod claude;
 pub mod connector;
 pub mod github;
 pub mod hooks;
+pub mod local;
 pub mod matrix;
 pub mod mock;
 pub mod permissions;

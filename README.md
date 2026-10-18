@@ -2,10 +2,11 @@
 
 A terminal command center shaped like a chat lobby. Every project is a room: the center is the chat and feed, the side bars show the agents working on it and the project's state and actions, and tabs inside the room manage Linear, GitHub issues, workflows, environments and secrets. One level up, the lobby shows what belongs to no room, such as the machines' own news, and holds direct messages with coordinators and colleagues; what happens in a room stays there.
 
-Status: milestone 1, a navigable prototype on mock data. Right now it opens an empty lobby and quits with `:q`. The roadmap is the Linear project [Ground Control TUI](https://linear.app/pplanel/project/ground-control-tui-751dcd19e31b) (team Hangar).
+Status: a working prototype. `cargo run -- --demo` opens it on a scripted mock world; without `--demo` it shows only what is real: this machine, you, and the projects you list with `--project` (or in `~/.config/ground-control/projects`, one a line). The roadmap is the Linear project [Ground Control TUI](https://linear.app/pplanel/project/ground-control-tui-751dcd19e31b) (team Hangar).
 
 ```sh
-cargo run
+cargo run -- --demo                        # the scripted mock world
+cargo run -- --project ground-control      # the real one
 ```
 
 ## How it's built

@@ -25,7 +25,7 @@
 //! - `gc-ui` draws view models in the charmtone theme.
 
 use std::ops::ControlFlow;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -42,10 +42,11 @@ use gc_backend::connector::{
     Outbox, Plugged, Stamper, Submission, spawn, spawn_agents, spawn_chat, spawn_chat_agents,
 };
 use gc_backend::domain::channel::{ActionClass, Channel, Policy};
-use gc_backend::domain::id::HostId;
+use gc_backend::domain::id::{HostId, ProjectId};
 use gc_backend::domain::message::About;
 use gc_backend::github::GhGithub;
 use gc_backend::hooks::{self, AgentHooks};
+use gc_backend::local::Local;
 use gc_backend::matrix::{Config as MatrixConfig, Matrix};
 use gc_backend::mock::{MockGithub, MockLinear, MockMesh, Responder, fixtures};
 use gc_backend::permissions::{self, AgentPermissions};
@@ -80,6 +81,28 @@ struct Args {
     #[arg(long, value_enum, default_value_t = IconSet::Auto)]
     icons: IconSet,
 
+    /// The demo: the scripted mock world, with its projects, Macs and
+    /// agents, whose agents reply to what you write. Without it, Ground
+    /// Control shows only what is real: this machine, you, the projects
+    /// you list (`--project`), and the sessions, hooks, GitHub and Matrix
+    /// plugged in.
+    #[arg(long, env = "GROUND_CONTROL_DEMO")]
+    demo: bool,
+
+    /// The projects, comma-separated or repeated: each is the directory
+    /// of the same name under `--sources`, the GitHub repository of the
+    /// same name, and, with Matrix, the room `#gc-<project>`. Default:
+    /// the lines of `~/.config/ground-control/projects` (blank lines and
+    /// `#` comments left out), else none. Ignored by the demo, which has
+    /// its own.
+    #[arg(
+        long = "project",
+        env = "GROUND_CONTROL_PROJECTS",
+        value_name = "NAME",
+        value_delimiter = ','
+    )]
+    projects: Vec<String>,
+
     /// How fast the mock's scripted time runs: 4 plays its replies, CI
     /// runs and agents' comings and goings four times as fast.
     #[arg(long, default_value_t = 1.0, value_parser = positive)]
@@ -91,9 +114,10 @@ struct Args {
 
     /// Which GitHub to plug: the scripted mock, or the real one through
     /// the `gh` command (read when plugged and every two minutes; its
-    /// actions change things on GitHub).
-    #[arg(long, value_enum, default_value_t = GithubSource::Mock)]
-    github: GithubSource,
+    /// actions change things on GitHub). Default: the mock in the demo,
+    /// the real one otherwise.
+    #[arg(long, value_enum)]
+    github: Option<GithubSource>,
 
     /// Whose repositories the real GitHub reads: each project is the
     /// repository of the same name under this owner.
@@ -262,6 +286,48 @@ fn agent_process() -> u32 {
         }
     }
     pid
+}
+
+/// The projects outside the demo: `--project`, else the lines of
+/// `~/.config/ground-control/projects`, else none.
+fn listed_projects(args: &Args) -> Vec<ProjectId> {
+    let names = if args.projects.is_empty() {
+        std::env::var_os("HOME")
+            .map(|home| PathBuf::from(home).join(".config/ground-control/projects"))
+            .and_then(|file| std::fs::read_to_string(file).ok())
+            .map(|text| project_lines(&text))
+            .unwrap_or_default()
+    } else {
+        args.projects.clone()
+    };
+    let mut projects: Vec<ProjectId> = Vec::new();
+    for name in names {
+        let project = ProjectId::new(name.trim());
+        if !project.to_string().is_empty() && !projects.contains(&project) {
+            projects.push(project);
+        }
+    }
+    projects
+}
+
+/// The projects a projects file lists: one a line, without blank lines
+/// and `#` comments.
+fn project_lines(text: &str) -> Vec<String> {
+    text.lines()
+        .map(|line| line.split('#').next().unwrap_or_default().trim())
+        .filter(|line| !line.is_empty())
+        .map(String::from)
+        .collect()
+}
+
+/// The branch checked out in the working copy at `path`, from its
+/// `.git/HEAD`: `None` for a detached head, a linked worktree or no
+/// working copy there.
+fn branch(path: &Path) -> Option<String> {
+    let head = std::fs::read_to_string(path.join(".git/HEAD")).ok()?;
+    head.trim()
+        .strip_prefix("ref: refs/heads/")
+        .map(String::from)
 }
 
 /// Where projects are by default: `~/src/pplanel` on the machine where
@@ -577,12 +643,19 @@ async fn run(
         fixtures::me(),
         now,
     );
-    // Pretend connectors stand in for real sources. The mesh reports the
-    // fixture world first; the chat's agents need its members to reply.
-    let projects: Vec<_> = fixtures::world(now)
-        .projects()
-        .map(|p| p.id.clone())
-        .collect();
+    // In the demo, pretend connectors stand in for real sources: the mesh
+    // reports the fixture world first, and the chat's agents need its
+    // members to reply. Outside it, the projects are the ones you list.
+    let projects: Vec<_> = if args.demo {
+        fixtures::world(now)
+            .projects()
+            .map(|p| p.id.clone())
+            .collect()
+    } else {
+        listed_projects(args)
+    };
+    let sources = args.sources.clone().unwrap_or_else(default_sources);
+    tracing::info!(demo = args.demo, ?projects, "projects");
     let (out, mut emits) = Outbox::channel(BACKLOG);
     // What connectors hear you ask elsewhere (Matrix) comes back here, to
     // be carried out as far as its channel may.
@@ -590,15 +663,19 @@ async fn run(
     let policy = policy(args);
     tracing::info!(?policy, "what other channels may do");
     let out = out.with_speed(args.speed).with_submissions(submitted);
-    let github = match args.github {
+    let github = args.github.unwrap_or(if args.demo {
+        GithubSource::Mock
+    } else {
+        GithubSource::Real
+    });
+    let github = match github {
         GithubSource::Mock => spawn(MockGithub::new(projects.clone()), out.clone()),
         GithubSource::Real => spawn(
             GhGithub::new(args.github_owner.clone(), projects.clone()),
             out.clone(),
         ),
     };
-    // Claude sessions held here; the mock stays out of their rooms.
-    let sources = args.sources.clone().unwrap_or_else(default_sources);
+    // Claude sessions held here; the chat stays out of their rooms.
     let paths: Vec<_> = projects
         .iter()
         .map(|p| (p.clone(), sources.join(p.to_string())))
@@ -611,23 +688,37 @@ async fn run(
             .with_program(args.claude_bin.clone())
     });
     let peers = Peers::new(config, this_host(), paths.clone(), "ground-control");
-    let mut connectors = vec![
-        spawn_agents(MockMesh::new(fixtures::world(now)), out.clone()),
-        spawn_chat(
-            Responder::new(fixtures::me(), &fixtures::events(now)).quiet_where({
-                let held = held.clone();
-                move |about| match about {
-                    About::Project(project) => {
-                        held.as_ref().is_some_and(|h| h.has_session(project))
-                    }
-                    _ => false,
-                }
-            }),
-            out.clone(),
-        ),
-        github,
-        spawn(MockLinear::new(projects.clone()), out.clone()),
-    ];
+    let held_here = {
+        let held = held.clone();
+        move |about: &About| match about {
+            About::Project(project) => held.as_ref().is_some_and(|h| h.has_session(project)),
+            _ => false,
+        }
+    };
+    let mut connectors = if args.demo {
+        vec![
+            spawn_agents(MockMesh::new(fixtures::world(now)), out.clone()),
+            spawn_chat(
+                Responder::new(fixtures::me(), &fixtures::events(now)).quiet_where(held_here),
+                out.clone(),
+            ),
+            github,
+            spawn(MockLinear::new(projects.clone()), out.clone()),
+        ]
+    } else {
+        let me = (fixtures::me(), "Pedro".to_string(), "pplanel".to_string());
+        let listed = paths
+            .iter()
+            .map(|(project, path)| (project.clone(), branch(path)))
+            .collect();
+        vec![
+            spawn_chat(
+                Local::new(me, this_host(), listed, now).quiet_where(held_here),
+                out.clone(),
+            ),
+            github,
+        ]
+    };
     if let Some(dir) = hooks::default_dir() {
         let agents = AgentHooks::new(dir, this_host(), projects.clone());
         connectors.push(spawn(agents, out.clone()));
@@ -802,4 +893,18 @@ fn tmux_window_zoomed(pane: &str) -> bool {
         .args(["display-message", "-p", "-t", pane, "#{window_zoomed_flag}"])
         .output()
         .is_ok_and(|out| out.stdout.trim_ascii() == b"1")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::project_lines;
+
+    #[test]
+    fn a_projects_file_is_a_name_a_line() {
+        let text = "ground-control\n\n# the Macs\nnix-darwin  # config\n  airshell\n";
+        assert_eq!(
+            project_lines(text),
+            ["ground-control", "nix-darwin", "airshell"]
+        );
+    }
 }
