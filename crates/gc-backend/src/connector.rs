@@ -27,6 +27,13 @@
 //! should go on in the background, as [`Outbox::play`] does, so the next
 //! command isn't kept waiting.
 //!
+//! A connector that hears you somewhere else than the keyboard (Matrix)
+//! submits what you ask there with [`Outbox::submit`], as a
+//! [`Submission`] tagged with its [`Channel`]. The app lets it through
+//! only as far as that channel's [`Policy`] allows, then carries it out
+//! as it would the same command from the keyboard: a line you write on
+//! Matrix is a post like any other, heard by the agents it reaches.
+//!
 //! ```
 //! use gc_backend::connector::{Actions, Connector, NoSignals, NoTabs, Outbox, Spec};
 //! use gc_domain::action::{Context, Scope};
@@ -85,6 +92,7 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use gc_domain::action::{ActionSpec, Capabilities, Context, Scope};
+use gc_domain::channel::{Channel, Policy};
 use gc_domain::command::Command;
 use gc_domain::event::DomainEvent;
 use gc_domain::form::{Answers, Field, FormSpec};
@@ -377,6 +385,8 @@ impl Actions for NoActions {
 pub struct Outbox {
     tx: mpsc::Sender<Emit>,
     speed: f64,
+    /// Where what you ask from other channels goes, if anywhere.
+    submissions: Option<mpsc::UnboundedSender<Submission>>,
 }
 
 impl Outbox {
@@ -384,7 +394,31 @@ impl Outbox {
     /// `backlog` before senders wait.
     pub fn channel(backlog: usize) -> (Self, mpsc::Receiver<Emit>) {
         let (tx, rx) = mpsc::channel(backlog);
-        (Self { tx, speed: 1.0 }, rx)
+        let out = Self {
+            tx,
+            speed: 1.0,
+            submissions: None,
+        };
+        (out, rx)
+    }
+
+    /// The same outbox, with what connectors submit on your behalf going
+    /// to `submissions`; without, it goes nowhere.
+    pub fn with_submissions(mut self, submissions: mpsc::UnboundedSender<Submission>) -> Self {
+        self.submissions = Some(submissions);
+        self
+    }
+
+    /// Submits `command` on your behalf, as heard on `channel`. Whether it
+    /// is carried out is the app's to decide, by the channel's [`Policy`].
+    pub fn submit(&self, channel: Channel, command: Command) {
+        let sent = self
+            .submissions
+            .as_ref()
+            .is_some_and(|tx| tx.send(Submission { channel, command }).is_ok());
+        if !sent {
+            tracing::debug!(%channel, "nowhere to submit to");
+        }
     }
 
     /// The same outbox, with scripted time running `speed` times as fast.
@@ -676,6 +710,47 @@ fn run<A: Actor>(mut actor: A, plug: Plug, out: Outbox) -> Plugged {
         }
     });
     Plugged { plug, inbox }
+}
+
+/// A command a connector heard you ask somewhere else than the
+/// keyboard, on its way to the app.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Submission {
+    /// Where you asked it.
+    pub channel: Channel,
+    /// What you asked.
+    pub command: Command,
+}
+
+impl Submission {
+    /// The command, if `policy` lets its channel submit it; a refusal
+    /// goes to the log.
+    ///
+    /// ```
+    /// use gc_backend::connector::Submission;
+    /// use gc_domain::channel::{Channel, Policy};
+    /// use gc_domain::command::Command;
+    /// use gc_domain::id::{PermissionId, ProjectId};
+    /// use gc_domain::message::{About, Decision};
+    ///
+    /// let post = Command::Post { about: About::Project(ProjectId::new("airshell")), text: "hi".into() };
+    /// let resolve = Command::Resolve { permission: PermissionId::new(1u64), decision: Decision::Approve };
+    /// let from_matrix = |command| Submission { channel: Channel::Matrix, command };
+    /// assert_eq!(from_matrix(post.clone()).admitted(&Policy::default()), Some(post));
+    /// assert_eq!(from_matrix(resolve).admitted(&Policy::default()), None);
+    /// ```
+    pub fn admitted(self, policy: &Policy) -> Option<Command> {
+        if policy.admits(self.channel, &self.command) {
+            Some(self.command)
+        } else {
+            tracing::info!(
+                channel = %self.channel,
+                class = %self.command.class(),
+                "refused: the channel may not do that"
+            );
+            None
+        }
+    }
 }
 
 /// Something a connector makes happen.

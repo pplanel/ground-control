@@ -39,8 +39,9 @@ use gc_app::nav::Direction;
 use gc_app::{Effect, Model, Msg, update, view};
 use gc_backend::claude::{Claude, ClaudeSessions, Held, Peers};
 use gc_backend::connector::{
-    Outbox, Plugged, Stamper, spawn, spawn_agents, spawn_chat, spawn_chat_agents,
+    Outbox, Plugged, Stamper, Submission, spawn, spawn_agents, spawn_chat, spawn_chat_agents,
 };
+use gc_backend::domain::channel::Policy;
 use gc_backend::domain::id::HostId;
 use gc_backend::domain::message::About;
 use gc_backend::github::GhGithub;
@@ -54,6 +55,7 @@ use gc_ui::motion::Motion;
 use jiff::Timestamp;
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{Event, EventStream, KeyEventKind};
+use tokio::sync::mpsc;
 use tokio::time::{Instant, MissedTickBehavior};
 use tracing_subscriber::EnvFilter;
 
@@ -537,7 +539,11 @@ async fn run(
         .map(|p| p.id.clone())
         .collect();
     let (out, mut emits) = Outbox::channel(BACKLOG);
-    let out = out.with_speed(args.speed);
+    // What connectors hear you ask elsewhere (Matrix) comes back here, to
+    // be carried out as far as its channel may.
+    let (submitted, mut submissions) = mpsc::unbounded_channel();
+    let policy = Policy::default();
+    let out = out.with_speed(args.speed).with_submissions(submitted);
     let github = match args.github {
         GithubSource::Mock => spawn(MockGithub::new(projects.clone()), out.clone()),
         GithubSource::Real => spawn(
@@ -665,6 +671,12 @@ async fn run(
                 }
                 msgs
             }
+            Some(submission) = submissions.recv() => {
+                if submit(submission, &policy, &connectors).is_break() {
+                    return Ok(());
+                }
+                continue;
+            }
             _ = clock.tick() => vec![Msg::Now(Timestamp::now())],
             _ = frames.tick(), if motion.running() => vec![],
         };
@@ -697,6 +709,16 @@ fn carry_out(effect: Effect, connectors: &[Plugged]) -> ControlFlow<()> {
         }
     }
     ControlFlow::Continue(())
+}
+
+/// Carries out what a connector heard you ask on another channel, as the
+/// same command from the keyboard would be, if `policy` lets that channel
+/// ask it.
+fn submit(submission: Submission, policy: &Policy, connectors: &[Plugged]) -> ControlFlow<()> {
+    match submission.admitted(policy) {
+        Some(command) => carry_out(Effect::Send(command), connectors),
+        None => ControlFlow::Continue(()),
+    }
 }
 
 /// Moves focus to the tmux pane in `direction`, as vim-tmux-navigator does

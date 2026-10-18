@@ -1,10 +1,13 @@
 //! The Matrix connector against a pretend homeserver: rooms found or
-//! made, agents' lines out as their own users, your lines in as yours.
+//! made, agents' lines out as their own users, your lines in as your
+//! posts.
 
 use std::time::Duration;
 
-use gc_backend::connector::{Emit, Outbox, spawn};
+use gc_backend::connector::{Emit, Outbox, Submission, spawn};
 use gc_backend::matrix::{Config, Matrix, Relay};
+use gc_domain::channel::Channel;
+use gc_domain::command::Command;
 use gc_domain::event::DomainEvent;
 use gc_domain::id::{HostId, MemberId, MessageId, ProjectId};
 use gc_domain::member::{Agent, AgentRole, Member, MemberKind, Presence, Provider, Tool};
@@ -23,8 +26,16 @@ fn project() -> ProjectId {
     ProjectId::new("airshell")
 }
 
-/// The connector on `server`, plugged, with its relay and its outbox.
-fn plug(server: &MockServer) -> (Relay, mpsc::Receiver<Emit>) {
+/// What a plugged connector hands back: its relay, what it emits, and
+/// what it submits on your behalf.
+type Plugged = (
+    Relay,
+    mpsc::Receiver<Emit>,
+    mpsc::UnboundedReceiver<Submission>,
+);
+
+/// The connector on `server`, plugged.
+fn plug(server: &MockServer) -> Plugged {
     let config = Config::new(
         &server.uri(),
         "pplanel.dev",
@@ -33,9 +44,10 @@ fn plug(server: &MockServer) -> (Relay, mpsc::Receiver<Emit>) {
     )
     .unwrap();
     let (matrix, relay) = Matrix::new(config, vec![project()], MemberId::new("pedro"));
+    let (submitted, submissions) = mpsc::unbounded_channel();
     let (out, emits) = Outbox::channel(16);
-    spawn(matrix, out);
-    (relay, emits)
+    spawn(matrix, out.with_submissions(submitted));
+    (relay, emits, submissions)
 }
 
 /// A sync answer: `next_batch`, and `events` in the airshell room.
@@ -174,7 +186,7 @@ async fn a_missing_room_is_made_with_you_invited() {
     let server = MockServer::start().await;
     no_room_yet(&server).await;
     syncs(&server, json!([]), json!([])).await;
-    let (_relay, _emits) = plug(&server);
+    let (_relay, _emits, _submissions) = plug(&server);
 
     let seen = requests_until(&server, |seen| {
         seen.iter().any(|r| is(r, "GET", "/_matrix/client/v3/sync"))
@@ -230,7 +242,7 @@ async fn a_room_already_there_is_joined_not_made_again() {
         .mount(&server)
         .await;
     syncs(&server, json!([]), json!([])).await;
-    let (_relay, _emits) = plug(&server);
+    let (_relay, _emits, _submissions) = plug(&server);
     requests_until(&server, |seen| {
         seen.iter().any(|r| is(r, "GET", "/_matrix/client/v3/sync"))
     })
@@ -272,7 +284,7 @@ async fn an_agents_line_goes_out_as_the_agents_own_user() {
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({"event_id": "$1"})))
         .mount(&server)
         .await;
-    let (mut relay, _emits) = plug(&server);
+    let (mut relay, _emits, _submissions) = plug(&server);
 
     let now = Timestamp::now();
     relay.observe(&agent("liet"));
@@ -359,7 +371,7 @@ async fn a_worker_gets_a_gc_user() {
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({"event_id": "$1"})))
         .mount(&server)
         .await;
-    let (mut relay, _emits) = plug(&server);
+    let (mut relay, _emits, _submissions) = plug(&server);
     relay.observe(&agent("tail-fix"));
     relay.observe(&posted("tail-fix", "done", Timestamp::now()));
 
@@ -388,7 +400,7 @@ async fn a_worker_gets_a_gc_user() {
 }
 
 #[tokio::test]
-async fn only_your_new_lines_come_in_and_as_yours() {
+async fn only_your_new_lines_come_in_as_your_posts() {
     let server = MockServer::start().await;
     no_room_yet(&server).await;
     let edit = json!({
@@ -414,31 +426,32 @@ async fn only_your_new_lines_come_in_and_as_yours() {
         ]),
     )
     .await;
-    let (_relay, mut emits) = plug(&server);
+    let (_relay, mut emits, mut submissions) = plug(&server);
 
-    let emit = tokio::time::timeout(Duration::from_secs(10), emits.recv())
+    // Submitted as your post, as from the bar, from Matrix: the app
+    // carries it out (agents hear it) and it shows once, when posted.
+    let submitted = tokio::time::timeout(Duration::from_secs(10), submissions.recv())
         .await
         .expect("your line came in")
         .unwrap();
-    let Emit::PostAt { about, content, at } = emit else {
-        panic!("not a post: {emit:?}");
-    };
-    assert_eq!(about, About::Project(project()));
     assert_eq!(
-        content,
-        Content::Chat(Chat {
-            from: MemberId::new("pedro"),
-            text: "@liet run the tests".into(),
-            mentions: vec![MemberId::new("liet")],
-        })
+        submitted,
+        Submission {
+            channel: Channel::Matrix,
+            command: Command::Post {
+                about: About::Project(project()),
+                text: "@liet run the tests".into(),
+            },
+        }
     );
-    assert_eq!(at.as_millisecond(), 1_792_000_000_000);
-    // Nothing else: not the old line, not the others', not the edit.
+    // Nothing else: not the old line, not the others', not the edit; and
+    // nothing shown in the feed by the connector itself.
     assert!(
-        tokio::time::timeout(Duration::from_millis(300), emits.recv())
+        tokio::time::timeout(Duration::from_millis(300), submissions.recv())
             .await
             .is_err()
     );
+    assert!(emits.try_recv().is_err());
 }
 
 fn presence(member: &str, presence: Presence) -> DomainEvent {
@@ -489,7 +502,7 @@ async fn a_busy_agent_is_shown_typing_until_it_is_idle() {
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
         .mount(&server)
         .await;
-    let (mut relay, _emits) = plug(&server);
+    let (mut relay, _emits, _submissions) = plug(&server);
 
     relay.observe(&agent("liet"));
     relay.observe(&DomainEvent::Joined {

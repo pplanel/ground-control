@@ -60,7 +60,8 @@
 //!   [`message::Source`] and [`member::AgentRole`] are guesses from workmux
 //!   and GitHub, to be revised against real data.
 //! - [`command::Command`] posts and invokes connector actions
-//!   ([`action`]); approving, spawning and the data behind the room tabs
+//!   ([`action`]), on your behalf from other [`channel`]s too, as far as
+//!   their policy allows; approving, spawning and the data behind the room tabs
 //!   are still missing.
 //! - Integrations are closed enums here ([`message::Source`]; the room tabs
 //!   to come). They should come from the adapters instead: each plugged
@@ -69,6 +70,7 @@
 //!   the backend boundary lands (HGR-223).
 
 pub mod action;
+pub mod channel;
 pub mod command;
 pub mod event;
 pub mod form;

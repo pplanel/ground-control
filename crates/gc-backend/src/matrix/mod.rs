@@ -11,9 +11,11 @@
 //!   needed and speaks for them by identity assertion; no agent has a
 //!   password.
 //! - In: the connector syncs as `@ground-control`, and what *you*
-//!   (`@pplanel`) write in a mapped room becomes your chat line in the
-//!   project room. Only your Matrix user counts: the server vouches for
-//!   the sender, and agents can only send as their own users, so nobody
+//!   (`@pplanel`) write in a mapped room is submitted as your post in the
+//!   project room ([`Outbox::submit`], from [`Channel::Matrix`]): the
+//!   same post as one from the keyboard, so the agents it reaches hear
+//!   it. Only your Matrix user counts: the server vouches for the
+//!   sender, and agents can only send as their own users, so nobody
 //!   speaks for you.
 //! - While an agent is busy (typing, running a tool, working), its user
 //!   is shown typing where it speaks: its project rooms, and the room
@@ -37,10 +39,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gc_domain::action::Context;
+use gc_domain::channel::Channel;
+use gc_domain::command::Command;
 use gc_domain::event::DomainEvent;
 use gc_domain::id::{MemberId, ProjectId};
 use gc_domain::member::{MemberKind, Presence};
-use gc_domain::message::{About, Chat, Content, mentions};
+use gc_domain::message::{About, Content};
 use jiff::Timestamp;
 use ruma::api::client::sync::sync_events::v3 as sync_events;
 use ruma::{
@@ -50,7 +54,7 @@ use serde::Deserialize;
 use tokio::sync::mpsc;
 
 use crate::claude::Held;
-use crate::connector::{Connector, Emit, NoActions, NoSignals, NoTabs, Outbox};
+use crate::connector::{Connector, NoActions, NoSignals, NoTabs, Outbox};
 pub use api::Api;
 
 /// The machines' own agents, whose Matrix users are their plain names.
@@ -384,8 +388,9 @@ pub struct Matrix {
 }
 
 impl Matrix {
-    /// Matrix rooms for `projects`, as set up in `config`; your lines
-    /// there come in as `me`'s. The relay hands it what agents say.
+    /// Matrix rooms for `projects`, as set up in `config`; your direct
+    /// messages reach agents signed as `me`. The relay hands it what
+    /// agents say.
     pub fn new(config: Config, projects: Vec<ProjectId>, me: MemberId) -> (Self, Relay) {
         let (tx, rx) = mpsc::unbounded_channel();
         let api = Api::new(&config.homeserver, config.token.clone(), config.sender());
@@ -459,7 +464,6 @@ impl Connector for Matrix {
                 bridge.api.clone(),
                 bridge.config.you.clone(),
                 bridge.projects.clone(),
-                me,
                 out,
             ));
             let Some(mut said) = said else { return };
@@ -689,14 +693,13 @@ impl Bridge {
     }
 }
 
-/// Syncs as the appservice's own user and posts what `you` write in the
-/// mapped rooms, as `me`. The first sync only finds where to start:
-/// what was said before Ground Control started stays on Matrix.
+/// Syncs as the appservice's own user and submits what `you` write in
+/// the mapped rooms as your posts there. The first sync only finds where
+/// to start: what was said before Ground Control started stays on Matrix.
 async fn listen(
     api: Api,
     you: OwnedUserId,
     rooms: Arc<Mutex<HashMap<OwnedRoomId, ProjectId>>>,
-    me: MemberId,
     out: Outbox,
 ) {
     let mut since = None;
@@ -715,17 +718,9 @@ async fn listen(
                 backoff = Duration::from_secs(2);
                 if since.is_some() {
                     let lines = yours(&response, &you, &rooms.lock().unwrap());
-                    for (project, text, at) in lines {
-                        out.emit(Emit::PostAt {
-                            about: About::Project(project),
-                            content: Content::Chat(Chat {
-                                from: me.clone(),
-                                mentions: mentions(&text),
-                                text,
-                            }),
-                            at,
-                        })
-                        .await;
+                    for (project, text, _) in lines {
+                        let about = About::Project(project);
+                        out.submit(Channel::Matrix, Command::Post { about, text });
                     }
                 }
                 since = Some(response.next_batch);
