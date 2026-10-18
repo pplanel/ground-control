@@ -1,14 +1,13 @@
 ---
 source: crates/gc-app/tests/navigation.rs
-assertion_line: 368
 expression: "render(&m, 120, 36)"
 ---
 "                                                                                                                        "
 " Members ────────────────  Alerts ───────────────────────────────────────────────────────  State ────────────────────── "
 "  ● ✻ rooms                                                                                needs you  2                 "
-"    worker · arrakis                                                                       alerts     4                 "
+"    waiting for you                                                                        alerts     4                 "
 "  ● ✻ tail-fix                                                                             unread     0                 "
-"    worker · caladan                                                                                                    "
+"    waiting for you                                                                                                     "
 "                                                                                           Actions ──────────────────── "
 "                                                                                           gar  re-run CI               "
 "                                                                                           gaR  run a workflow          "

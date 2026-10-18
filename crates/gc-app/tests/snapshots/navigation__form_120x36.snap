@@ -1,6 +1,5 @@
 ---
 source: crates/gc-app/tests/navigation.rs
-assertion_line: 1139
 expression: "render(&m, 120, 36)"
 ---
 "                                                                                                                        "
@@ -8,9 +7,9 @@ expression: "render(&m, 120, 36)"
 "  ○ ✻ coordinator           Chat · Issues · Workflows · Environments · Secrets · Linear    branch     main              "
 "    coordinator · arrakis                                                                  ci         ✓ passing         "
 "  ● ✻ Liet                                                                                 working    1                 "
-"    host agent · arrakis                                                                   needs you  1                 "
+"    working                                                                                needs you  1                 "
 "  ● ✻ rooms                                                                                unread     0                 "
-"    worker · arrakis                                                                                                    "
+"    waiting for you                                                                                                     "
 "  @ Pedro                                                                                  Actions ──────────────────── "
 "    @pplanel                                                                               gar  re-run CI               "
 "                                                                                           gaR  run a workflow          "

@@ -7,7 +7,7 @@
 
 use gc_domain::World;
 use gc_domain::id::{MemberId, MessageId, ProjectId};
-use gc_domain::member::{AgentRole, MemberKind};
+use gc_domain::member::{AgentRole, MemberKind, Presence};
 use gc_domain::message::{About, Content, Message, Source};
 use gc_domain::plug::Plug;
 use gc_domain::room::Room;
@@ -22,7 +22,7 @@ use gc_ui::navigator::{NavEntry, NavSection};
 use gc_ui::pairs::Pair;
 use gc_ui::projects::ProjectCard;
 use gc_ui::rooms::{RoomKind, RoomRow};
-use gc_ui::state::{StateRow, StateValue};
+use gc_ui::state::{StateRow, StateValue, presence_word};
 use jiff::Timestamp;
 
 use crate::model::Mode;
@@ -211,11 +211,14 @@ pub(crate) fn room_members(world: &World, room: &Room, me: &MemberId) -> Vec<Mem
                         AgentRole::HostAgent => "host agent",
                         AgentRole::Worker => "worker",
                     };
-                    (
-                        Some(agent.presence.clone()),
-                        agent.provider,
-                        format!("{role} · {}", agent.host),
-                    )
+                    // What it is doing, while it does something or waits
+                    // on you; what it is, otherwise.
+                    let detail = if agent.presence.busy() || agent.presence == Presence::Waiting {
+                        presence_word(&agent.presence)
+                    } else {
+                        format!("{role} · {}", agent.host)
+                    };
+                    (Some(agent.presence.clone()), agent.provider, detail)
                 }
                 Some(MemberKind::Human { handle }) => (None, None, format!("@{handle}")),
                 None => (None, None, String::new()),

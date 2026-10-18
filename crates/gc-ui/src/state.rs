@@ -89,7 +89,7 @@ impl<'a> StatePanel<'a> {
 
 /// `presence` in words; a tool being run with what it runs on, such as
 /// `running Bash · cargo test`.
-fn presence_word(presence: &Presence) -> String {
+pub fn presence_word(presence: &Presence) -> String {
     match presence {
         Presence::Working => "working".into(),
         Presence::Typing => "typing".into(),
