@@ -285,7 +285,7 @@ async fn an_agents_line_goes_out_as_the_agents_own_user() {
         now - SignedDuration::from_hours(24),
     ));
     relay.observe(&posted("liet", "tests pass", now));
-    relay.observe(&posted("liet", "pushing", now));
+    relay.observe(&posted("liet", "pushing **main**", now));
 
     let seen = requests_until(&server, |seen| {
         seen.iter()
@@ -303,7 +303,13 @@ async fn an_agents_line_goes_out_as_the_agents_own_user() {
         sent,
         [
             json!({"msgtype": "m.text", "body": "tests pass"}),
-            json!({"msgtype": "m.text", "body": "pushing"}),
+            // Markdown also goes out as the HTML it renders to.
+            json!({
+                "msgtype": "m.text",
+                "body": "pushing **main**",
+                "format": "org.matrix.custom.html",
+                "formatted_body": "pushing <strong>main</strong>",
+            }),
         ]
     );
     let invite = seen

@@ -45,6 +45,10 @@ ruma = { version = "0.17", features = ["client-api-c"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 # The request and response types ruma and reqwest meet at.
 http = "1"
+# Agents' markdown, rendered for Matrix's formatted_body. The version and
+# features ruma's own `markdown` feature would bring, which can't leave
+# raw HTML out.
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 jiff = { version = "0.2", features = ["serde"] }
 derive_more = { version = "2", features = ["display", "from"] }

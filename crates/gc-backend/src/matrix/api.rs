@@ -13,6 +13,7 @@ use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::time::Duration;
 
+use pulldown_cmark::{CowStr, Event, Options, Parser, Tag, TagEnd};
 use ruma::api::auth_scheme::{AuthScheme, SendAccessToken};
 use ruma::api::client::account::register::{LoginType, RegistrationKind, v3 as register};
 use ruma::api::client::alias::get_alias::v3 as get_alias;
@@ -276,6 +277,9 @@ impl Api {
     }
 
     /// Says `text` in `room` as `user`; `txn` makes a retry harmless.
+    ///
+    /// `text` is markdown: it goes out as is, and, when it has any, with
+    /// the HTML it renders to, any HTML written in it shown as text.
     pub async fn say(
         &self,
         room: OwnedRoomId,
@@ -283,7 +287,10 @@ impl Api {
         txn: OwnedTransactionId,
         text: &str,
     ) -> Result<(), Error> {
-        let content = RoomMessageEventContent::text_plain(text);
+        let content = match markdown(text) {
+            Some(html) => RoomMessageEventContent::text_html(text, html),
+            None => RoomMessageEventContent::text_plain(text),
+        };
         let request = send_message::Request::new(room, txn, &content)
             .map_err(|e| Error::Http(e.to_string()))?;
         self.send(request, Some(user), REQUEST).await.map(drop)
@@ -356,5 +363,124 @@ impl Api {
         request.device_id = Some(device.to_owned());
         request.initial_device_display_name = Some("Ground Control".into());
         self.send(request, Some(user), REQUEST).await.map(drop)
+    }
+}
+
+/// `text`'s markdown as HTML, or `None` when it has none: the same text
+/// plain, so it goes out without a `formatted_body`.
+///
+/// As ruma's `text_markdown` renders it (tables and strikethrough, every
+/// newline a break, a lone paragraph unwrapped), except that HTML written
+/// in the text shows as text: a line carries only the markup markdown
+/// makes.
+fn markdown(text: &str) -> Option<String> {
+    let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH;
+    let mut events = Vec::new();
+    for event in Parser::new_ext(text, options) {
+        match event {
+            Event::SoftBreak => events.push(Event::HardBreak),
+            Event::Html(html) | Event::InlineHtml(html) => match html.strip_suffix('\n') {
+                // An HTML block comes a line at a time.
+                Some(line) => {
+                    events.push(Event::Text(CowStr::from(line.to_owned())));
+                    events.push(Event::HardBreak);
+                }
+                None => events.push(Event::Text(html)),
+            },
+            // An HTML block is then a paragraph of its lines.
+            Event::Start(Tag::HtmlBlock) => events.push(Event::Start(Tag::Paragraph)),
+            Event::End(TagEnd::HtmlBlock) => {
+                if matches!(events.last(), Some(Event::HardBreak)) {
+                    events.pop();
+                }
+                events.push(Event::End(TagEnd::Paragraph));
+            }
+            event => events.push(event),
+        }
+    }
+    // One paragraph whose text is all of `text`, newlines aside, is plain.
+    let [Event::Start(Tag::Paragraph), inner @ .., last] = events.as_slice() else {
+        return Some(html(events));
+    };
+    let mut rest = text.trim();
+    let plain = inner.iter().all(|event| {
+        let after = match event {
+            Event::Text(t) => rest.strip_prefix(t.as_ref()),
+            Event::HardBreak => rest
+                .strip_prefix("\r\n")
+                .or_else(|| rest.strip_prefix(['\r', '\n'])),
+            _ => None,
+        };
+        after.map(|after| rest = after).is_some()
+    }) && rest.is_empty()
+        && matches!(last, Event::End(TagEnd::Paragraph));
+    if plain {
+        return None;
+    }
+    // A paragraph can't hold another block, so one that ends last is the
+    // only one: its text goes out unwrapped, as the spec asks.
+    let first_end = events
+        .iter()
+        .position(|e| matches!(e, Event::End(TagEnd::Paragraph)));
+    if first_end == Some(events.len() - 1) {
+        events.pop();
+        events.remove(0);
+    }
+    Some(html(events))
+}
+
+/// `events` as HTML, without the trailing newline.
+fn html(events: Vec<Event<'_>>) -> String {
+    let mut out = String::new();
+    pulldown_cmark::html::push_html(&mut out, events.into_iter());
+    out.truncate(out.trim_end().len());
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::markdown;
+
+    #[test]
+    fn plain_text_has_no_html() {
+        assert_eq!(markdown("tests pass"), None);
+        assert_eq!(markdown("two\nlines"), None);
+        assert_eq!(markdown("a < b && c > d"), None);
+    }
+
+    #[test]
+    fn markdown_renders() {
+        assert_eq!(
+            markdown("pushing **main**").as_deref(),
+            Some("pushing <strong>main</strong>")
+        );
+        assert_eq!(
+            markdown("- one\n- two").as_deref(),
+            Some("<ul>\n<li>one</li>\n<li>two</li>\n</ul>")
+        );
+        assert_eq!(
+            markdown("```rust\nfn main() {}\n```").as_deref(),
+            Some("<pre><code class=\"language-rust\">fn main() {}\n</code></pre>")
+        );
+        assert_eq!(
+            markdown("see [docs](https://spec.matrix.org)").as_deref(),
+            Some("see <a href=\"https://spec.matrix.org\">docs</a>")
+        );
+    }
+
+    #[test]
+    fn html_in_the_text_shows_as_text() {
+        // Only HTML: nothing for markdown to format.
+        assert_eq!(markdown("<b>hi</b>"), None);
+        assert_eq!(markdown("<div>\nhi\n</div>"), None);
+        // With markdown, the HTML is escaped, not passed through.
+        assert_eq!(
+            markdown("**bold** <script>alert(1)</script>").as_deref(),
+            Some("<strong>bold</strong> &lt;script&gt;alert(1)&lt;/script&gt;")
+        );
+        assert_eq!(
+            markdown("<div>\nhi\n</div>\n\n*then*").as_deref(),
+            Some("<p>&lt;div&gt;<br />\nhi<br />\n&lt;/div&gt;</p>\n<p><em>then</em></p>")
+        );
     }
 }
