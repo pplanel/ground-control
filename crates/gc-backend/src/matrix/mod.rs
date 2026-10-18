@@ -20,11 +20,21 @@
 //! - While an agent is busy (typing, running a tool, working), its user
 //!   is shown typing where it speaks: its project rooms, and the room
 //!   it's being talked to in directly.
+//! - An agent's permission request in a project room is shown there by
+//!   `@ground-control`, with the tool, what it would run, and how to
+//!   answer: react ✅ (or 👍) to approve, ❌ (or 👎) to deny. Your
+//!   reaction, on that message while the request waits, is submitted as
+//!   your decision ([`Command::Resolve`]) if the [`Policy`] lets Matrix
+//!   decide (`--matrix-may decide`); otherwise the message says to
+//!   decide it in Ground Control, and reactions change nothing. Once
+//!   it's decided (from anywhere), taken back or given up on, the
+//!   message is edited to say so.
 //!
 //! Connectors only hear commands, not what other connectors post, so what
 //! agents say and do reaches this one through a [`Relay`]: the app hands
-//! it every event it stamps, and the relay passes on the agents' lines
-//! and when they start and stop being busy.
+//! it every event it stamps, and the relay passes on the agents' lines,
+//! when they start and stop being busy, and permission requests and how
+//! they end.
 //!
 //! The appservice's token is a secret: it is read from a file
 //! ([`Config::load`]), never logged, and never printed by `Debug`.
@@ -39,16 +49,17 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gc_domain::action::Context;
-use gc_domain::channel::Channel;
+use gc_domain::channel::{ActionClass, Channel, Policy};
 use gc_domain::command::Command;
 use gc_domain::event::DomainEvent;
-use gc_domain::id::{MemberId, ProjectId};
+use gc_domain::id::{MemberId, PermissionId, ProjectId};
 use gc_domain::member::{MemberKind, Presence};
-use gc_domain::message::{About, Content};
+use gc_domain::message::{About, Content, Decision, PermissionRequest, PermissionState};
 use jiff::Timestamp;
 use ruma::api::client::sync::sync_events::v3 as sync_events;
 use ruma::{
-    OwnedDeviceId, OwnedRoomAliasId, OwnedRoomId, OwnedServerName, OwnedTransactionId, OwnedUserId,
+    OwnedDeviceId, OwnedEventId, OwnedRoomAliasId, OwnedRoomId, OwnedServerName,
+    OwnedTransactionId, OwnedUserId,
 };
 use serde::Deserialize;
 use tokio::sync::mpsc;
@@ -86,6 +97,9 @@ pub struct Config {
     claude: Option<PathBuf>,
     /// The sessions Ground Control holds, which take direct messages first.
     held: Option<Held>,
+    /// What Matrix may do on your behalf: shown in what it asks, and
+    /// enforced again by the app.
+    policy: Policy,
 }
 
 impl std::fmt::Debug for Config {
@@ -96,6 +110,7 @@ impl std::fmt::Debug for Config {
             .field("server", &self.server)
             .field("you", &self.you)
             .field("direct", &self.direct)
+            .field("policy", &self.policy)
             .finish_non_exhaustive()
     }
 }
@@ -120,6 +135,7 @@ impl Config {
             direct: Vec::new(),
             claude: None,
             held: None,
+            policy: Policy::default(),
         })
     }
 
@@ -139,6 +155,20 @@ impl Config {
     pub fn with_held(mut self, held: Option<Held>) -> Self {
         self.held = held;
         self
+    }
+
+    /// The same, with Matrix allowed what `policy` allows it: whether
+    /// your reactions decide permission requests. The app enforces the
+    /// same policy on what the connector submits.
+    #[must_use]
+    pub fn with_policy(mut self, policy: Policy) -> Self {
+        self.policy = policy;
+        self
+    }
+
+    /// Whether your reactions decide permission requests.
+    fn decides(&self) -> bool {
+        self.policy.allows(Channel::Matrix, ActionClass::Decide)
     }
 
     /// As [`Config::new`], with the token read from `token_file`. No file
@@ -261,6 +291,17 @@ struct Busy {
     busy: bool,
 }
 
+/// A permission request waiting in a project room.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Asked {
+    /// The project room.
+    project: ProjectId,
+    /// Who asks, as shown.
+    name: String,
+    /// The request.
+    request: PermissionRequest,
+}
+
 /// What the relay hands the connector.
 #[derive(Debug)]
 enum Relayed {
@@ -268,6 +309,15 @@ enum Relayed {
     Said(Said),
     /// An agent started or stopped being busy.
     Busy(Busy),
+    /// A permission request is waiting.
+    Asked(Asked),
+    /// A permission request was decided or taken back.
+    Settled {
+        /// The request.
+        permission: PermissionId,
+        /// How it ended.
+        state: PermissionState,
+    },
 }
 
 /// Hands the Matrix connector what agents say, and when they are busy.
@@ -289,8 +339,9 @@ pub struct Relay {
 }
 
 impl Relay {
-    /// Passes on `event` if it is an agent's line in a project room, or
-    /// an agent starting or stopping being busy.
+    /// Passes on `event` if it is an agent's line in a project room, an
+    /// agent starting or stopping being busy, a permission request
+    /// waiting in a project room, or one decided or taken back.
     pub fn observe(&mut self, event: &DomainEvent) {
         match event {
             DomainEvent::MemberUpserted { member, at } => match &member.kind {
@@ -308,7 +359,30 @@ impl Relay {
                 at,
             } => self.presence(member, presence, *at),
             DomainEvent::Joined { project, member } => self.room(member, project),
+            DomainEvent::PermissionResolved {
+                permission,
+                decision,
+            } => {
+                let _ = self.tx.send(Relayed::Settled {
+                    permission: permission.clone(),
+                    state: decision.outcome(),
+                });
+            }
+            DomainEvent::PermissionWithdrawn { permission } => {
+                let _ = self.tx.send(Relayed::Settled {
+                    permission: permission.clone(),
+                    state: PermissionState::Withdrawn,
+                });
+            }
             DomainEvent::Posted(message) => {
+                if let (About::Project(project), Content::Permission(request)) =
+                    (&message.about, &message.content)
+                {
+                    if message.at >= self.since && request.state == PermissionState::Pending {
+                        self.asked(project, request);
+                    }
+                    return;
+                }
                 let (About::Project(project), Content::Chat(chat)) =
                     (&message.about, &message.content)
                 else {
@@ -330,6 +404,20 @@ impl Relay {
             }
             _ => {}
         }
+    }
+
+    /// Passes on `request`, waiting in `project`'s room.
+    fn asked(&self, project: &ProjectId, request: &PermissionRequest) {
+        let name = self
+            .agents
+            .get(&request.from)
+            .cloned()
+            .unwrap_or_else(|| request.from.to_string());
+        let _ = self.tx.send(Relayed::Asked(Asked {
+            project: project.clone(),
+            name,
+            request: request.clone(),
+        }));
     }
 
     /// `member` is in `project`'s room: if it is busy, it is now busy
@@ -437,6 +525,8 @@ impl Connector for Matrix {
             replies: dm::Replies::default(),
             busy: HashMap::new(),
             typing: HashMap::new(),
+            asks: HashMap::new(),
+            pending: Pending::default(),
         };
         let projects = self.projects.clone();
         let me = self.me.clone();
@@ -464,6 +554,8 @@ impl Connector for Matrix {
                 bridge.api.clone(),
                 bridge.config.you.clone(),
                 bridge.projects.clone(),
+                bridge.pending.clone(),
+                bridge.config.decides(),
                 out,
             ));
             let Some(mut said) = said else { return };
@@ -507,6 +599,51 @@ struct Bridge {
     busy: HashMap<MemberId, Busy>,
     /// The agents shown typing: their users, and where.
     typing: HashMap<MemberId, (OwnedUserId, HashSet<OwnedRoomId>)>,
+    /// The permission requests shown, until they're settled.
+    asks: HashMap<PermissionId, Shown>,
+    /// The same, by the message that shows them, shared with the sync,
+    /// which takes your reactions to them.
+    pending: Pending,
+}
+
+/// A permission request shown on Matrix.
+struct Shown {
+    /// The project room it's shown in.
+    room: OwnedRoomId,
+    /// The message that shows it.
+    event: OwnedEventId,
+    /// Who asks what, in a line.
+    what: String,
+}
+
+/// The permission requests waiting on Matrix, by the message that shows
+/// them: its room, and the request.
+type Pending = Arc<Mutex<HashMap<OwnedEventId, (OwnedRoomId, PermissionId)>>>;
+
+/// How to answer a request shown on Matrix, when your reactions decide.
+const HOW_TO_DECIDE: &str = "React ✅ (or 👍) to approve, ❌ (or 👎) to deny.";
+/// What to do instead, when they don't.
+const DECIDE_AT_HOME: &str = "Decide it in Ground Control: deciding from Matrix is off.";
+
+/// Who asks what, in a line: `🔐 Liet asks to use Bash: cargo test`.
+fn asking(asked: &Asked) -> String {
+    let request = &asked.request;
+    format!(
+        "🔐 {} asks to use {}: {}",
+        shown(&asked.name),
+        request.tool,
+        request.summary
+    )
+}
+
+/// How a request ended, in a line.
+fn outcome(state: PermissionState) -> &'static str {
+    match state {
+        PermissionState::Approved => "✅ Approved.",
+        PermissionState::Denied => "❌ Denied.",
+        PermissionState::Withdrawn => "Not decided here: answered elsewhere, or not in time.",
+        PermissionState::Pending => "Waiting.",
+    }
 }
 
 impl Bridge {
@@ -601,6 +738,61 @@ impl Bridge {
             Relayed::Busy(busy) => {
                 self.busy.remove(&busy.from);
             }
+            Relayed::Asked(asked) => self.ask(asked).await,
+            Relayed::Settled { permission, state } => self.settle(&permission, state).await,
+        }
+    }
+
+    /// A transaction id not used before in this run.
+    fn txn(&mut self) -> OwnedTransactionId {
+        self.txn.1 += 1;
+        OwnedTransactionId::from(format!("gc{}-{}", self.txn.0, self.txn.1))
+    }
+
+    /// Shows `asked` in its project's Matrix room, with how to answer.
+    async fn ask(&mut self, asked: Asked) {
+        let project = asked.project.clone();
+        let room = match self.room(&project).await {
+            Ok(room) => room,
+            Err(e) => {
+                tracing::warn!(%project, error = %e, "matrix: couldn't show a permission request");
+                return;
+            }
+        };
+        let what = asking(&asked);
+        let how = if self.config.decides() {
+            HOW_TO_DECIDE
+        } else {
+            DECIDE_AT_HOME
+        };
+        let txn = self.txn();
+        let text = format!("{what}\n{how}");
+        match self.api.announce(room.clone(), txn, &text).await {
+            Ok(event) => {
+                let permission = asked.request.id;
+                self.pending
+                    .lock()
+                    .unwrap()
+                    .insert(event.clone(), (room.clone(), permission.clone()));
+                self.asks.insert(permission, Shown { room, event, what });
+            }
+            Err(e) => {
+                tracing::warn!(%project, error = %e, "matrix: couldn't show a permission request");
+            }
+        }
+    }
+
+    /// Edits the message showing `permission`, if one does, to say it
+    /// ended in `state`; reactions to it count no more.
+    async fn settle(&mut self, permission: &PermissionId, state: PermissionState) {
+        let Some(shown) = self.asks.remove(permission) else {
+            return;
+        };
+        self.pending.lock().unwrap().remove(&shown.event);
+        let txn = self.txn();
+        let text = format!("{}\n{}", shown.what, outcome(state));
+        if let Err(e) = self.api.edit(shown.room, txn, shown.event, &text).await {
+            tracing::warn!(%permission, error = %e, "matrix: couldn't show how a request ended");
         }
     }
 
@@ -674,8 +866,7 @@ impl Bridge {
         let localpart = agent_localpart(&line.from, &line.name);
         let (room, agent) = self.speaker(&line.project, &localpart, &line.name).await?;
         let membership = (agent.clone(), room.clone());
-        self.txn.1 += 1;
-        let txn = OwnedTransactionId::from(format!("gc{}-{}", self.txn.0, self.txn.1));
+        let txn = self.txn();
         let said = self.api.say(room, &agent, txn, &line.text).await;
         if said.is_err() {
             // Maybe it was kicked: set it up again next time.
@@ -683,8 +874,7 @@ impl Bridge {
         }
         // Talked to directly a moment ago: answer there too.
         if let Some(direct) = dm::reply_room(&self.replies, &localpart, Timestamp::now()) {
-            self.txn.1 += 1;
-            let txn = OwnedTransactionId::from(format!("gc{}-{}", self.txn.0, self.txn.1));
+            let txn = self.txn();
             if let Err(e) = self.api.say(direct, &agent, txn, &line.text).await {
                 tracing::warn!(%agent, error = %e, "matrix: couldn't answer directly");
             }
@@ -694,12 +884,16 @@ impl Bridge {
 }
 
 /// Syncs as the appservice's own user and submits what `you` write in
-/// the mapped rooms as your posts there. The first sync only finds where
-/// to start: what was said before Ground Control started stays on Matrix.
+/// the mapped rooms as your posts there, and, if `decides`, your
+/// reactions to the `pending` permission requests as your decisions. The
+/// first sync only finds where to start: what was said before Ground
+/// Control started stays on Matrix.
 async fn listen(
     api: Api,
     you: OwnedUserId,
     rooms: Arc<Mutex<HashMap<OwnedRoomId, ProjectId>>>,
+    pending: Pending,
+    decides: bool,
     out: Outbox,
 ) {
     let mut since = None;
@@ -722,6 +916,9 @@ async fn listen(
                         let about = About::Project(project);
                         out.submit(Channel::Matrix, Command::Post { about, text });
                     }
+                    for (room, event, decision) in reactions(&response, &you) {
+                        decide(&pending, decides, &room, &event, decision, &out);
+                    }
                 }
                 since = Some(response.next_batch);
             }
@@ -732,6 +929,41 @@ async fn listen(
             }
         }
     }
+}
+
+/// Submits your `decision` on the request `event` shows in `room`, if
+/// it's one waiting there and your reactions decide; otherwise it changes
+/// nothing.
+fn decide(
+    pending: &Pending,
+    decides: bool,
+    room: &OwnedRoomId,
+    event: &str,
+    decision: Decision,
+    out: &Outbox,
+) {
+    let mut pending = pending.lock().unwrap();
+    let Some((shown_in, permission)) = pending.get(event) else {
+        return;
+    };
+    if shown_in != room {
+        return;
+    }
+    if !decides {
+        tracing::info!(%permission, "matrix: a reaction doesn't decide: deciding from Matrix is off");
+        return;
+    }
+    let permission = permission.clone();
+    // Decided: another reaction counts no more.
+    pending.remove(event);
+    tracing::info!(%permission, ?decision, "matrix: your reaction decides");
+    out.submit(
+        Channel::Matrix,
+        Command::Resolve {
+            permission,
+            decision,
+        },
+    );
 }
 
 /// A timeline event, as much as the connector reads of it.
@@ -759,6 +991,35 @@ struct LineContent {
 #[derive(Deserialize)]
 struct Relation {
     rel_type: Option<String>,
+    /// The event it relates to.
+    event_id: Option<String>,
+    /// A reaction's emoji.
+    key: Option<String>,
+}
+
+/// The decision a reaction's `key` stands for: ✅ or 👍 approve, ❌ or 👎
+/// deny, whatever their skin tone or presentation.
+///
+/// ```
+/// use gc_backend::matrix::decision;
+/// use gc_domain::message::Decision;
+///
+/// assert_eq!(decision("✅"), Some(Decision::Approve));
+/// assert_eq!(decision("👍🏽"), Some(Decision::Approve));
+/// assert_eq!(decision("❌"), Some(Decision::Deny));
+/// assert_eq!(decision("👎\u{fe0f}"), Some(Decision::Deny));
+/// assert_eq!(decision("🎉"), None);
+/// ```
+pub fn decision(key: &str) -> Option<Decision> {
+    let bare: String = key
+        .chars()
+        .filter(|c| !matches!(c, '\u{FE0F}' | '\u{1F3FB}'..='\u{1F3FF}'))
+        .collect();
+    match bare.as_str() {
+        "✅" | "👍" => Some(Decision::Approve),
+        "❌" | "👎" => Some(Decision::Deny),
+        _ => None,
+    }
 }
 
 impl Line {
@@ -777,6 +1038,42 @@ impl Line {
             && !self.content.body.is_empty()
             && !edit
     }
+}
+
+impl Line {
+    /// The event this reaction by `you` is to, and the decision it
+    /// stands for, if it is one.
+    fn reaction_from(&self, you: &OwnedUserId) -> Option<(&str, Decision)> {
+        let relation = self.content.relates_to.as_ref()?;
+        if self.kind != "m.reaction"
+            || self.sender != you.as_str()
+            || relation.rel_type.as_deref() != Some("m.annotation")
+        {
+            return None;
+        }
+        let event = relation.event_id.as_deref()?;
+        Some((event, decision(relation.key.as_deref()?)?))
+    }
+}
+
+/// The reactions of `you` in `response` that stand for a decision: each
+/// one's room, the event it is to, and the decision.
+pub fn reactions(
+    response: &sync_events::Response,
+    you: &OwnedUserId,
+) -> Vec<(OwnedRoomId, String, Decision)> {
+    let mut found = Vec::new();
+    for (room, joined) in &response.rooms.join {
+        for raw in &joined.timeline.events {
+            let Ok(line) = serde_json::from_str::<Line>(raw.json().get()) else {
+                continue;
+            };
+            if let Some((event, decision)) = line.reaction_from(you) {
+                found.push((room.clone(), event.to_string(), decision));
+            }
+        }
+    }
+    found
 }
 
 /// What `you` wrote in the rooms of `rooms`, in `response`: each line's

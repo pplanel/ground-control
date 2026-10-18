@@ -33,8 +33,10 @@ use ruma::api::{
     AppserviceUserIdentity, IncomingResponse, MatrixVersion, OutgoingRequest, OutgoingRequestExt,
     SupportedVersions,
 };
-use ruma::events::room::message::RoomMessageEventContent;
-use ruma::{DeviceId, OwnedRoomAliasId, OwnedRoomId, OwnedTransactionId, OwnedUserId, UserId};
+use ruma::events::room::message::{ReplacementMetadata, RoomMessageEventContent};
+use ruma::{
+    DeviceId, OwnedEventId, OwnedRoomAliasId, OwnedRoomId, OwnedTransactionId, OwnedUserId, UserId,
+};
 use serde::Deserialize;
 
 /// How long a request may take. The homeserver is across the tailnet,
@@ -291,9 +293,49 @@ impl Api {
             Some(html) => RoomMessageEventContent::text_html(text, html),
             None => RoomMessageEventContent::text_plain(text),
         };
-        let request = send_message::Request::new(room, txn, &content)
+        self.send_content(room, Some(user), txn, &content)
+            .await
+            .map(drop)
+    }
+
+    /// Says `text` in `room` as the appservice's own user; the event it
+    /// makes, to edit or be reacted to later.
+    pub async fn announce(
+        &self,
+        room: OwnedRoomId,
+        txn: OwnedTransactionId,
+        text: &str,
+    ) -> Result<OwnedEventId, Error> {
+        let content = RoomMessageEventContent::text_plain(text);
+        self.send_content(room, None, txn, &content).await
+    }
+
+    /// Edits `event`, which the appservice's own user said in `room`, to
+    /// say `text` instead (`m.replace`).
+    pub async fn edit(
+        &self,
+        room: OwnedRoomId,
+        txn: OwnedTransactionId,
+        event: OwnedEventId,
+        text: &str,
+    ) -> Result<(), Error> {
+        let content = RoomMessageEventContent::text_plain(text)
+            .make_replacement(ReplacementMetadata::new(event, None));
+        self.send_content(room, None, txn, &content).await.map(drop)
+    }
+
+    /// Sends `content` to `room` as `user`, or as the appservice's own
+    /// user; the event it makes.
+    async fn send_content(
+        &self,
+        room: OwnedRoomId,
+        user: Option<&UserId>,
+        txn: OwnedTransactionId,
+        content: &RoomMessageEventContent,
+    ) -> Result<OwnedEventId, Error> {
+        let request = send_message::Request::new(room, txn, content)
             .map_err(|e| Error::Http(e.to_string()))?;
-        self.send(request, Some(user), REQUEST).await.map(drop)
+        Ok(self.send(request, user, REQUEST).await?.event_id)
     }
 
     /// Shows `user` typing in `room` for up to `timeout`, or, with `None`,
@@ -310,8 +352,8 @@ impl Api {
     }
 
     /// What happened since `since` (everything, the first time), as the
-    /// appservice's own user: room messages only, held open up to
-    /// [`SYNC_HOLD`].
+    /// appservice's own user: room messages and reactions only, held open
+    /// up to [`SYNC_HOLD`].
     pub async fn sync(
         &self,
         device: &DeviceId,
@@ -329,7 +371,7 @@ impl Api {
         since: Option<String>,
     ) -> Result<sync_events::Response, Error> {
         let mut timeline = RoomEventFilter::empty();
-        timeline.types = Some(vec!["m.room.message".into()]);
+        timeline.types = Some(vec!["m.room.message".into(), "m.reaction".into()]);
         let mut room = RoomFilter::empty();
         room.timeline = timeline;
         room.state = RoomEventFilter::ignore_all();

@@ -41,7 +41,7 @@ use gc_backend::claude::{Claude, ClaudeSessions, Held, Peers};
 use gc_backend::connector::{
     Outbox, Plugged, Stamper, Submission, spawn, spawn_agents, spawn_chat, spawn_chat_agents,
 };
-use gc_backend::domain::channel::Policy;
+use gc_backend::domain::channel::{ActionClass, Channel, Policy};
 use gc_backend::domain::id::HostId;
 use gc_backend::domain::message::About;
 use gc_backend::github::GhGithub;
@@ -141,6 +141,24 @@ struct Args {
     /// session (`claude --name liet`), as from a peer. Repeat for each.
     #[arg(long = "matrix-dm", value_name = "AGENT")]
     matrix_dm: Vec<String>,
+
+    /// What Matrix may do on your behalf, comma-separated or repeated:
+    /// `post` (what you write in a project's Matrix room is your post
+    /// there, heard by its agents) and `decide` (your ✅ or 👍, ❌ or 👎
+    /// on a permission request shown there approves or denies it).
+    /// Anything not listed is refused, whatever is asked on Matrix; it
+    /// is set here only, never from Matrix. Without `decide`, requests
+    /// are still shown there, saying to decide them in Ground Control.
+    /// The list replaces the default: `--matrix-may post,decide` for both.
+    #[arg(
+        long = "matrix-may",
+        env = "GROUND_CONTROL_MATRIX_MAY",
+        value_name = "WHAT",
+        value_enum,
+        value_delimiter = ',',
+        default_value = "post"
+    )]
+    matrix_may: Vec<MatrixMay>,
 
     /// The program held Claude sessions run: `claude`, or a wrapper that
     /// sets the agent up, such as `claude-personal` (with its identity).
@@ -418,6 +436,33 @@ enum GithubSource {
     Real,
 }
 
+/// What `--matrix-may` allows Matrix.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum MatrixMay {
+    /// Your lines there are your posts.
+    Post,
+    /// Your reactions decide permission requests.
+    Decide,
+}
+
+impl MatrixMay {
+    /// The kind of command it allows.
+    fn class(self) -> ActionClass {
+        match self {
+            Self::Post => ActionClass::Post,
+            Self::Decide => ActionClass::Decide,
+        }
+    }
+}
+
+/// What each channel may do on your behalf, from the flags: only those,
+/// so nothing said on a channel widens it.
+fn policy(args: &Args) -> Policy {
+    args.matrix_may.iter().fold(Policy::none(), |policy, may| {
+        policy.allow(Channel::Matrix, may.class())
+    })
+}
+
 /// The choice behind `--icons`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum IconSet {
@@ -542,7 +587,8 @@ async fn run(
     // What connectors hear you ask elsewhere (Matrix) comes back here, to
     // be carried out as far as its channel may.
     let (submitted, mut submissions) = mpsc::unbounded_channel();
-    let policy = Policy::default();
+    let policy = policy(args);
+    tracing::info!(?policy, "what other channels may do");
     let out = out.with_speed(args.speed).with_submissions(submitted);
     let github = match args.github {
         GithubSource::Mock => spawn(MockGithub::new(projects.clone()), out.clone()),
@@ -590,7 +636,7 @@ async fn run(
     // event as it is stamped.
     let mut relay = None;
     if let Some(config) = matrix_config(args) {
-        let config = config.with_held(held.clone());
+        let config = config.with_held(held.clone()).with_policy(policy.clone());
         tracing::info!(?config, "matrix: on");
         let (matrix, tap) = Matrix::new(config, projects.clone(), fixtures::me());
         connectors.push(spawn(matrix, out.clone()));

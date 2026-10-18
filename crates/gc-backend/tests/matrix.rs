@@ -1,17 +1,19 @@
 //! The Matrix connector against a pretend homeserver: rooms found or
 //! made, agents' lines out as their own users, your lines in as your
-//! posts.
+//! posts, permission requests shown and decided by your reactions.
 
 use std::time::Duration;
 
 use gc_backend::connector::{Emit, Outbox, Submission, spawn};
 use gc_backend::matrix::{Config, Matrix, Relay};
-use gc_domain::channel::Channel;
+use gc_domain::channel::{ActionClass, Channel, Policy};
 use gc_domain::command::Command;
 use gc_domain::event::DomainEvent;
-use gc_domain::id::{HostId, MemberId, MessageId, ProjectId};
+use gc_domain::id::{HostId, MemberId, MessageId, PermissionId, ProjectId};
 use gc_domain::member::{Agent, AgentRole, Member, MemberKind, Presence, Provider, Tool};
-use gc_domain::message::{About, Chat, Content, Message};
+use gc_domain::message::{
+    About, Chat, Content, Decision, Message, PermissionRequest, PermissionState,
+};
 use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -34,15 +36,23 @@ type Plugged = (
     mpsc::UnboundedReceiver<Submission>,
 );
 
-/// The connector on `server`, plugged.
+/// The connector on `server`, plugged, with Matrix allowed what it is by
+/// default.
 fn plug(server: &MockServer) -> Plugged {
+    plug_with(server, Policy::default())
+}
+
+/// The connector on `server`, plugged, with Matrix allowed what `policy`
+/// allows it.
+fn plug_with(server: &MockServer, policy: Policy) -> Plugged {
     let config = Config::new(
         &server.uri(),
         "pplanel.dev",
         TOKEN.into(),
         "@pplanel:pplanel.dev",
     )
-    .unwrap();
+    .unwrap()
+    .with_policy(policy);
     let (matrix, relay) = Matrix::new(config, vec![project()], MemberId::new("pedro"));
     let (submitted, submissions) = mpsc::unbounded_channel();
     let (out, emits) = Outbox::channel(16);
@@ -91,6 +101,11 @@ async fn no_room_yet(server: &MockServer) {
 /// for a long time. Like continuwuity, it answers only a sync from the
 /// appservice's device, which an appservice login makes.
 async fn syncs(server: &MockServer, first: Value, then: Value) {
+    syncs_later(server, first, then, Duration::ZERO).await;
+}
+
+/// [`syncs`], with what comes after `s1` held back for `delay`.
+async fn syncs_later(server: &MockServer, first: Value, then: Value, delay: Duration) {
     Mock::given(method("POST"))
         .and(path("/_matrix/client/v3/login"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
@@ -111,7 +126,7 @@ async fn syncs(server: &MockServer, first: Value, then: Value) {
         .and(path("/_matrix/client/v3/sync"))
         .and(query_param("device_id", "ground-control"))
         .and(query_param("since", "s1"))
-        .respond_with(synced("s2", then))
+        .respond_with(synced("s2", then).set_delay(delay))
         .mount(server)
         .await;
     Mock::given(method("GET"))
@@ -535,4 +550,223 @@ async fn a_busy_agent_is_shown_typing_until_it_is_idle() {
         "nothing more once idle"
     );
     server.verify().await;
+}
+
+/// Matrix may post and decide.
+fn deciding() -> Policy {
+    Policy::default().allow(Channel::Matrix, ActionClass::Decide)
+}
+
+/// The id of the message Ground Control shows requests with, as the
+/// pretend server gives it.
+const ASK: &str = "$ask";
+
+/// What Ground Control says as its own user goes through, as [`ASK`].
+async fn ground_control_speaks(server: &MockServer) {
+    Mock::given(method("PUT"))
+        .and(path_regex(r"/send/m\.room\.message/"))
+        .and(query_param("user_id", "@ground-control:pplanel.dev"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"event_id": ASK})))
+        .mount(server)
+        .await;
+}
+
+/// Liet's request `id` to run `cargo test`, posted in the project room.
+fn request(id: u64) -> DomainEvent {
+    DomainEvent::Posted(Message {
+        id: MessageId::new(id),
+        at: Timestamp::now(),
+        about: About::Project(project()),
+        content: Content::Permission(PermissionRequest {
+            id: PermissionId::new(id),
+            from: MemberId::new("liet"),
+            tool: "Bash".into(),
+            summary: "cargo test".into(),
+            state: PermissionState::Pending,
+        }),
+    })
+}
+
+/// A reaction by `sender` with `key` to `event`.
+fn reaction(sender: &str, key: &str, event: &str) -> Value {
+    json!({
+        "type": "m.reaction",
+        "sender": sender,
+        "event_id": format!("$r{}", key.len() + sender.len() + event.len()),
+        "origin_server_ts": 1_792_000_000_000_i64,
+        "content": {"m.relates_to": {"rel_type": "m.annotation", "event_id": event, "key": key}},
+    })
+}
+
+/// The messages Ground Control has said as its own user, in order.
+fn announced(seen: &[Request]) -> Vec<Value> {
+    seen.iter()
+        .filter(|r| is(r, "PUT", "/_matrix/client/v3/rooms/"))
+        .filter(|r| r.url.path().contains("/send/m.room.message/"))
+        .filter(|r| {
+            r.url
+                .query_pairs()
+                .any(|(k, v)| k == "user_id" && v == "@ground-control:pplanel.dev")
+        })
+        .map(body)
+        .collect()
+}
+
+/// Whether the sync after the reactions has started: they've been read.
+fn read_past_s1(seen: &[Request]) -> bool {
+    seen.iter().any(|r| {
+        is(r, "GET", "/_matrix/client/v3/sync") && r.url.query().unwrap_or("").contains("since=s2")
+    })
+}
+
+#[tokio::test]
+async fn a_permission_request_is_shown_with_how_to_answer() {
+    let server = MockServer::start().await;
+    no_room_yet(&server).await;
+    syncs(&server, json!([]), json!([])).await;
+    ground_control_speaks(&server).await;
+    let (mut relay, _emits, _submissions) = plug_with(&server, deciding());
+
+    relay.observe(&agent("liet"));
+    relay.observe(&request(7));
+    let seen = requests_until(&server, |seen| !announced(seen).is_empty()).await;
+    // By Ground Control: its question to you, which it can edit later.
+    assert_eq!(
+        announced(&seen),
+        [json!({
+            "msgtype": "m.text",
+            "body": "🔐 Liet asks to use Bash: cargo test\nReact ✅ (or 👍) to approve, ❌ (or 👎) to deny.",
+        })]
+    );
+}
+
+#[tokio::test]
+async fn your_reaction_decides_the_request() {
+    let server = MockServer::start().await;
+    no_room_yet(&server).await;
+    // Held back, so the request is shown before the reactions come.
+    syncs_later(
+        &server,
+        json!([]),
+        json!([
+            reaction("@mallory:evil.example", "✅", ASK),
+            reaction("@pplanel:pplanel.dev", "🎉", ASK),
+            reaction("@pplanel:pplanel.dev", "✅", "$something-else"),
+            reaction("@pplanel:pplanel.dev", "👍🏽", ASK),
+            reaction("@pplanel:pplanel.dev", "❌", ASK),
+        ]),
+        Duration::from_millis(500),
+    )
+    .await;
+    ground_control_speaks(&server).await;
+    let (mut relay, _emits, mut submissions) = plug_with(&server, deciding());
+    relay.observe(&agent("liet"));
+    relay.observe(&request(7));
+
+    let submitted = tokio::time::timeout(Duration::from_secs(10), submissions.recv())
+        .await
+        .expect("your reaction came in")
+        .unwrap();
+    assert_eq!(
+        submitted,
+        Submission {
+            channel: Channel::Matrix,
+            command: Command::Resolve {
+                permission: PermissionId::new(7u64),
+                decision: Decision::Approve,
+            },
+        }
+    );
+    // Only yours, on that message, counts, and only once: the ❌ after
+    // it is too late.
+    let seen = requests_until(&server, read_past_s1).await;
+    assert!(submissions.try_recv().is_err());
+    // The sync asks for reactions, not only messages.
+    let sync = seen
+        .iter()
+        .find(|r| is(r, "GET", "/_matrix/client/v3/sync"))
+        .unwrap();
+    let filter = sync
+        .url
+        .query_pairs()
+        .find(|(k, _)| k == "filter")
+        .unwrap()
+        .1
+        .into_owned();
+    assert!(filter.contains("m.reaction"), "{filter}");
+}
+
+#[tokio::test]
+async fn with_deciding_off_a_request_says_so_and_reactions_do_nothing() {
+    let server = MockServer::start().await;
+    no_room_yet(&server).await;
+    syncs_later(
+        &server,
+        json!([]),
+        json!([reaction("@pplanel:pplanel.dev", "✅", ASK)]),
+        Duration::from_millis(500),
+    )
+    .await;
+    ground_control_speaks(&server).await;
+    let (mut relay, _emits, mut submissions) = plug(&server);
+    relay.observe(&agent("liet"));
+    relay.observe(&request(7));
+
+    let seen = requests_until(&server, |seen| !announced(seen).is_empty()).await;
+    assert_eq!(
+        announced(&seen)[0]["body"],
+        "🔐 Liet asks to use Bash: cargo test\nDecide it in Ground Control: deciding from Matrix is off."
+    );
+    requests_until(&server, read_past_s1).await;
+    assert!(submissions.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn a_settled_request_is_edited_to_say_how_it_ended() {
+    let server = MockServer::start().await;
+    no_room_yet(&server).await;
+    syncs(&server, json!([]), json!([])).await;
+    ground_control_speaks(&server).await;
+    let (mut relay, _emits, _submissions) = plug_with(&server, deciding());
+    relay.observe(&agent("liet"));
+
+    // Decided, from anywhere; then another taken back (its hook gave up).
+    relay.observe(&request(7));
+    relay.observe(&DomainEvent::PermissionResolved {
+        permission: PermissionId::new(7u64),
+        decision: Decision::Approve,
+    });
+    relay.observe(&request(8));
+    relay.observe(&DomainEvent::PermissionWithdrawn {
+        permission: PermissionId::new(8u64),
+    });
+    // One already settled, or never shown, changes nothing.
+    relay.observe(&DomainEvent::PermissionResolved {
+        permission: PermissionId::new(7u64),
+        decision: Decision::Deny,
+    });
+
+    let seen = requests_until(&server, |seen| announced(seen).len() >= 4).await;
+    let said = announced(&seen);
+    let edit = |n: usize| -> (Value, Value) {
+        let relation = said[n]["m.relates_to"].clone();
+        (relation, said[n]["m.new_content"]["body"].clone())
+    };
+    assert_eq!(
+        edit(1),
+        (
+            json!({"rel_type": "m.replace", "event_id": ASK}),
+            json!("🔐 Liet asks to use Bash: cargo test\n✅ Approved."),
+        )
+    );
+    assert_eq!(
+        edit(3).1,
+        "🔐 Liet asks to use Bash: cargo test\nNot decided here: answered elsewhere, or not in time."
+    );
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(
+        announced(&server.received_requests().await.unwrap()).len(),
+        4,
+        "nothing more once settled"
+    );
 }
