@@ -101,6 +101,9 @@ pub enum Core {
     Code,
     /// The last messages in its room.
     Recent,
+    /// What its agents have cost on this machine, at API prices: in
+    /// all, the last days, by model and by feature.
+    Cost,
 }
 
 /// How a card is drawn.
@@ -117,8 +120,8 @@ pub enum View {
 }
 
 /// Ground Control's own cards, in order: what needs you (across the
-/// grid, and only while something does), who is working, the code, and
-/// what was said last.
+/// grid, and only while something does), who is working, the code, what
+/// was said last, and what it cost.
 ///
 /// ```
 /// use gc_domain::card::{Core, Source, defaults};
@@ -133,5 +136,6 @@ pub fn defaults() -> Vec<CardSpec> {
         CardSpec::new("Working now", Source::Core(Core::Working), View::List),
         CardSpec::new("Code", Source::Core(Core::Code), View::Stat).limit(3),
         CardSpec::new("Recent", Source::Core(Core::Recent), View::List).limit(5),
+        CardSpec::new("Cost", Source::Core(Core::Cost), View::Stat).limit(3),
     ]
 }

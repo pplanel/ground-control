@@ -8,6 +8,7 @@
 
 use gc_domain::World;
 use gc_domain::card::{self, CardSpec, Core, Source, View};
+use gc_domain::cost::{DOLLAR, Micros, Prices};
 use gc_domain::id::{MemberId, ProjectId, SignalId};
 use gc_domain::message::{Content, Source as MessageSource};
 use gc_domain::page::{Block as PageBlock, Level, PageContent, Row};
@@ -16,6 +17,7 @@ use gc_domain::room::Room;
 use gc_domain::signal::{SignalSpec, Subject, SubjectKind, Tone, Value};
 use gc_ui::cards::{Card, CardLine, CardPart, Mark};
 use gc_ui::state::{StateRow, StateValue};
+use gc_ui::text::spark;
 use jiff::Timestamp;
 
 use crate::model::Model;
@@ -34,6 +36,8 @@ pub(crate) struct PageContext<'a> {
     pub(crate) now: Timestamp,
     /// The plugged connectors, in the order plugged.
     pub(crate) plugged: &'a [Plug],
+    /// What tokens cost, as the settings say.
+    pub(crate) prices: Prices,
 }
 
 impl<'a> PageContext<'a> {
@@ -45,6 +49,7 @@ impl<'a> PageContext<'a> {
             me: &model.me,
             now: model.now,
             plugged: &model.plugged,
+            prices: model.settings.prices(),
         }
     }
 
@@ -101,6 +106,7 @@ pub(crate) fn card(context: &PageContext, spec: &CardSpec) -> Option<Card> {
         Source::Core(Core::Working) => lines(working(context), limit),
         Source::Core(Core::Code) => code(context, limit),
         Source::Core(Core::Recent) => lines(recent(context, limit), usize::MAX),
+        Source::Core(Core::Cost) => cost(context, limit),
         Source::Signal(signal) => signal_card(context, signal, spec.view),
         Source::Page(page) => {
             let content = context.world.page(&context.subject(), page)?;
@@ -288,6 +294,132 @@ fn recent(context: &PageContext, limit: usize) -> Vec<CardLine> {
             }
         })
         .collect()
+}
+
+/// The days the cost card draws, today the last.
+const COST_DAYS: usize = 7;
+
+/// What the project's agents have cost on this machine, at API prices:
+/// in all with its tokens, then each of the last days, the share of each
+/// model family, and the `limit` features that cost the most.
+///
+/// ```text
+/// ≈ $182 API-equivalent · 41M tokens · this Mac
+///
+/// last 7 days  ▁▂▅▃█▆▂  $23.10 today
+/// by model     opus 91% · sonnet 7% · haiku 2%
+/// by feature   HGR-274 $12.40 · HGR-263 $4.10 · HGR-264 $3.80 …
+/// ```
+fn cost(context: &PageContext, limit: usize) -> Vec<CardPart> {
+    let Some(spend) = context.world.spend(context.project) else {
+        return Vec::new();
+    };
+    if spend.tokens() == 0 {
+        return Vec::new();
+    }
+    let prices = &context.prices;
+    let total = spend.cost(prices);
+    let headline = CardLine {
+        mark: None,
+        lead: Some(format!("≈ {}", dollars(total))),
+        text: format!(
+            "API-equivalent · {} tokens · this Mac",
+            tokens(spend.tokens())
+        ),
+        detail: None,
+    };
+    // Lines rather than labelled values: they end in `…` when cut, and a
+    // list of features often is.
+    let row = |label: &str, text: String| CardLine {
+        mark: None,
+        lead: Some(format!("{label:<11}")),
+        text,
+        detail: None,
+    };
+    let daily = spend.daily(prices, COST_DAYS);
+    let today = daily.last().copied().unwrap_or_default();
+    let mut rows = vec![row(
+        &format!("last {COST_DAYS} days"),
+        format!("{}  {} today", spark(&daily), dollars(today)),
+    )];
+    let families: Vec<String> = spend
+        .by_family(prices)
+        .into_iter()
+        .map(|(family, m)| format!("{} {}", family.name(), share(m, total)))
+        .collect();
+    if !families.is_empty() {
+        rows.push(row("by model", families.join(" · ")));
+    }
+    let features = spend.by_feature(prices);
+    if !features.is_empty() {
+        let mut shown: Vec<String> = features
+            .iter()
+            .take(limit)
+            .map(|(feature, m)| format!("{feature} {}", dollars(*m)))
+            .collect();
+        if features.len() > limit {
+            shown.push("…".into());
+        }
+        rows.push(row("by feature", shown.join(" · ")));
+    }
+    vec![CardPart::Lines(vec![headline]), CardPart::Lines(rows)]
+}
+
+/// An amount in dollars: whole dollars from a hundred on, with thousands
+/// apart, else to the cent; less than a cent as such.
+fn dollars(m: Micros) -> String {
+    if m == 0 {
+        return "$0".into();
+    }
+    if m < DOLLAR / 100 {
+        return "<$0.01".into();
+    }
+    let cents = (m + DOLLAR / 200) / (DOLLAR / 100);
+    if cents < 100 * 100 {
+        return format!("${}.{:02}", cents / 100, cents % 100);
+    }
+    let whole = (m + DOLLAR / 2) / DOLLAR;
+    let digits = whole.to_string();
+    let mut grouped = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            grouped.push(',');
+        }
+        grouped.push(c);
+    }
+    format!("${grouped}")
+}
+
+/// A count of tokens, short: `950`, `12k`, `4.2M`, `41M`, `1.3B`.
+fn tokens(n: u64) -> String {
+    let short = |n: u64, unit: u64, suffix: &str| {
+        if n < 10 * unit {
+            let tenths = (n * 10 + unit / 2) / unit;
+            if tenths.is_multiple_of(10) {
+                format!("{}{suffix}", tenths / 10)
+            } else {
+                format!("{}.{}{suffix}", tenths / 10, tenths % 10)
+            }
+        } else {
+            format!("{}{suffix}", (n + unit / 2) / unit)
+        }
+    };
+    match n {
+        0..1_000 => n.to_string(),
+        1_000..1_000_000 => short(n, 1_000, "k"),
+        1_000_000..1_000_000_000 => short(n, 1_000_000, "M"),
+        _ => short(n, 1_000_000_000, "B"),
+    }
+}
+
+/// `part`'s share of `whole`, in whole percent; under one as such.
+fn share(part: Micros, whole: Micros) -> String {
+    let percent = (u128::from(part) * 100 + u128::from(whole) / 2) / u128::from(whole.max(1));
+    if percent == 0 {
+        "<1%".into()
+    } else {
+        format!("{percent}%")
+    }
 }
 
 /// A signal about the project: as a labelled value, or with its mark as
@@ -627,6 +759,7 @@ mod tests {
             me: &me(),
             now: now(),
             plugged: &plugged,
+            prices: Prices::PUBLISHED,
         };
         resolved(&plugged)
             .iter()
@@ -657,9 +790,16 @@ mod tests {
         let titles: Vec<&str> = specs.iter().map(|c| c.title.as_str()).collect();
         assert_eq!(
             titles,
-            ["Needs you", "Working now", "Code", "Recent", "Issues"]
+            [
+                "Needs you",
+                "Working now",
+                "Code",
+                "Recent",
+                "Cost",
+                "Issues"
+            ]
         );
-        assert_eq!(resolved(&[]).len(), 4, "unplugged, its cards go");
+        assert_eq!(resolved(&[]).len(), 5, "unplugged, its cards go");
     }
 
     #[test]
@@ -668,7 +808,82 @@ mod tests {
         assert_eq!(
             titles(&shown(&world)),
             ["Code"],
-            "nothing waits, works, was said or is open"
+            "nothing waits, works, was said, cost or is open"
+        );
+    }
+
+    /// What ground-control's agents spent: Opus for HGR-274 today,
+    /// Sonnet for no feature two days ago, and older Haiku work.
+    fn spent() -> DomainEvent {
+        use gc_domain::cost::{Bucket, Family, Spend, Usage};
+        let today: jiff::civil::Date = "2026-10-16".parse().unwrap();
+        let mut spend = Spend::new(today);
+        let million = |output| Usage {
+            output,
+            ..Usage::default()
+        };
+        let at = |days: i64, family, feature: Option<&str>| Bucket {
+            day: today - jiff::Span::new().days(days),
+            family,
+            feature: feature.map(String::from),
+        };
+        spend.add(at(0, Family::Opus, Some("HGR-274")), million(9_000_000));
+        spend.add(at(2, Family::Sonnet, None), million(1_500_000));
+        spend.add(at(30, Family::Haiku, Some("HGR-263")), million(4_000));
+        DomainEvent::SpendChanged {
+            project: gc(),
+            spend: Box::new(spend),
+            at: now(),
+        }
+    }
+
+    #[test]
+    fn cost_says_the_api_equivalent_by_day_model_and_feature() {
+        let world: World = [project(), spent()].into_iter().collect();
+        let cards = shown(&world);
+        let cost = cards.iter().find(|c| c.title == "Cost").unwrap();
+        assert_eq!(
+            lines_of(cost),
+            [
+                "≈ $195 API-equivalent · 11M tokens · this Mac",
+                "last 7 days ▁▁▁▁▂▁█  $180 today",
+                "by model    opus 92% · sonnet 8% · haiku <1%",
+                "by feature  HGR-274 $180 · HGR-263 <$0.01",
+            ]
+        );
+        let other = DomainEvent::SpendChanged {
+            project: ProjectId::new("airshell"),
+            spend: Box::new(gc_domain::cost::Spend::new("2026-10-16".parse().unwrap())),
+            at: now(),
+        };
+        let world: World = [project(), other].into_iter().collect();
+        assert!(
+            !titles(&shown(&world)).contains(&"Cost"),
+            "nothing spent here"
+        );
+    }
+
+    #[test]
+    fn amounts_and_counts_read_short() {
+        let m = |dollars: f64| (dollars * 1e6) as Micros;
+        let said: Vec<String> = [0.0, 0.004, 0.01, 4.1, 12.4, 99.999, 182.4, 12_345.6]
+            .into_iter()
+            .map(|d| dollars(m(d)))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                "$0", "<$0.01", "$0.01", "$4.10", "$12.40", "$100", "$182", "$12,346"
+            ]
+        );
+        let said: Vec<String> = [950, 12_400, 4_200_000, 41_000_000, 1_250_000_000]
+            .into_iter()
+            .map(tokens)
+            .collect();
+        assert_eq!(said, ["950", "12k", "4.2M", "41M", "1.3B"]);
+        assert_eq!(
+            (share(91, 100), share(4, 1_000), share(0, 0)),
+            ("91%".into(), "<1%".into(), "<1%".into())
         );
     }
 
@@ -842,6 +1057,7 @@ mod tests {
             me: &me(),
             now: now(),
             plugged: &plugged,
+            prices: Prices::PUBLISHED,
         };
         let signal = SignalId::new("github.ci");
         let stat = signal_card(&context, &signal, View::Stat);

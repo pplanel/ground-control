@@ -14,13 +14,14 @@
 //! which reports the fixtures it starts from; outside the demo, [`local`]
 //! reports this machine, you and your projects instead, with what their
 //! working copies ([`git`]) and READMEs ([`readme`]) say, and their
-//! logos ([`logo`]). The [`settings`] files are read and written here
-//! too.
+//! logos ([`logo`]), and what their agents have spent ([`cost`]). The
+//! [`settings`] files are read and written here too.
 
 pub use gc_domain as domain;
 
 pub mod claude;
 pub mod connector;
+pub mod cost;
 pub mod git;
 pub mod github;
 pub mod hooks;

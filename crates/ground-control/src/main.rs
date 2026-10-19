@@ -59,6 +59,7 @@ use gc_backend::claude::{Claude, ClaudeSessions, Held, Peers};
 use gc_backend::connector::{
     Outbox, Plugged, Stamper, Submission, spawn, spawn_agents, spawn_chat, spawn_chat_agents,
 };
+use gc_backend::cost::Costs;
 use gc_backend::domain::id::{HostId, ProjectId};
 use gc_backend::domain::message::About;
 use gc_backend::domain::project::Project;
@@ -101,6 +102,10 @@ const GIT_EVERY: Duration = Duration::from_secs(10);
 /// How often the processes under agents are read, while there are
 /// agents whose processes are known.
 const PROCESSES_EVERY: Duration = Duration::from_secs(5);
+
+/// How often the Claude transcripts are read again for what projects'
+/// agents spent; only what was appended is read.
+const COST_EVERY: Duration = Duration::from_secs(60);
 
 /// Command-line options.
 #[derive(Debug, Parser)]
@@ -861,7 +866,7 @@ async fn run(
             .with_program(args.claude_bin.clone())
             .with_roots(roots.clone())
     });
-    let peers = Peers::new(config, this_host(), paths.clone(), "ground-control");
+    let peers = Peers::new(config.clone(), this_host(), paths.clone(), "ground-control");
     let held_here = {
         let held = held.clone();
         move |about: &About| match about {
@@ -901,6 +906,12 @@ async fn run(
         Processes::new(roots.clone(), PROCESSES_EVERY),
         out.clone(),
     ));
+    if let Some(config) = config.filter(|_| !args.demo) {
+        connectors.push(spawn(
+            Costs::new(config, paths.clone(), COST_EVERY),
+            out.clone(),
+        ));
+    }
     if let Some(dir) = hooks::default_dir() {
         let agents = AgentHooks::new(dir, this_host(), projects.clone()).with_roots(roots.clone());
         connectors.push(spawn(agents, out.clone()));

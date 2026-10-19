@@ -1443,6 +1443,71 @@ async fn a_narrow_overview_stacks_its_cards_70x30() {
     insta::assert_snapshot!(render(&m, 70, 30));
 }
 
+/// What ground-control's agents spent in the week to `now`: mostly
+/// Opus, some of it for features.
+fn spend() -> DomainEvent {
+    use gc_backend::domain::cost::{Bucket, Family, Spend, Usage};
+    let today: jiff::civil::Date = "2026-10-16".parse().unwrap();
+    let mut spend = Spend::new(today);
+    let usage = |output: u64| Usage {
+        input: output / 100,
+        output,
+        cache_write_5m: output,
+        cache_write_1h: output * 2,
+        cache_read: output * 30,
+    };
+    let opus = [
+        100_000, 200_000, 500_000, 300_000, 700_000, 600_000, 200_000,
+    ];
+    for (ago, output) in (0..7).rev().zip(opus) {
+        let day = today - jiff::Span::new().days(ago);
+        let bucket = |family, feature: Option<&str>| Bucket {
+            day,
+            family,
+            feature: feature.map(String::from),
+        };
+        spend.add(bucket(Family::Opus, None), usage(output));
+        spend.add(bucket(Family::Sonnet, None), usage(output / 6));
+        spend.add(bucket(Family::Haiku, Some("HGR-264")), usage(output / 2));
+    }
+    for (feature, output) in [
+        ("HGR-274", 400_000),
+        ("HGR-263", 130_000),
+        ("HGR-264", 120_000),
+        ("HGR-265", 90_000),
+        ("HGR-266", 60_000),
+        ("HGR-267", 30_000),
+        ("HGR-268", 20_000),
+    ] {
+        let bucket = Bucket {
+            day: today - jiff::Span::new().days(9),
+            family: Family::Opus,
+            feature: Some(feature.into()),
+        };
+        spend.add(bucket, usage(output));
+    }
+    DomainEvent::SpendChanged {
+        project: ProjectId::new("ground-control"),
+        spend: Box::new(spend),
+        at: now(),
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_overview_says_what_the_project_cost_120x40() {
+    let mut m = in_ground_control();
+    with_tables(&mut m).await;
+    update(
+        &mut m,
+        Msg::Resize {
+            width: 120,
+            height: 40,
+        },
+    );
+    update(&mut m, Msg::Domain(spend()));
+    insta::assert_snapshot!(render(&m, 120, 40));
+}
+
 /// A connector of notes, with one page about projects: a sidebar on
 /// each side, the right one always showing where the notes come from.
 fn notes() -> Plug {

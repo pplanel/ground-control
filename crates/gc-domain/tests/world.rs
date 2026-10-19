@@ -1,5 +1,6 @@
 //! How the world folds events, and how rooms select from it.
 
+use gc_domain::cost::{Bucket, Family, Spend, Usage};
 use gc_domain::event::DomainEvent;
 use gc_domain::host::Host;
 use gc_domain::id::{
@@ -817,4 +818,35 @@ fn a_session_works_in_the_deepest_worktree_that_holds_its_folder() {
         0,
         "gone agents leave"
     );
+}
+
+fn spend(output: u64, minute: u32) -> DomainEvent {
+    let today = "2026-10-19".parse().unwrap();
+    let mut spend = Spend::new(today);
+    spend.add(
+        Bucket {
+            day: today,
+            family: Family::Opus,
+            feature: Some("HGR-276".into()),
+        },
+        Usage {
+            output,
+            ..Usage::default()
+        },
+    );
+    DomainEvent::SpendChanged {
+        project: gc(),
+        spend: Box::new(spend),
+        at: at(minute),
+    }
+}
+
+#[test]
+fn a_projects_spend_is_the_one_told_latest_in_any_order() {
+    let tokens = |w: &World| w.spend(&gc()).map(Spend::tokens);
+    assert_eq!(tokens(&world([spend(10, 1), spend(25, 2)])), Some(25));
+    assert_eq!(tokens(&world([spend(25, 2), spend(10, 1)])), Some(25));
+    assert_eq!(tokens(&world([])), None);
+    let snapshot = DomainEvent::Snapshot(Box::new(world([spend(25, 2)])));
+    assert_eq!(tokens(&world([spend(10, 1), snapshot])), Some(25));
 }

@@ -1,13 +1,15 @@
 //! Facts that change the world. Backends produce them; [`World`] folds them.
 //!
 //! Facts about state (a machine, a project, a member, a presence, a signal,
-//! a session's runtime, a task, processes, worktrees) say when they were
+//! a session's runtime, a task, processes, worktrees, what a project
+//! cost) say when they were
 //! true, so the world keeps the latest whatever order they arrive in.
 //!
 //! [`World`]: crate::world::World
 
 use jiff::Timestamp;
 
+use crate::cost::Spend;
 use crate::form::Question;
 use crate::host::Host;
 use crate::id::{
@@ -173,6 +175,16 @@ pub enum DomainEvent {
         project: ProjectId,
         /// Its main working copy first, then the linked ones.
         worktrees: Vec<Worktree>,
+        /// When this was true.
+        at: Timestamp,
+    },
+    /// What a project's agents have spent on this machine, all of it,
+    /// as its Claude Code transcripts tell (see [`crate::cost`]).
+    SpendChanged {
+        /// The project.
+        project: ProjectId,
+        /// Its tokens, by day, model family and feature.
+        spend: Box<Spend>,
         /// When this was true.
         at: Timestamp,
     },

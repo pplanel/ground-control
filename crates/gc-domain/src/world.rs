@@ -8,7 +8,7 @@
 //!
 //! - state (a machine, a project, a member, a presence, a signal, what a
 //!   page shows, a session's runtime, a task, an agent's processes, a
-//!   project's worktrees) keeps the fact that was true latest; at the same
+//!   project's worktrees, what it cost) keeps the fact that was true latest; at the same
 //!   moment, the greater value, so a tie is settled the same way everywhere;
 //! - a member a source only infers gives way to the member a source that
 //!   knows it upserts, whichever arrived first;
@@ -33,6 +33,7 @@ use std::path::Path;
 
 use jiff::Timestamp;
 
+use crate::cost::Spend;
 use crate::event::DomainEvent;
 use crate::form::Question;
 use crate::host::Host;
@@ -105,6 +106,8 @@ pub struct World {
     processes: BTreeMap<MemberId, Latest<Vec<Process>>>,
     /// Each project's worktrees.
     worktrees: BTreeMap<ProjectId, Latest<Vec<Worktree>>>,
+    /// What each project's agents have spent.
+    spend: BTreeMap<ProjectId, Latest<Spend>>,
     /// Members as shown: with their latest presence.
     shown_members: BTreeMap<MemberId, Member>,
 }
@@ -234,6 +237,9 @@ impl World {
                 worktrees,
                 at,
             } => keep_latest(&mut self.worktrees, project, at, worktrees),
+            DomainEvent::SpendChanged { project, spend, at } => {
+                keep_latest(&mut self.spend, project, at, *spend);
+            }
         }
     }
 
@@ -299,6 +305,9 @@ impl World {
         }
         for (id, Latest { at, value }) in other.worktrees {
             keep_latest(&mut self.worktrees, id, at, value);
+        }
+        for (id, Latest { at, value }) in other.spend {
+            keep_latest(&mut self.spend, id, at, value);
         }
         let members: Vec<_> = self
             .members
@@ -576,6 +585,11 @@ impl World {
         self.worktrees
             .get(project)
             .map_or(&[], |latest| latest.value.as_slice())
+    }
+
+    /// What `project`'s agents have spent, if a source told it.
+    pub fn spend(&self, project: &ProjectId) -> Option<&Spend> {
+        self.spend.get(project).map(|latest| &latest.value)
     }
 
     /// The worktree of `project` that `cwd` is in: the deepest that holds

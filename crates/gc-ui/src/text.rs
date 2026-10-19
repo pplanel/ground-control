@@ -21,6 +21,27 @@ pub fn truncate(s: &str, width: usize) -> String {
     format!("{head}…")
 }
 
+/// `values` as a sparkline, a block a value, each as tall as it is
+/// against the greatest; nothing is the lowest block.
+///
+/// ```
+/// use gc_ui::text::spark;
+///
+/// assert_eq!(spark(&[0, 1, 4, 2, 8, 6, 1]), "▁▂▅▃█▆▂");
+/// assert_eq!(spark(&[0, 0]), "▁▁");
+/// ```
+pub fn spark(values: &[u64]) -> String {
+    const BLOCKS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+    let top = values.iter().copied().max().unwrap_or(0).max(1);
+    values
+        .iter()
+        .map(|&v| {
+            let step = (u128::from(v) * 7 + u128::from(top) / 2) / u128::from(top);
+            BLOCKS[usize::try_from(step).unwrap_or(7).min(7)]
+        })
+        .collect()
+}
+
 /// Wraps `text` into lines of at most `width` columns, where the first
 /// line starts after something `head` columns wide (an author, a marker).
 /// Words never break at hyphens; a word longer than a line is split.

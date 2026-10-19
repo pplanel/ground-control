@@ -73,6 +73,7 @@ fn kind(event: &DomainEvent) -> &'static str {
         DomainEvent::TaskChanged { .. } => "task",
         DomainEvent::ProcessesChanged { .. } => "processes",
         DomainEvent::WorktreesChanged { .. } => "worktrees",
+        DomainEvent::SpendChanged { .. } => "spend",
     }
 }
 

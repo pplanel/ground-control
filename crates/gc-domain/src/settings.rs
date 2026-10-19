@@ -29,6 +29,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use crate::channel::{ActionClass, Channel, Policy};
+use crate::cost::{Family, Price, Prices};
 use crate::form::{FieldKind, FormSpec};
 use crate::id::{ActionId, ProjectId};
 
@@ -83,6 +84,14 @@ pub enum Key {
     /// Whether the Agents tab reopens on the page last shown, rather
     /// than on Runtime.
     AgentsRememberPage,
+    /// What Fable's tokens cost at API prices, per million.
+    PriceFable,
+    /// What Opus's tokens cost at API prices, per million.
+    PriceOpus,
+    /// What Sonnet's tokens cost at API prices, per million.
+    PriceSonnet,
+    /// What Haiku's tokens cost at API prices, per million.
+    PriceHaiku,
 }
 
 /// What kind of value a setting takes.
@@ -124,7 +133,7 @@ pub enum Applies {
 
 impl Key {
     /// Every setting, in the order the Settings tab lists them.
-    pub const ALL: [Key; 13] = [
+    pub const ALL: [Key; 17] = [
         Key::WorkingCopy,
         Key::Description,
         Key::Logo,
@@ -137,6 +146,10 @@ impl Key {
         Key::ClaudeAlways,
         Key::OverviewCards,
         Key::AgentsRememberPage,
+        Key::PriceOpus,
+        Key::PriceSonnet,
+        Key::PriceHaiku,
+        Key::PriceFable,
         Key::Sources,
     ];
 
@@ -165,6 +178,10 @@ impl Key {
             Self::ClaudeAlways => "claude.always",
             Self::OverviewCards => "overview.cards",
             Self::AgentsRememberPage => "agents.remember_page",
+            Self::PriceFable => "prices.fable",
+            Self::PriceOpus => "prices.opus",
+            Self::PriceSonnet => "prices.sonnet",
+            Self::PriceHaiku => "prices.haiku",
         }
     }
 
@@ -189,6 +206,10 @@ impl Key {
             Self::ClaudeAlways => "Claude always allows",
             Self::OverviewCards => "Overview cards",
             Self::AgentsRememberPage => "Agents remembers page",
+            Self::PriceFable => "Fable price",
+            Self::PriceOpus => "Opus price",
+            Self::PriceSonnet => "Sonnet price",
+            Self::PriceHaiku => "Haiku price",
         }
     }
 
@@ -210,6 +231,9 @@ impl Key {
             Self::AgentsRememberPage => {
                 "on: the Agents tab reopens on the page last shown; off: on Runtime"
             }
+            Self::PriceFable | Self::PriceOpus | Self::PriceSonnet | Self::PriceHaiku => {
+                "$ per million tokens: input / output / cache write 5m / 1h / cache read"
+            }
         }
     }
 
@@ -218,6 +242,7 @@ impl Key {
         match self {
             Self::Sources | Self::WorkingCopy | Self::Logo => Kind::Path,
             Self::Description | Self::Accent | Self::MatrixRoom => Kind::Text,
+            Self::PriceFable | Self::PriceOpus | Self::PriceSonnet | Self::PriceHaiku => Kind::Text,
             Self::MatrixMay => Kind::Set(MATRIX_MAY),
             Self::ClaudeMode => Kind::Choice(CLAUDE_MODES),
             Self::ClaudeModel => Kind::Choice(CLAUDE_MODELS),
@@ -230,7 +255,11 @@ impl Key {
     /// Where it may be set.
     pub fn reach(self) -> Reach {
         match self {
-            Self::Sources => Reach::Global,
+            Self::Sources
+            | Self::PriceFable
+            | Self::PriceOpus
+            | Self::PriceSonnet
+            | Self::PriceHaiku => Reach::Global,
             Self::WorkingCopy | Self::Description | Self::Logo | Self::MatrixRoom => Reach::Project,
             _ => Reach::Both,
         }
@@ -264,7 +293,11 @@ impl Key {
             | Self::ClaudeModel
             | Self::ClaudeEffort
             | Self::OverviewCards
-            | Self::AgentsRememberPage => Applies::Now,
+            | Self::AgentsRememberPage
+            | Self::PriceFable
+            | Self::PriceOpus
+            | Self::PriceSonnet
+            | Self::PriceHaiku => Applies::Now,
             Self::Logo | Self::Accent | Self::ClaudeAlways => Applies::NotYet,
         }
     }
@@ -279,6 +312,22 @@ impl Key {
             Self::ClaudeEffort => Some(Value::Text("default".into())),
             Self::ClaudeAlways => Some(Value::List(Vec::new())),
             Self::AgentsRememberPage => Some(Value::Text(ON_OFF[0].into())),
+            Self::PriceFable | Self::PriceOpus | Self::PriceSonnet | Self::PriceHaiku => {
+                let family = self.family()?;
+                let price = Prices::PUBLISHED.of(family)?;
+                Some(Value::Text(price.to_string()))
+            }
+            _ => None,
+        }
+    }
+
+    /// The model family whose price it is, for a price.
+    pub fn family(self) -> Option<Family> {
+        match self {
+            Self::PriceFable => Some(Family::Fable),
+            Self::PriceOpus => Some(Family::Opus),
+            Self::PriceSonnet => Some(Family::Sonnet),
+            Self::PriceHaiku => Some(Family::Haiku),
             _ => None,
         }
     }
@@ -321,6 +370,9 @@ impl Key {
     pub fn check(self, value: Value) -> Result<Value, String> {
         let name = self.name();
         match (self.kind(), value) {
+            (Kind::Text, Value::Text(text)) if self.family().is_some() => Price::parse(&text)
+                .map(|price| Value::Text(price.to_string()))
+                .map_err(|why| format!("{name}: {why}")),
             (Kind::Text | Kind::Path, Value::Text(text)) => {
                 let text = text.trim();
                 if text.is_empty() {
@@ -681,6 +733,36 @@ impl Settings {
     pub fn working_copy(&self, project: &ProjectId, home: Option<&Path>) -> Option<PathBuf> {
         self.text(Some(project), Key::WorkingCopy)
             .map(|path| expand(&path, home))
+    }
+
+    /// What each model family's tokens cost, as the prices settings
+    /// say; a family whose setting doesn't read as a price keeps the
+    /// published one.
+    ///
+    /// ```
+    /// use gc_domain::cost::{DOLLAR, Prices};
+    /// use gc_domain::settings::{Edit, Key, Scope, Settings, Value};
+    ///
+    /// let mut settings = Settings::default();
+    /// assert_eq!(settings.prices(), Prices::PUBLISHED);
+    /// let opus = Value::Text("5 / 25 / 6.25 / 10 / 0.50".into());
+    /// settings.apply(Edit::Set { scope: Scope::Global, key: Key::PriceOpus, value: opus }).unwrap();
+    /// assert_eq!(settings.prices().opus.output, 25 * DOLLAR);
+    /// assert_eq!(settings.prices().sonnet, Prices::PUBLISHED.sonnet);
+    /// ```
+    pub fn prices(&self) -> Prices {
+        let price = |key: Key, published: Price| {
+            self.text(None, key)
+                .and_then(|text| Price::parse(&text).ok())
+                .unwrap_or(published)
+        };
+        let published = Prices::PUBLISHED;
+        Prices {
+            fable: price(Key::PriceFable, published.fable),
+            opus: price(Key::PriceOpus, published.opus),
+            sonnet: price(Key::PriceSonnet, published.sonnet),
+            haiku: price(Key::PriceHaiku, published.haiku),
+        }
     }
 
     /// What each channel may do on your behalf about `project` (or

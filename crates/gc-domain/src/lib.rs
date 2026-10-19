@@ -71,6 +71,9 @@
 //! - A project's overview is a grid of [`card`]s, each a query over the
 //!   facts the world keeps: Ground Control's defaults, then those plugged
 //!   connectors suggest; settings may pick and reorder them.
+//! - What a project's agents cost is [`cost`]: tokens by day, model
+//!   family and feature, priced at API rates from the settings, as an
+//!   equivalent: on a subscription nothing is paid per token.
 //! - [`settings`] resolve each value from a flag, the project's own
 //!   settings, the global ones, then the default, saying which; the
 //!   settings themselves are a closed set of keys.
@@ -83,6 +86,7 @@ pub mod action;
 pub mod card;
 pub mod channel;
 pub mod command;
+pub mod cost;
 pub mod event;
 pub mod form;
 pub mod host;
