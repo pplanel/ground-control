@@ -16,7 +16,7 @@ use ratatui_textarea::TextArea;
 
 use crate::complete::{Step, accept, cancel, complete};
 use crate::form::{self, OpenForm, Outcome};
-use crate::model::{Mode, Model, Screen, Status};
+use crate::model::{Mode, Model, ProjectTab, Screen, Status};
 use crate::nav::{Direction, Intent, Panel, Resolution, step};
 use crate::present;
 use crate::reader::{self, Reading};
@@ -309,7 +309,7 @@ fn show_request(model: &mut Model, permission: &PermissionId) {
     if model.screen != Screen::Room(room.clone()) {
         open_room(model, room);
     }
-    model.tab = None;
+    model.project_tab = ProjectTab::Agents;
     model.focus = Panel::Feed;
     model.selected_message = Some(message);
 }
@@ -356,7 +356,7 @@ fn decide(model: &mut Model, decision: Decision, origin: Origin) -> Vec<Effect> 
     let selected = model
         .selected_message
         .clone()
-        .filter(|id| model.focus() == Panel::Feed && pending.contains(id));
+        .filter(|id| model.shows_feed() && model.focus() == Panel::Feed && pending.contains(id));
     let target = match origin {
         Origin::Key => selected,
         Origin::Command => selected.or_else(|| pending.first().cloned()),
@@ -389,7 +389,8 @@ fn decide(model: &mut Model, decision: Decision, origin: Origin) -> Vec<Effect> 
 }
 
 /// Moves the feed's selection to the next (or previous) request waiting,
-/// and the focus to the feed; from no selection, the oldest (or newest).
+/// and the focus to the feed (in a project, on its Agents tab); from no
+/// selection, the oldest (or newest).
 fn jump_to_pending(model: &mut Model, forward: bool) {
     let pending = pending_here(model);
     if pending.is_empty() {
@@ -418,6 +419,10 @@ fn jump_to_pending(model: &mut Model, forward: bool) {
     };
     model.selected_message = target.cloned();
     model.focus = Panel::Feed;
+    // In a project, requests are read in its agents' feed.
+    if model.project_tab().is_some() {
+        model.project_tab = ProjectTab::Agents;
+    }
 }
 
 /// Carries out one of the app's own actions.
@@ -458,6 +463,8 @@ fn act(model: &mut Model, intent: Intent, origin: Origin) -> Vec<Effect> {
         }
         Intent::NextTab => step_tab(model, true),
         Intent::PreviousTab => step_tab(model, false),
+        Intent::NextTable => step_table(model, true),
+        Intent::PreviousTable => step_table(model, false),
         Intent::NextPending => jump_to_pending(model, true),
         Intent::PreviousPending => jump_to_pending(model, false),
         Intent::Write => start_writing(model, ""),
@@ -488,7 +495,7 @@ fn act(model: &mut Model, intent: Intent, origin: Origin) -> Vec<Effect> {
             (Panel::Navigator, Some(room)) if model.screen == Screen::Lobby => {
                 open_room(model, room);
             }
-            (Panel::Feed, _) if model.tab.is_none() => read_selected(model),
+            (Panel::Feed, _) if model.shows_feed() => read_selected(model),
             _ => {}
         },
     }
@@ -536,10 +543,12 @@ fn move_selection(model: &mut Model, intent: Intent) {
                 model.selected_member = step(&members, model.selected_member.as_ref(), intent);
             }
         }
-        Panel::Feed if model.tab.is_some() => {
+        Panel::Feed if model.tab().is_some() => {
             let rows: Vec<usize> = (0..present::tab_rows(model).len()).collect();
             model.selected_row = step(&rows, model.selected_row.as_ref(), intent);
         }
+        // The overview and settings have nothing to select yet.
+        Panel::Feed if !model.shows_feed() => {}
         Panel::Feed => {
             let messages = present::message_order(&model.world, room.as_ref());
             model.selected_message = step(&messages, model.selected_message.as_ref(), intent);
@@ -564,26 +573,60 @@ fn open_room(model: &mut Model, room: Room) {
     model.focus = Panel::Feed;
     model.selected_message = None;
     model.selected_member = None;
-    model.tab = None;
+    model.project_tab = ProjectTab::Overview;
     model.selected_row = None;
 }
 
-/// Shows the open room's next (or previous) tab, the chat counting as
-/// the first, wrapping around.
+/// Shows the open project's next (or previous) tab, wrapping around.
 fn step_tab(model: &mut Model, forward: bool) {
-    let Screen::Room(room) = &model.screen else {
+    let Some(here) = model.project_tab().cloned() else {
         return;
     };
-    let tabs: Vec<Option<TabId>> = std::iter::once(None)
-        .chain(model.tabs_of(room).into_iter().map(|t| Some(t.id.clone())))
-        .collect();
-    let here = tabs.iter().position(|t| *t == model.tab).unwrap_or(0);
-    let next = if forward {
-        (here + 1) % tabs.len()
-    } else {
-        (here + tabs.len() - 1) % tabs.len()
+    let tabs = model.project_tabs();
+    // A connector's tab is the same tab whichever table it shows.
+    let same = |tab: &ProjectTab| match (tab, &here) {
+        (ProjectTab::Connector(a), ProjectTab::Connector(b)) => {
+            model.plug_of(a).map(|p| &p.name) == model.plug_of(b).map(|p| &p.name)
+        }
+        _ => *tab == here,
     };
-    model.tab = tabs[next].clone();
+    let at = tabs.iter().position(same).unwrap_or(0);
+    let next = if forward {
+        (at + 1) % tabs.len()
+    } else {
+        (at + tabs.len() - 1) % tabs.len()
+    };
+    show_tab(model, tabs[next].clone());
+}
+
+/// Shows the next (or previous) table of the connector whose tab is up,
+/// wrapping around.
+fn step_table(model: &mut Model, forward: bool) {
+    let Some(here) = model.tab().cloned() else {
+        model.status = Some(Status::Info(
+            "only a connector's tab has tables to go through".into(),
+        ));
+        return;
+    };
+    let Some(plug) = model.plug_of(&here) else {
+        return;
+    };
+    let tables: Vec<_> = Model::tables_of(plug)
+        .into_iter()
+        .map(|t| t.id.clone())
+        .collect();
+    let at = tables.iter().position(|t| *t == here).unwrap_or(0);
+    let next = if forward {
+        (at + 1) % tables.len()
+    } else {
+        (at + tables.len() - 1) % tables.len()
+    };
+    show_tab(model, ProjectTab::Connector(tables[next].clone()));
+}
+
+/// Puts `tab` up in the open project, with the focus in its middle.
+fn show_tab(model: &mut Model, tab: ProjectTab) {
+    model.project_tab = tab;
     model.selected_row = None;
     model.focus = Panel::Feed;
 }
@@ -601,9 +644,7 @@ fn go_to_tab(model: &mut Model, tab: TabId) -> Vec<Effect> {
     if model.screen != Screen::Room(room.clone()) {
         open_room(model, room);
     }
-    model.tab = Some(tab);
-    model.selected_row = None;
-    model.focus = Panel::Feed;
+    show_tab(model, ProjectTab::Connector(tab));
     vec![]
 }
 

@@ -32,7 +32,7 @@ mod update;
 mod view;
 
 pub use metrics::Metrics;
-pub use model::{Mode, Model, Screen, Status};
+pub use model::{Mode, Model, ProjectTab, Screen, Status};
 pub use registry::{CommandError, Entry, Registry, Run};
 pub use update::{Effect, Msg, update};
 pub use view::view;

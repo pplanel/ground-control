@@ -1,6 +1,6 @@
 # Ground Control
 
-A terminal command center shaped like a chat lobby. Every project is a room: the center is the chat and feed, the side bars show the agents working on it and the project's state and actions, and tabs inside the room manage Linear, GitHub issues, workflows, environments and secrets. One level up, the lobby shows what belongs to no room, such as the machines' own news, and holds direct messages with coordinators and colleagues; what happens in a room stays there.
+A terminal command center shaped like a chat lobby. Every project is a room, its control room: a header says what and where it is (its working copy, repository, branch and what needs you), and tabs under it hold its overview, its agents with their chat, a tab per plugged connector (Linear; GitHub's issues, workflows, environments and secrets) and its settings. One level up, the lobby shows what belongs to no room, such as the machines' own news, and holds direct messages with coordinators and colleagues; what happens in a room stays there.
 
 Status: a working prototype. `cargo run -- --demo` opens it on a scripted mock world; without `--demo` it shows only what is real: this machine, you, and the projects you list with `--project` (or in `~/.config/ground-control/projects`, one a line). The roadmap is the Linear project [Ground Control TUI](https://linear.app/pplanel/project/ground-control-tui-751dcd19e31b) (team Hangar).
 

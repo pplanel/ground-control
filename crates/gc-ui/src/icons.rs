@@ -43,8 +43,10 @@ pub struct Icons {
     pub idle: &'static str,
     /// An agent done.
     pub done: &'static str,
-    /// Before a branch name.
+    /// Before a branch name, and before a count of worktrees.
     pub branch: &'static str,
+    /// A project, until it has an icon of its own.
+    pub project: &'static str,
     /// The Alerts room.
     pub alerts: &'static str,
     /// A direct conversation.
@@ -84,6 +86,7 @@ impl Icons {
             idle: nerd!("oct-dot"),
             done: nerd!("oct-check"),
             branch: nerd!("oct-git_branch"),
+            project: nerd!("oct-repo"),
             alerts: nerd!("oct-alert"),
             direct: nerd!("oct-comment"),
             online: nerd!("md-laptop"),
@@ -117,6 +120,7 @@ impl Icons {
             idle: "○",
             done: "✓",
             branch: "⎇",
+            project: "◈",
             alerts: "»",
             direct: "@",
             online: "●",

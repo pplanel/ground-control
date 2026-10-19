@@ -5,6 +5,8 @@
 //! messages comes from one place ([`room_order`], [`message_order`]), used
 //! both to draw and to move the selection, so the two can't disagree.
 
+use std::path::Path;
+
 use gc_domain::World;
 use gc_domain::id::{MemberId, MessageId, ProjectId};
 use gc_domain::member::{AgentRole, MemberKind, Presence};
@@ -12,22 +14,24 @@ use gc_domain::message::{About, Content, Message, Source};
 use gc_domain::plug::Plug;
 use gc_domain::room::Room;
 use gc_domain::signal::{SignalSpec, Subject, SubjectKind, Tone, Value};
-use gc_domain::tab::Row;
+use gc_domain::tab::{Row, TabSpec};
 use gc_ui::feed::{Author, AuthorKind, FeedLine, FeedRow};
+use gc_ui::header::ProjectHeader;
 use gc_ui::help::HelpRow;
 use gc_ui::hints::Hint;
 use gc_ui::hosts::HostRow;
 use gc_ui::markdown::Format;
 use gc_ui::members::MemberRow;
 use gc_ui::navigator::{NavEntry, NavSection};
+use gc_ui::needs::NeedsRow;
 use gc_ui::pairs::Pair;
 use gc_ui::projects::ProjectCard;
 use gc_ui::rooms::{RoomKind, RoomRow};
 use gc_ui::state::{StateRow, StateValue, presence_word};
 use jiff::Timestamp;
 
-use crate::model::Mode;
-use crate::registry::{Registry, Run};
+use crate::model::{Mode, Model, ProjectTab, Screen};
+use crate::registry::{Entry, Registry, Run};
 
 /// Every room in navigator order: projects, then views, then direct
 /// conversations.
@@ -272,10 +276,6 @@ pub(crate) fn room_state(
     };
     match room {
         Room::Project(id) => {
-            let project = world.project(id);
-            let branch = project
-                .and_then(|p| p.branch.clone())
-                .unwrap_or_else(|| "none".into());
             let working = world
                 .members_of(id)
                 .filter_map(|m| m.agent())
@@ -293,11 +293,8 @@ pub(crate) fn room_state(
                         value: StateValue::Signal(world.signal(&subject, &spec.id)?.clone()),
                     })
                 });
-            let mut rows = vec![StateRow {
-                label: "branch".into(),
-                value: StateValue::Text(branch),
-            }];
-            rows.extend(signal_rows);
+            // The branch is in the project's header.
+            let mut rows: Vec<StateRow> = signal_rows.collect();
             rows.extend(
                 [
                     StateRow {
@@ -410,10 +407,15 @@ pub(crate) fn hosts(world: &World) -> Vec<HostRow> {
 /// The connectors' actions, each by its keys (or its `/command` when it
 /// has none) and what it does.
 pub(crate) fn actions(registry: &Registry) -> Vec<Pair> {
+    actions_where(registry, |_| true)
+}
+
+/// The connectors' actions `keep` keeps, as [`actions`] shows them.
+fn actions_where(registry: &Registry, keep: impl Fn(&Entry) -> bool) -> Vec<Pair> {
     registry
         .entries()
         .iter()
-        .filter(|e| matches!(e.run, Run::Connector(..)))
+        .filter(|e| matches!(e.run, Run::Connector(..)) && keep(e))
         .filter_map(|e| {
             let key = registry
                 .keymap()
@@ -425,6 +427,12 @@ pub(crate) fn actions(registry: &Registry) -> Vec<Pair> {
             })
         })
         .collect()
+}
+
+/// The actions of the connector named `name`, as [`actions`] shows them.
+pub(crate) fn actions_of(registry: &Registry, name: &str) -> Vec<Pair> {
+    let prefix = format!("{name}.");
+    actions_where(registry, |entry| entry.id.to_string().starts_with(&prefix))
 }
 
 /// The plugged connectors, each with what it brings.
@@ -568,9 +576,9 @@ pub(crate) fn ago(now: Timestamp, at: Timestamp) -> String {
 }
 
 /// The open tab's rows: its table about the open project, or none.
-pub(crate) fn tab_rows(model: &crate::model::Model) -> &[Row] {
-    match (&model.screen, &model.tab) {
-        (crate::model::Screen::Room(Room::Project(project)), Some(tab)) => model
+pub(crate) fn tab_rows(model: &Model) -> &[Row] {
+    match (&model.screen, model.tab()) {
+        (Screen::Room(Room::Project(project)), Some(tab)) => model
             .world
             .table(&Subject::Project(project.clone()), tab)
             .unwrap_or_default(),
@@ -578,9 +586,113 @@ pub(crate) fn tab_rows(model: &crate::model::Model) -> &[Row] {
     }
 }
 
+/// `project`'s header: its name, working copy, repository and branch,
+/// and how many of its requests wait for you. Paths under `home` show
+/// from `~`.
+pub(crate) fn header(world: &World, project: &ProjectId, home: Option<&Path>) -> ProjectHeader {
+    let known = world.project(project);
+    let git = known.and_then(|p| p.git).unwrap_or_default();
+    let upstream = git.upstream.unwrap_or_default();
+    ProjectHeader {
+        name: project.to_string(),
+        path: known
+            .and_then(|p| p.path.as_deref())
+            .map(|p| shown_path(p, home)),
+        repository: known.and_then(|p| p.repository.clone()),
+        branch: known.and_then(|p| p.branch.clone()),
+        ahead: upstream.ahead,
+        behind: upstream.behind,
+        dirty: git.dirty,
+        worktrees: git.worktrees,
+        needs_you: world.pending(Some(&Room::Project(project.clone()))).count(),
+    }
+}
+
+/// `path` as shown: from `~` when it is under `home`.
+pub(crate) fn shown_path(path: &Path, home: Option<&Path>) -> String {
+    match home.and_then(|home| path.strip_prefix(home).ok()) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".into(),
+        Some(rest) => format!("~/{}", rest.display()),
+        None => path.display().to_string(),
+    }
+}
+
+/// The labels of a project's tabs, and which is up.
+pub(crate) fn project_tabs(model: &Model) -> (Vec<String>, usize) {
+    let tabs = model.project_tabs();
+    let here = model.project_tab().cloned().unwrap_or_default();
+    let open_plug = model.tab().and_then(|t| model.plug_of(t)).map(|p| &p.name);
+    let labels = tabs
+        .iter()
+        .map(|tab| match tab {
+            ProjectTab::Overview => "Overview".to_string(),
+            ProjectTab::Agents => "Agents".to_string(),
+            ProjectTab::Connector(table) => model
+                .plug_of(table)
+                .map(|plug| {
+                    if plug.title.is_empty() {
+                        plug.name.clone()
+                    } else {
+                        plug.title.clone()
+                    }
+                })
+                .unwrap_or_else(|| table.to_string()),
+            ProjectTab::Settings => "Settings".to_string(),
+        })
+        .collect();
+    let current = tabs
+        .iter()
+        .position(|tab| match (tab, &here) {
+            (ProjectTab::Connector(t), ProjectTab::Connector(_)) => {
+                model.plug_of(t).map(|p| &p.name) == open_plug
+            }
+            _ => *tab == here,
+        })
+        .unwrap_or(0);
+    (labels, current)
+}
+
+/// The tables of the connector whose tab is up, labelled, and which is
+/// shown; `None` when no connector's tab is up.
+pub(crate) fn tables(model: &Model) -> Option<(Vec<&TabSpec>, usize)> {
+    let open = model.tab()?;
+    let tables = Model::tables_of(model.plug_of(open)?);
+    let current = tables.iter().position(|t| t.id == *open).unwrap_or(0);
+    Some((tables, current))
+}
+
+/// The requests waiting in `room`, oldest first, as cards.
+pub(crate) fn needs(world: &World, me: &MemberId, now: Timestamp, room: &Room) -> Vec<NeedsRow> {
+    let mut waiting: Vec<_> = world.pending(Some(room)).collect();
+    waiting.sort_by_key(|(m, _)| (m.at, m.id.clone()));
+    waiting
+        .into_iter()
+        .map(|(message, request)| NeedsRow {
+            time: ago(now, message.at),
+            room: label(world, &message.about, me),
+            author: author(world, &request.from),
+            tool: request.tool.clone(),
+            summary: request.summary.clone(),
+        })
+        .collect()
+}
+
+/// The members of `room` doing something or waiting on you, in
+/// [`member_order`].
+pub(crate) fn working(world: &World, room: &Room, me: &MemberId) -> Vec<MemberRow> {
+    room_members(world, room, me)
+        .into_iter()
+        .filter(|row| {
+            row.presence
+                .as_ref()
+                .is_some_and(|p| p.busy() || *p == Presence::Waiting)
+        })
+        .collect()
+}
+
 /// What `/metrics` shows: uptime, frames, events by kind, commands,
 /// what the world holds and what is plugged.
-pub(crate) fn metrics(model: &crate::model::Model) -> Vec<HelpRow> {
+pub(crate) fn metrics(model: &Model) -> Vec<HelpRow> {
     let m = &model.metrics;
     let ms = |d: std::time::Duration| format!("{:.1} ms", d.as_secs_f64() * 1000.0);
     let up = model.now.duration_since(model.started).as_secs().max(0);
@@ -626,6 +738,23 @@ pub(crate) fn metrics(model: &crate::model::Model) -> Vec<HelpRow> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paths_under_home_show_from_a_tilde() {
+        let home = Some(Path::new("/Users/pplanel"));
+        let shown = |p: &str| shown_path(Path::new(p), home);
+        assert_eq!(
+            shown("/Users/pplanel/src/ground-control"),
+            "~/src/ground-control"
+        );
+        assert_eq!(shown("/Users/pplanel"), "~");
+        assert_eq!(
+            shown("/Users/pplanelx/src"),
+            "/Users/pplanelx/src",
+            "a prefix only, not under it"
+        );
+        assert_eq!(shown_path(Path::new("/srv/x"), None), "/srv/x");
+    }
 
     #[test]
     fn ago_uses_the_largest_whole_unit() {

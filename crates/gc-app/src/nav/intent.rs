@@ -55,6 +55,10 @@ pub enum Intent {
     NextTab,
     /// Show the room's previous tab.
     PreviousTab,
+    /// Show the next table in a connector's tab.
+    NextTable,
+    /// Show the previous table in a connector's tab.
+    PreviousTable,
     /// Open the room switcher.
     Switch,
     /// Show or hide what the app counts about itself.
@@ -65,7 +69,7 @@ pub enum Intent {
 
 impl Intent {
     /// Every intent, in the order help lists them.
-    pub const ALL: [Self; 23] = [
+    pub const ALL: [Self; 25] = [
         Self::Down,
         Self::Up,
         Self::Top,
@@ -86,6 +90,8 @@ impl Intent {
         Self::PreviousPending,
         Self::NextTab,
         Self::PreviousTab,
+        Self::NextTable,
+        Self::PreviousTable,
         Self::Switch,
         Self::Metrics,
         Self::Answer,
@@ -121,6 +127,8 @@ impl Intent {
             Self::PreviousPending => "pending.previous",
             Self::NextTab => "tab.next",
             Self::PreviousTab => "tab.previous",
+            Self::NextTable => "table.next",
+            Self::PreviousTable => "table.previous",
             Self::Switch => "switch",
             Self::Metrics => "metrics",
             Self::Answer => "answer",

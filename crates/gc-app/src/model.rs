@@ -1,5 +1,7 @@
 //! What the app knows and shows.
 
+use std::path::PathBuf;
+
 use crokey::KeyCombination;
 use gc_domain::World;
 use gc_domain::action::Capabilities;
@@ -42,6 +44,21 @@ pub enum Screen {
     Room(Room),
 }
 
+/// A tab of a project's room, under its header.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum ProjectTab {
+    /// The project at a glance; where its room opens.
+    #[default]
+    Overview,
+    /// Its agents and their chat.
+    Agents,
+    /// A plugged connector's tab, showing this one of its tables (such as
+    /// GitHub's, on its workflows).
+    Connector(TabId),
+    /// The project's settings.
+    Settings,
+}
+
 /// A one-line message on the bottom line, as vim shows after a command.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Status {
@@ -72,10 +89,8 @@ pub struct Model {
     pub(crate) signals: Vec<SignalSpec>,
     /// The plugged connectors, in the order plugged.
     pub(crate) plugged: Vec<Plug>,
-    /// The tabs the plugged connectors add to rooms, in the order plugged.
-    pub(crate) tabs: Vec<TabSpec>,
-    /// The open room's tab; `None` is its chat.
-    pub(crate) tab: Option<TabId>,
+    /// The open project's tab; other rooms have none.
+    pub(crate) project_tab: ProjectTab,
     /// The selected row of the open tab's table.
     pub(crate) selected_row: Option<usize>,
     /// The command bar's input.
@@ -105,6 +120,8 @@ pub struct Model {
     pub(crate) reader: Option<Reading>,
     /// When the app started, for its uptime.
     pub(crate) started: Timestamp,
+    /// Your home directory, which paths under it are shown from (`~`).
+    pub(crate) home: Option<PathBuf>,
 }
 
 impl Model {
@@ -125,8 +142,7 @@ impl Model {
             capabilities: Capabilities::default(),
             signals: Vec::new(),
             plugged: Vec::new(),
-            tabs: Vec::new(),
-            tab: None,
+            project_tab: ProjectTab::default(),
             selected_row: None,
             bar: TextArea::default(),
             completion: None,
@@ -144,7 +160,14 @@ impl Model {
             metrics_open: false,
             reader: None,
             started: now,
+            home: None,
         }
+    }
+
+    /// The same, showing paths under `home` from `~`.
+    pub fn with_home(mut self, home: impl Into<PathBuf>) -> Self {
+        self.home = Some(home.into());
+        self
     }
 
     /// Registers a plugged connector: its actions, so their commands and
@@ -156,7 +179,6 @@ impl Model {
         self.signals.extend(plug.signals.iter().cloned());
         let mut problems = self.registry.plug(plug.actions.clone());
         problems.extend(self.registry.plug_tabs(&plug.tabs));
-        self.tabs.extend(plug.tabs.iter().cloned());
         let name = plug.name.clone();
         self.plugged.push(plug);
         if !problems.is_empty() {
@@ -209,22 +231,59 @@ impl Model {
         &self.screen
     }
 
-    /// The open room's tab: `None` for its chat.
+    /// The open project's table: the one its connector's tab shows, if
+    /// that tab is up.
     pub fn tab(&self) -> Option<&TabId> {
-        self.tab.as_ref()
+        match (&self.screen, &self.project_tab) {
+            (Screen::Room(Room::Project(_)), ProjectTab::Connector(tab)) => Some(tab),
+            _ => None,
+        }
     }
 
-    /// The tabs a room of `room` shows after its chat: the project tabs
-    /// plugged connectors declared, for a project's room; none otherwise.
-    pub(crate) fn tabs_of(&self, room: &Room) -> Vec<&TabSpec> {
-        match room {
-            Room::Project(_) => self
-                .tabs
-                .iter()
-                .filter(|t| t.about == SubjectKind::Project)
-                .collect(),
-            Room::Direct(_) | Room::Alerts => Vec::new(),
+    /// The open project's tab; `None` outside a project's room.
+    pub fn project_tab(&self) -> Option<&ProjectTab> {
+        match &self.screen {
+            Screen::Room(Room::Project(_)) => Some(&self.project_tab),
+            _ => None,
         }
+    }
+
+    /// Whether the screen shows a feed: the lobby's, a view's or a direct
+    /// room's, or a project's on its Agents tab.
+    pub(crate) fn shows_feed(&self) -> bool {
+        matches!(self.project_tab(), None | Some(ProjectTab::Agents))
+    }
+
+    /// A project's tabs, in order: its overview, its agents, a tab for
+    /// each plugged connector with tables about projects (on its first
+    /// one), and its settings.
+    pub(crate) fn project_tabs(&self) -> Vec<ProjectTab> {
+        let connectors = self.plugged.iter().filter_map(|plug| {
+            Self::tables_of(plug)
+                .first()
+                .map(|t| ProjectTab::Connector(t.id.clone()))
+        });
+        std::iter::once(ProjectTab::Overview)
+            .chain([ProjectTab::Agents])
+            .chain(connectors)
+            .chain([ProjectTab::Settings])
+            .collect()
+    }
+
+    /// The tables `plug` keeps about projects, which its tab shows one at
+    /// a time.
+    pub(crate) fn tables_of(plug: &Plug) -> Vec<&TabSpec> {
+        plug.tabs
+            .iter()
+            .filter(|t| t.about == SubjectKind::Project)
+            .collect()
+    }
+
+    /// The plugged connector that keeps `tab`.
+    pub(crate) fn plug_of(&self, tab: &TabId) -> Option<&Plug> {
+        self.plugged
+            .iter()
+            .find(|plug| plug.tabs.iter().any(|t| t.id == *tab))
     }
 
     /// The selected member in a room, if any.
@@ -295,10 +354,13 @@ impl Model {
     /// The focusable panels, left to right. On a narrow screen only the
     /// focused one shows, but all of them stay reachable.
     pub(crate) fn panels(&self) -> nav::Layout {
-        let side = match self.screen {
-            Screen::Lobby => Panel::Navigator,
-            Screen::Room(_) => Panel::Members,
-        };
-        nav::Layout::new([side, Panel::Feed])
+        match (&self.screen, self.project_tab()) {
+            (Screen::Lobby, _) => nav::Layout::new([Panel::Navigator, Panel::Feed]),
+            // Members show on a project's Agents tab only.
+            (Screen::Room(_), None | Some(ProjectTab::Agents)) => {
+                nav::Layout::new([Panel::Members, Panel::Feed])
+            }
+            (Screen::Room(_), Some(_)) => nav::Layout::new([Panel::Feed]),
+        }
     }
 }

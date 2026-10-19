@@ -15,6 +15,7 @@ pub mod command_bar;
 pub mod feed;
 pub mod form;
 pub mod gradient;
+pub mod header;
 pub mod help;
 pub mod hints;
 pub mod hosts;

@@ -242,6 +242,18 @@ impl Keymap {
                     None,
                 ),
                 bind(
+                    vec![vec![key!(']'), key!(t)]],
+                    Intent::NextTable,
+                    "next table in a connector's tab",
+                    None,
+                ),
+                bind(
+                    vec![vec![key!('['), key!(t)]],
+                    Intent::PreviousTable,
+                    "previous table in a connector's tab",
+                    None,
+                ),
+                bind(
                     vec![vec![key!(space)]],
                     Intent::Switch,
                     "find a room",

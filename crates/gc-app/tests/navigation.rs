@@ -1,7 +1,7 @@
 //! Moving around the lobby with the keyboard: sequences, focus, selection.
 
 use gc_app::nav::{Direction, Panel};
-use gc_app::{Effect, Model, Msg, Screen, update, view};
+use gc_app::{Effect, Model, Msg, ProjectTab, Screen, update, view};
 use gc_backend::connector::{
     Emit, Outbox, Plugged, Stamper, describe, describe_agents, describe_chat, spawn, spawn_agents,
     spawn_chat,
@@ -27,7 +27,8 @@ fn now() -> Timestamp {
 
 /// The fixture lobby on a `width`×`height` screen.
 fn lobby(width: u16, height: u16) -> Model {
-    let mut model = Model::new(Theme::default(), "0.1.0", fixtures::me(), now());
+    let mut model =
+        Model::new(Theme::default(), "0.1.0", fixtures::me(), now()).with_home("/Users/pplanel");
     update(&mut model, Msg::Resize { width, height });
     update(
         &mut model,
@@ -64,6 +65,12 @@ fn ctrl(model: &mut Model, c: char) -> Vec<Effect> {
         model,
         Msg::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)),
     )
+}
+
+/// Goes from a project's overview to its Agents tab, where its feed is.
+fn to_agents(model: &mut Model) {
+    press(model, "gt");
+    assert_eq!(model.project_tab(), Some(&ProjectTab::Agents));
 }
 
 fn project(id: &str) -> Room {
@@ -174,6 +181,7 @@ fn the_feed_selection_starts_at_the_newest_and_walks_back() {
     let mut m = lobby(160, 48);
     select(&mut m, &project("ground-control"));
     enter(&mut m);
+    to_agents(&mut m);
     press(&mut m, "k");
     let newest = m.selected_message().cloned().expect("selected");
     press(&mut m, "k");
@@ -336,6 +344,9 @@ fn members_take_focus_and_walk_with_j_and_k() {
     let mut m = lobby(120, 36);
     select(&mut m, &project("ground-control"));
     enter(&mut m);
+    ctrl(&mut m, 'h');
+    assert_eq!(m.focus(), Panel::Feed, "the overview has no members");
+    to_agents(&mut m);
     ctrl(&mut m, 'h');
     assert_eq!(m.focus(), Panel::Members);
     press(&mut m, "j");
@@ -1029,15 +1040,81 @@ fn a_go_to_key_from_the_lobby_opens_the_projects_room_on_that_tab() {
 }
 
 #[test]
-fn gt_and_gt_shifted_walk_the_tabs_around_from_the_chat() {
+fn gt_and_gt_shifted_walk_the_tabs_around_from_the_overview() {
     let mut m = in_ground_control();
-    assert_eq!(tab_name(&m), None, "a room opens on its chat");
+    let tab = |m: &Model| m.project_tab().cloned();
+    assert_eq!(
+        tab(&m),
+        Some(ProjectTab::Overview),
+        "a project opens on its overview"
+    );
     press(&mut m, "gt");
-    assert_eq!(tab_name(&m).as_deref(), Some("github.issues"));
+    assert_eq!(tab(&m), Some(ProjectTab::Agents));
+    press(&mut m, "gt");
+    assert_eq!(
+        tab_name(&m).as_deref(),
+        Some("github.issues"),
+        "GitHub, on its first table"
+    );
+    press(&mut m, "gt");
+    assert_eq!(tab_name(&m).as_deref(), Some("linear.issues"));
+    press(&mut m, "gt");
+    assert_eq!(tab(&m), Some(ProjectTab::Settings));
+    press(&mut m, "gt");
+    assert_eq!(tab(&m), Some(ProjectTab::Overview), "around");
     press(&mut m, "gT");
-    assert_eq!(tab_name(&m), None);
+    assert_eq!(tab(&m), Some(ProjectTab::Settings), "and back");
+}
+
+#[test]
+fn a_connector_has_a_tab_only_while_plugged() {
+    let mut m = Model::new(Theme::default(), "0.1.0", fixtures::me(), now());
+    update(
+        &mut m,
+        Msg::Domain(DomainEvent::Snapshot(Box::new(fixtures::world(now())))),
+    );
+    plug(&mut m, describe_chat(&responder()));
+    select(&mut m, &project("ground-control"));
+    enter(&mut m);
+    press(&mut m, "gtgt");
+    assert_eq!(
+        m.project_tab(),
+        Some(&ProjectTab::Settings),
+        "overview, agents, then settings"
+    );
+    assert_eq!(m.tab(), None);
+}
+
+#[test]
+fn bracket_t_walks_a_connectors_tables_and_gt_leaves_them_as_one_tab() {
+    let mut m = in_ground_control();
+    press(&mut m, "gtgt");
+    press(&mut m, "]t");
+    assert_eq!(tab_name(&m).as_deref(), Some("github.workflows"));
+    press(&mut m, "[t[t");
+    assert_eq!(tab_name(&m).as_deref(), Some("github.secrets"), "around");
     press(&mut m, "gT");
-    assert_eq!(tab_name(&m).as_deref(), Some("linear.issues"), "around");
+    assert_eq!(m.project_tab(), Some(&ProjectTab::Agents));
+    press(&mut m, "]t");
+    assert!(
+        matches!(m.status(), Some(gc_app::Status::Info(s)) if s.contains("connector's tab")),
+        "{:?}",
+        m.status()
+    );
+}
+
+#[test]
+fn a_tabs_go_to_key_and_a_waiting_request_bring_their_tab_up() {
+    let mut m = in_ground_control();
+    press(&mut m, "gae");
+    assert_eq!(tab_name(&m).as_deref(), Some("github.environments"));
+    press(&mut m, "]p");
+    assert_eq!(
+        m.project_tab(),
+        Some(&ProjectTab::Agents),
+        "requests are read in the agents' feed"
+    );
+    assert!(m.selected_message().is_some());
 }
 
 #[test]
@@ -1053,7 +1130,7 @@ fn rooms_without_a_project_have_no_tabs() {
 async fn j_and_k_walk_a_tabs_rows() {
     let mut m = in_ground_control();
     with_tables(&mut m).await;
-    press(&mut m, "gt");
+    press(&mut m, "gtgt");
     press(&mut m, "j");
     press(&mut m, "j");
     let screen = format!("{:?}", render(&m, 120, 36).buffer());
@@ -1064,10 +1141,33 @@ async fn j_and_k_walk_a_tabs_rows() {
 async fn each_tab_120x36() {
     let mut m = in_ground_control();
     with_tables(&mut m).await;
-    for name in ["issues", "workflows", "environments", "secrets", "linear"] {
-        press(&mut m, "gt");
+    insta::assert_snapshot!("tab_overview_120x36", render(&m, 120, 36));
+    press(&mut m, "gt");
+    insta::assert_snapshot!("tab_agents_120x36", render(&m, 120, 36));
+    press(&mut m, "gt");
+    for name in ["issues", "workflows", "environments", "secrets"] {
         insta::assert_snapshot!(format!("tab_{name}_120x36"), render(&m, 120, 36));
+        press(&mut m, "]t");
     }
+    press(&mut m, "gt");
+    insta::assert_snapshot!("tab_linear_120x36", render(&m, 120, 36));
+    press(&mut m, "gt");
+    insta::assert_snapshot!("tab_settings_120x36", render(&m, 120, 36));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_narrow_project_keeps_its_header_short_80x24() {
+    let mut m = in_ground_control();
+    with_tables(&mut m).await;
+    update(
+        &mut m,
+        Msg::Resize {
+            width: 80,
+            height: 24,
+        },
+    );
+    press(&mut m, "gtgt");
+    insta::assert_snapshot!(render(&m, 80, 24));
 }
 
 fn key_code(model: &mut Model, code: KeyCode) {
@@ -1421,6 +1521,7 @@ fn screen(model: &Model) -> String {
 #[test]
 fn enter_on_a_cut_message_opens_it_whole_and_esc_closes_it() {
     let mut m = in_ground_control();
+    to_agents(&mut m);
     let (posted, text) = long_message();
     update(&mut m, Msg::Domain(posted));
     press(&mut m, "G");
@@ -1453,6 +1554,7 @@ fn enter_on_a_cut_message_opens_it_whole_and_esc_closes_it() {
 #[test]
 fn the_reader_scrolls_with_j_k_and_ctrl_d_and_q_closes_it() {
     let mut m = in_ground_control();
+    to_agents(&mut m);
     let (posted, _) = long_message();
     update(&mut m, Msg::Domain(posted));
     press(&mut m, "G");
@@ -1512,6 +1614,7 @@ fn markdown_message() -> DomainEvent {
 #[test]
 fn an_agents_markdown_renders_in_the_feed_and_the_reader() {
     let mut m = in_ground_control();
+    to_agents(&mut m);
     update(&mut m, Msg::Domain(markdown_message()));
     let feed = screen(&m);
     assert!(

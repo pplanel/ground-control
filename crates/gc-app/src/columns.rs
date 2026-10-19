@@ -37,6 +37,18 @@ impl Columns {
     /// around and two columns between. `side_focused` picks the column
     /// that shows when only one fits.
     pub(crate) fn place(self, area: Rect, side_focused: bool) -> Placed {
+        self.place_with(area, side_focused, 1)
+    }
+
+    /// Lays the columns out in `area` as [`Columns::place`] does, without
+    /// the margin around: for columns under something that already has
+    /// it, such as a project's header and tabs.
+    pub(crate) fn place_flush(self, area: Rect, side_focused: bool) -> Placed {
+        self.place_with(area, side_focused, 0)
+    }
+
+    /// Lays the columns out with `margin` cells around.
+    fn place_with(self, area: Rect, side_focused: bool, margin: u16) -> Placed {
         let single = area.width < SINGLE_BELOW;
         let side = !single || side_focused;
         let main = !single || !side_focused;
@@ -52,7 +64,7 @@ impl Columns {
             c => c,
         });
         let rects = Layout::horizontal(columns.into_iter().flatten())
-            .margin(1)
+            .margin(margin)
             .spacing(2)
             .split(area);
         let mut rects = rects.iter().copied();

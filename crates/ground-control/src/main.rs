@@ -648,6 +648,9 @@ async fn run(
         fixtures::me(),
         now,
     );
+    if let Some(home) = std::env::var_os("HOME") {
+        model = model.with_home(home);
+    }
     // In the demo, pretend connectors stand in for real sources: the mesh
     // reports the fixture world first, and the chat's agents need its
     // members to reply. Outside it, the projects are the ones you list.
