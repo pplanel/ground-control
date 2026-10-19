@@ -1,6 +1,8 @@
 //! What git says about a working copy: its branch, how it stands against
 //! its upstream, what is changed in it, its other worktrees, the
-//! repository its `origin` names, and its last commits.
+//! repository its `origin` names, and its last commits; and each of its
+//! repository's worktrees, with how it stands against the main branch
+//! ([`read_worktrees`]).
 //!
 //! Reading runs `git` (one `status --porcelain=v2 --branch` gives branch,
 //! upstream and changes at once); what it prints is parsed by plain
@@ -20,9 +22,10 @@
 //! );
 //! ```
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use gc_domain::project::{Commit, Divergence, WorkingCopy};
+use gc_domain::runtime::{Worktree, issue_key};
 
 /// What one reading of a working copy found.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -119,6 +122,128 @@ pub fn worktrees(text: &str) -> u32 {
     u32::try_from(all.saturating_sub(1)).unwrap_or(u32::MAX)
 }
 
+/// One worktree as `git worktree list --porcelain` lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listed {
+    /// Where it is.
+    pub path: PathBuf,
+    /// Its commit, in full.
+    pub head: String,
+    /// Its branch, without `refs/heads/`; `None` when detached.
+    pub branch: Option<String>,
+}
+
+/// The worktrees `git worktree list --porcelain` lists, the main one
+/// first; bare ones (no files to work in) are left out.
+///
+/// ```
+/// use gc_backend::git::listed;
+///
+/// let text = "worktree /src/gc\nHEAD f6e8472c\nbranch refs/heads/main\n\nworktree /src/gc/.claude/worktrees/hgr-264\nHEAD f6e8472c\ndetached\n\n";
+/// let listed = listed(text);
+/// assert_eq!(listed[0].branch.as_deref(), Some("main"));
+/// assert_eq!(listed[1].branch, None);
+/// ```
+pub fn listed(text: &str) -> Vec<Listed> {
+    text.split("\n\n")
+        .filter_map(|entry| {
+            let mut path = None;
+            let mut head = String::new();
+            let mut branch = None;
+            for line in entry.lines() {
+                if let Some(p) = line.strip_prefix("worktree ") {
+                    path = Some(PathBuf::from(p));
+                } else if let Some(h) = line.strip_prefix("HEAD ") {
+                    head = h.to_string();
+                } else if let Some(b) = line.strip_prefix("branch ") {
+                    branch = Some(b.strip_prefix("refs/heads/").unwrap_or(b).to_string());
+                } else if line == "bare" {
+                    return None;
+                }
+            }
+            Some(Listed {
+                path: path?,
+                head,
+                branch,
+            })
+        })
+        .collect()
+}
+
+/// The worktrees of the repository `path` is in, its main one first:
+/// each one's branch and the issue it names, how it stands against the
+/// main branch, and what is changed in it. `None` when git can't list
+/// them.
+///
+/// The main branch is the one `origin/HEAD` names when there is such a
+/// branch here, else the main worktree's.
+pub async fn read_worktrees(path: &Path) -> Option<Vec<Worktree>> {
+    let listed = listed(&git(path, &["worktree", "list", "--porcelain"]).await?);
+    let main = main_branch(path, listed.first()).await;
+    let mut worktrees = Vec::with_capacity(listed.len());
+    for (n, entry) in listed.into_iter().enumerate() {
+        let against_main = match &main {
+            Some(main) if entry.branch.as_ref() != Some(main) && !entry.head.is_empty() => {
+                let range = format!("{main}...{}", entry.head);
+                git(path, &["rev-list", "--left-right", "--count", &range])
+                    .await
+                    .and_then(|counts| against(&counts))
+            }
+            _ => None,
+        };
+        let dirty = git(&entry.path, &["status", "--porcelain=v2"])
+            .await
+            .map(|text| status(&text).1.dirty);
+        worktrees.push(Worktree {
+            issue: entry.branch.as_deref().and_then(issue_key),
+            head: entry.head.chars().take(7).collect(),
+            main: n == 0,
+            against_main,
+            dirty,
+            branch: entry.branch,
+            path: entry.path,
+        });
+    }
+    Some(worktrees)
+}
+
+/// The main branch of the repository at `path`: `origin/HEAD`'s, when
+/// that branch is here, else `main_worktree`'s.
+async fn main_branch(path: &Path, main_worktree: Option<&Listed>) -> Option<String> {
+    let origin = git(
+        path,
+        &[
+            "symbolic-ref",
+            "--quiet",
+            "--short",
+            "refs/remotes/origin/HEAD",
+        ],
+    )
+    .await
+    .and_then(|name| {
+        let name = name.trim();
+        name.split_once('/').map(|(_, branch)| branch.to_string())
+    });
+    if let Some(branch) = origin {
+        let local = format!("refs/heads/{branch}");
+        if git(path, &["rev-parse", "--verify", "--quiet", &local])
+            .await
+            .is_some()
+        {
+            return Some(branch);
+        }
+    }
+    main_worktree.and_then(|w| w.branch.clone())
+}
+
+/// `git rev-list --left-right --count main...head`'s `behind ahead`.
+fn against(counts: &str) -> Option<Divergence> {
+    let mut parts = counts.split_whitespace();
+    let behind = parts.next()?.parse().ok()?;
+    let ahead = parts.next()?.parse().ok()?;
+    Some(Divergence { ahead, behind })
+}
+
 /// The commits `git log` printed as hash, date and subject a unit
 /// separator apart (`%h%x1f%cI%x1f%s`), in order; a line
 /// that doesn't read so is left out.
@@ -198,6 +323,57 @@ mod tests {
         let text = "worktree /a\nHEAD x\nbranch refs/heads/main\n\nworktree /a/.claude/worktrees/b\nHEAD y\n\nworktree /c\nHEAD z\n";
         assert_eq!(worktrees(text), 2);
         assert_eq!(worktrees(""), 0);
+    }
+
+    #[test]
+    fn worktrees_list_with_their_branches_and_bare_ones_are_left_out() {
+        let text = "worktree /src/gc
+HEAD f6e8472cddf30b653506facf59303f4137b70c46
+branch refs/heads/main
+
+worktree /src/gc/.claude/worktrees/hgr-273
+HEAD d3c03463ee8118cc407f4dbb2134201926db3505
+branch refs/heads/hgr-273-subtabs
+
+worktree /srv/gc.git
+bare
+
+worktree /src/gc/.claude/worktrees/hgr-264
+HEAD f6e8472cddf30b653506facf59303f4137b70c46
+detached
+locked
+
+";
+        let listed = listed(text);
+        let branches: Vec<Option<&str>> = listed.iter().map(|w| w.branch.as_deref()).collect();
+        assert_eq!(branches, [Some("main"), Some("hgr-273-subtabs"), None]);
+        assert_eq!(
+            listed[1].path,
+            PathBuf::from("/src/gc/.claude/worktrees/hgr-273")
+        );
+        assert_eq!(listed[1].head, "d3c03463ee8118cc407f4dbb2134201926db3505");
+    }
+
+    #[test]
+    fn counts_read_as_behind_then_ahead() {
+        assert_eq!(
+            against("1\t2\n"),
+            Some(Divergence {
+                ahead: 2,
+                behind: 1
+            })
+        );
+        assert_eq!(against(""), None);
+    }
+
+    #[tokio::test]
+    async fn this_repositorys_worktrees_read_with_the_main_one_first() {
+        let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let worktrees = read_worktrees(here).await.expect("this crate is in one");
+        assert!(worktrees[0].main);
+        assert!(worktrees.iter().filter(|w| w.main).count() == 1);
+        assert!(worktrees.iter().any(|w| here.starts_with(&w.path)));
+        assert_eq!(read_worktrees(Path::new("/nowhere/at/all")).await, None);
     }
 
     #[test]

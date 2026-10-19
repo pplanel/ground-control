@@ -1,7 +1,7 @@
 //! What Ground Control knows by itself, outside the demo: this machine,
 //! you, and the projects you listed, with their working copies as git
-//! sees them, what their READMEs say they are and their logos, read
-//! again every so often; and what you write, posted as
+//! sees them (their worktrees too), what their READMEs say they are and
+//! their logos, read again every so often; and what you write, posted as
 //! you wrote it, with nobody pretending to answer.
 //!
 //! ```
@@ -32,6 +32,7 @@
 //! });
 //! ```
 
+use std::collections::HashMap;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
@@ -39,10 +40,11 @@ use std::time::Duration;
 use gc_domain::action::Context;
 use gc_domain::event::DomainEvent;
 use gc_domain::host::Host;
-use gc_domain::id::{HostId, MemberId};
+use gc_domain::id::{HostId, MemberId, ProjectId};
 use gc_domain::member::{Member, MemberKind};
 use gc_domain::message::{self, About, Content, mentions};
 use gc_domain::project::Project;
+use gc_domain::runtime::Worktree;
 use gc_domain::world::World;
 use jiff::Timestamp;
 
@@ -122,9 +124,10 @@ impl Local {
         }
     }
 
-    /// The same, reading each project's working copy (at its path),
-    /// README and logo when plugged and again `every` so often, reporting the
-    /// project when what they say changes.
+    /// The same, reading each project's working copy (at its path), its
+    /// worktrees, README and logo when plugged and again `every` so often,
+    /// reporting the project, or its worktrees, when what they say
+    /// changes.
     pub fn watching_git(mut self, every: Duration) -> Self {
         self.git_every = Some(every);
         self
@@ -174,19 +177,31 @@ impl Connector for Local {
     }
 }
 
-/// Reads each of `projects`' working copies, READMEs and logos now and
-/// `every` so often after, reporting a project whenever what they say
-/// changes.
+/// Reads each of `projects`' working copies, worktrees, READMEs and logos
+/// now and `every` so often after, reporting a project, or its worktrees,
+/// whenever what they say changes.
 async fn watch_git(mut projects: Vec<Project>, every: Duration, out: Outbox) {
     let mut logos = Logos::default();
     let mut ticks = tokio::time::interval(every);
     ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut worktrees: HashMap<ProjectId, Vec<Worktree>> = HashMap::new();
     loop {
         ticks.tick().await;
         for project in &mut projects {
             let Some(path) = project.path.clone() else {
                 continue;
             };
+            if let Some(read) = git::read_worktrees(&path).await
+                && worktrees.get(&project.id) != Some(&read)
+            {
+                worktrees.insert(project.id.clone(), read.clone());
+                out.emit(Emit::Event(DomainEvent::WorktreesChanged {
+                    project: project.id.clone(),
+                    worktrees: read,
+                    at: Timestamp::now(),
+                }))
+                .await;
+            }
             let Some(reading) = git::read(&path).await else {
                 continue;
             };
