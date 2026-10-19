@@ -69,6 +69,12 @@ id! {
     QuestionId(String)
 }
 
+id! {
+    /// An agent's call of a tool, as the agent names it (Claude Code's
+    /// `tool_use` id, `toolu_…`): its result says which call it ends.
+    ToolCallId(String)
+}
+
 impl MessageId {
     /// The id after this one. Provisional, like the single sequence it
     /// assumes (see the crate's draft notes).

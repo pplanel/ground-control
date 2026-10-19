@@ -169,10 +169,21 @@ impl Keymap {
                 bind(
                     vec![vec![key!(enter)]],
                     Intent::Open,
-                    "open a room, read a message whole",
+                    "open a room, a message, details",
                     Some("open"),
                 ),
-                bind(vec![vec![key!(esc)]], Intent::Back, "back, close", None),
+                bind(
+                    vec![vec![key!(o)]],
+                    Intent::Inspect,
+                    "the selection's details, whole",
+                    None,
+                ),
+                bind(
+                    vec![vec![key!(esc)]],
+                    Intent::Back,
+                    "back, close, hide the details",
+                    None,
+                ),
                 bind(
                     vec![vec![key!(ctrl - h)], vec![key!(ctrl - w), key!(h)]],
                     Intent::Focus(Left),

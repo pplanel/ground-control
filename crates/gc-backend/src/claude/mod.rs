@@ -26,7 +26,7 @@ use std::path::PathBuf;
 
 use gc_domain::action::{Context, Scope};
 use gc_domain::form::Field;
-use gc_domain::id::PermissionId;
+use gc_domain::id::{MemberId, PermissionId};
 use gc_domain::message::{self, About, Content, Decision, Event, Level, Source, mentions};
 use strum::{Display, EnumString, VariantArray};
 
@@ -48,18 +48,20 @@ pub enum ClaudeAction {
     #[strum(serialize = "end")]
     End,
     /// Interrupt the turn of a held session in the room, as Esc does: the
-    /// one named, else the one spoken to last. The session goes on.
+    /// one named, else the one selected in the members bar, else the one
+    /// spoken to last. The session goes on.
     #[strum(serialize = "stop")]
     Stop,
     /// Switch a held session in the room to another permission mode
-    /// (`claude mode plan [session]`): the one named, else the one spoken
-    /// to last. Only [`held::MODES`] pass, never `bypassPermissions`:
+    /// (`claude mode plan [session]`): the one named, else the one
+    /// selected in the members bar, else the one spoken to last. Only [`held::MODES`] pass, never `bypassPermissions`:
     /// anything that can write in a room could then turn approvals off.
     #[strum(serialize = "mode")]
     Mode,
     /// Switch a held session in the room to another model (`claude model
-    /// sonnet [session]`): the one named, else the one spoken to last.
-    /// Only [`held::MODELS`] pass.
+    /// sonnet [session]`): the one named, else the one selected in the
+    /// members bar, else the one spoken to last. Only [`held::MODELS`]
+    /// pass.
     #[strum(serialize = "model")]
     Model,
 }
@@ -159,6 +161,16 @@ impl Claude {
     }
 }
 
+/// The session an action names: the one typed after its command, else
+/// the agent selected in the members bar (`claude:<name>`), else none, for
+/// the one spoken to last.
+fn named(typed: &str, selected: Option<&MemberId>) -> String {
+    match (typed.trim(), selected) {
+        ("", Some(member)) => member.to_string(),
+        (typed, _) => typed.to_string(),
+    }
+}
+
 /// Posts an event about `about`.
 async fn note(out: &Outbox, about: About, text: String, level: Level) {
     out.emit(Emit::Post {
@@ -179,6 +191,15 @@ impl Connector for Claude {
 
     fn name(&self) -> &str {
         "claude"
+    }
+
+    fn agent_actions(&self) -> Vec<ClaudeAction> {
+        vec![
+            ClaudeAction::Stop,
+            ClaudeAction::Mode,
+            ClaudeAction::Model,
+            ClaudeAction::End,
+        ]
     }
 
     async fn invoke(&mut self, action: ClaudeAction, context: Context, out: &Outbox) {
@@ -233,7 +254,8 @@ impl Connector for Claude {
                     return;
                 };
                 let about = About::Project(project.clone());
-                let text = match self.held.stop(&project, &context.args) {
+                let name = named(&context.args, context.member.as_ref());
+                let text = match self.held.stop(&project, &name) {
                     Some(name) => format!("interrupting {name}"),
                     None => "no Claude session here to stop".into(),
                 };
@@ -254,6 +276,7 @@ impl Connector for Claude {
                     note(out, about, text, Level::Alert).await;
                     return;
                 };
+                let name = named(&name, context.member.as_ref());
                 let (set, now) = match action {
                     ClaudeAction::Mode => (self.held.set_mode(&project, &name, &value), "in"),
                     _ => (self.held.set_model(&project, &name, &value), "on"),
@@ -322,5 +345,18 @@ impl Agents for Claude {
         if let Some(hook) = &mut self.hook {
             hook.resolve(permission, decision, out).await;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_action_names_the_session_typed_else_the_agent_selected() {
+        let liet = MemberId::new("claude:liet");
+        assert_eq!(named("rooms", Some(&liet)), "rooms", "what is typed wins");
+        assert_eq!(named("  ", Some(&liet)), "claude:liet");
+        assert_eq!(named("", None), "", "the one spoken to last");
     }
 }

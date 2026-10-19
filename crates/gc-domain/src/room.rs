@@ -70,7 +70,7 @@ impl Room {
             Self::Alerts => match &message.content {
                 Content::Permission(request) => request.state == PermissionState::Pending,
                 Content::Event(event) => event.level == Level::Alert,
-                Content::Chat(_) => false,
+                Content::Chat(_) | Content::Tool(_) => false,
             },
         }
     }

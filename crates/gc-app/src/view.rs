@@ -10,13 +10,14 @@ use gc_ui::command_bar::{self, CommandBar};
 use gc_ui::form::FormView;
 use gc_ui::help::KeyHelp;
 use gc_ui::hints::HintBar;
+use gc_ui::overlay::{self, Overlay};
 use gc_ui::reader::Reader;
 use gc_ui::switcher::Switcher as SwitcherBox;
 use gc_ui::wildmenu::Wildmenu;
 
 use crate::model::{Mode, Model, Screen, Status};
 use crate::nav::sequence_label;
-use crate::{lobby, room};
+use crate::{inspector, lobby, page, room};
 use crate::{present, switcher};
 
 /// Draws the whole screen for `model`.
@@ -69,6 +70,13 @@ pub fn view(model: &Model, frame: &mut Frame) {
                 .scroll(reading.scroll),
             frame.area(),
         );
+    }
+    if let Some(details) = inspector::over(model) {
+        frame.render_widget(
+            Overlay::new(&details.title, "j/k scroll · esc to close", theme),
+            frame.area(),
+        );
+        page::stack(&details.blocks, theme, frame, overlay::inner(frame.area()));
     }
     if model.metrics_open {
         let rows = present::metrics(model);

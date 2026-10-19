@@ -368,6 +368,13 @@ pub trait Connector: Send + 'static {
         out: &Outbox,
     ) -> impl Future<Output = ()> + Send;
 
+    /// Those of its actions that act on one of its agents (the one
+    /// selected in the members bar), such as ending or interrupting a
+    /// session; an agent's details list them. By default, none.
+    fn agent_actions(&self) -> Vec<Self::Action> {
+        Vec::new()
+    }
+
     /// What the connector reports on its own, from the moment it is
     /// plugged: a first picture of what it sees, then changes as they
     /// happen. It runs beside [`Connector::invoke`], so it can't borrow
@@ -626,10 +633,16 @@ pub fn describe<C: Connector>(connector: &C) -> Plug {
             }
         })
         .collect();
+    let agent_actions = connector
+        .agent_actions()
+        .into_iter()
+        .map(|action| ActionId::new(format!("{name}.{action}")))
+        .collect();
     Plug {
         title: connector.title(),
         name,
         actions,
+        agent_actions,
         signals,
         pages,
         cards,

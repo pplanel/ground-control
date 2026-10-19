@@ -10,9 +10,11 @@ use jiff::Timestamp;
 
 use crate::form::Question;
 use crate::host::Host;
-use crate::id::{MemberId, MessageId, PageId, PermissionId, ProjectId, QuestionId, SignalId};
+use crate::id::{
+    MemberId, MessageId, PageId, PermissionId, ProjectId, QuestionId, SignalId, ToolCallId,
+};
 use crate::member::{Member, Presence};
-use crate::message::{About, Decision, Message};
+use crate::message::{About, Decision, Message, ToolOutput};
 use crate::page::PageContent;
 use crate::project::Project;
 use crate::room::Room;
@@ -116,6 +118,14 @@ pub enum DomainEvent {
         permission: PermissionId,
         /// The decision.
         decision: Decision,
+    },
+    /// A tool call ended, with what came out; it may arrive before the
+    /// call is posted, and waits for it.
+    ToolFinished {
+        /// The call.
+        call: ToolCallId,
+        /// What came out.
+        output: ToolOutput,
     },
     /// A connector asks something and waits for the answer.
     Asked(Question),

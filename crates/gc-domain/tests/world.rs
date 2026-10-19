@@ -2,11 +2,13 @@
 
 use gc_domain::event::DomainEvent;
 use gc_domain::host::Host;
-use gc_domain::id::{HostId, MemberId, MessageId, PageId, PermissionId, ProjectId, SignalId};
+use gc_domain::id::{
+    HostId, MemberId, MessageId, PageId, PermissionId, ProjectId, SignalId, ToolCallId,
+};
 use gc_domain::member::{Agent, AgentRole, Member, MemberKind, Presence};
 use gc_domain::message::{
     About, Chat, Content, Decision, Event, Level, Message, PermissionRequest, PermissionState,
-    Source,
+    Source, ToolCall, ToolOutput,
 };
 use gc_domain::page::{Block, PageContent};
 use gc_domain::project::Project;
@@ -139,6 +141,49 @@ fn resolving_a_permission_leaves_pending_and_alerts() {
         w.messages(&Room::Project(gc())).count(),
         2,
         "the project keeps its history"
+    );
+}
+
+fn tool_call(id: u64) -> DomainEvent {
+    posted(
+        id,
+        About::Project(gc()),
+        Content::Tool(ToolCall {
+            id: ToolCallId::new("toolu_1"),
+            from: liet(),
+            tool: "Bash".into(),
+            input: "cargo test".into(),
+            output: None,
+        }),
+    )
+}
+
+fn output_of(w: &World, id: u64) -> Option<ToolOutput> {
+    w.all_messages()
+        .find(|m| m.id == MessageId::new(id))
+        .and_then(|m| match &m.content {
+            Content::Tool(call) => call.output.clone(),
+            _ => None,
+        })
+}
+
+#[test]
+fn a_tool_calls_output_finds_it_whichever_comes_first() {
+    let finished = DomainEvent::ToolFinished {
+        call: ToolCallId::new("toolu_1"),
+        output: ToolOutput::new("test result: ok", false),
+    };
+    let after = world([tool_call(1), finished.clone()]);
+    let before = world([finished, tool_call(1)]);
+    assert_eq!(
+        output_of(&after, 1).map(|o| o.text),
+        Some("test result: ok".to_string())
+    );
+    assert_eq!(after, before);
+    assert_eq!(
+        world([tool_call(1)]).messages(&Room::Alerts).count(),
+        0,
+        "a tool call is no alert"
     );
 }
 

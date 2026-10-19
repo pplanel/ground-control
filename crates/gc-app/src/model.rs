@@ -18,6 +18,7 @@ use ratatui_textarea::TextArea;
 
 use crate::complete::Completion;
 use crate::form::OpenForm;
+use crate::inspector::Inspector;
 use crate::metrics::Metrics;
 use crate::nav::{self, Panel};
 use crate::reader::Reading;
@@ -121,6 +122,9 @@ pub struct Model {
     pub(crate) metrics_open: bool,
     /// A text open whole, such as a message the feed cut.
     pub(crate) reader: Option<Reading>,
+    /// The selection's details: put away beside the page, or open over
+    /// it.
+    pub(crate) inspector: Inspector,
     /// When the app started, for its uptime.
     pub(crate) started: Timestamp,
     /// Your home directory, which paths under it are shown from (`~`).
@@ -163,6 +167,7 @@ impl Model {
             metrics: Metrics::default(),
             metrics_open: false,
             reader: None,
+            inspector: Inspector::default(),
             started: now,
             home: None,
         }
@@ -306,13 +311,14 @@ impl Model {
     }
 
     /// Whether anything is open over the screen: a form, the switcher,
-    /// the keys, the metrics or the reader.
+    /// the keys, the metrics, the reader or the details of the selection.
     pub fn overlay_open(&self) -> bool {
         self.form.is_some()
             || self.switcher.is_some()
             || self.help
             || self.metrics_open
             || self.reader.is_some()
+            || self.inspector.open.is_some()
     }
 
     /// Closes whatever is open over the screen, so the one opening next is
@@ -323,11 +329,17 @@ impl Model {
         self.help = false;
         self.metrics_open = false;
         self.reader = None;
+        self.inspector.open = None;
     }
 
     /// Whether a connector's form is open.
     pub fn form_open(&self) -> bool {
         self.form.is_some()
+    }
+
+    /// Whether the selection's details are open over the screen.
+    pub fn inspecting(&self) -> bool {
+        self.inspector.open.is_some()
     }
 
     /// What the reader shows, title and text, while it is open.

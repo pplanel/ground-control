@@ -2,6 +2,7 @@
 
 use crate::action::{ActionSpec, Capabilities};
 use crate::card::CardSpec;
+use crate::id::ActionId;
 use crate::page::PageSpec;
 use crate::signal::SignalSpec;
 
@@ -16,6 +17,9 @@ pub struct Plug {
     pub title: String,
     /// Its actions, with their full ids (`github.ci.rerun`).
     pub actions: Vec<ActionSpec>,
+    /// Those of its actions that act on one of its agents, such as
+    /// ending a session: an agent's details list them.
+    pub agent_actions: Vec<ActionId>,
     /// Its signals, with their full ids (`github.ci`).
     pub signals: Vec<SignalSpec>,
     /// Its pages, with their full ids (`github.workflows`).

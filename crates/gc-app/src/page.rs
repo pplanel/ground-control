@@ -37,6 +37,7 @@ use gc_ui::Theme;
 use gc_ui::buttons::{Button, Buttons};
 use gc_ui::cards::{Card, CardGrid};
 use gc_ui::feed::{Feed, FeedRow};
+use gc_ui::fields::{self, Fields};
 use gc_ui::intro::Intro;
 use gc_ui::items::{ItemList, ItemRow};
 use gc_ui::members::{MemberList, MemberRow};
@@ -46,6 +47,7 @@ use gc_ui::section::Section;
 use gc_ui::state::{StatePanel, StateRow};
 use gc_ui::table::DataTable;
 use gc_ui::tabs::TabBar;
+use gc_ui::verbatim::{self, Verbatim};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Style;
@@ -65,6 +67,14 @@ pub(crate) const LEFT: Side = Side {
 pub(crate) const RIGHT: Side = Side {
     width: 28,
     from: 100,
+};
+
+/// The inspector, on the right: what is selected, in detail. It shows
+/// only on screens wide enough for it beside a left sidebar
+/// ([`crate::inspector::WIDE`]), and opens over the page below that.
+pub(crate) const INSPECTOR: Side = Side {
+    width: 36,
+    from: RIGHT.from,
 };
 
 /// The columns between two regions.
@@ -184,6 +194,9 @@ pub(crate) enum Height {
     Rows(u16),
     /// As many rows as it takes at its region's width, such as a text's.
     Fit,
+    /// The same, up to this many rows, cut beyond: a long command, say,
+    /// leaves room for its output.
+    FitUpTo(u16),
     /// What is left of its region.
     Fill,
 }
@@ -200,6 +213,20 @@ pub(crate) enum Body {
     },
     /// Labelled values, as a room's state.
     State(Vec<StateRow>),
+    /// Labelled values that wrap rather than cut, for one thing in
+    /// detail.
+    Fields(Vec<StateRow>),
+    /// A text as it is, such as a command or its output: wrapped, its
+    /// line breaks kept, nothing read as markup.
+    Verbatim {
+        /// The text.
+        text: String,
+        /// How it looks.
+        style: Style,
+        /// When it is taller than its block: `None` shows its top;
+        /// `Some(n)` its end, `n` lines up from there.
+        tail: Option<usize>,
+    },
     /// Pairs of a strong key and a quiet value, such as actions.
     Pairs(Vec<Pair>),
     /// Actions as buttons, one per line, a blank line between them.
@@ -259,9 +286,9 @@ pub(crate) enum Body {
 impl Block {
     /// A block showing `body`, untitled, as tall as what it holds: a line
     /// for a note or tabs, a row per value, pair or item, two per member
-    /// or button (bar the last one's blank line),
-    /// a text or an intro as it wraps; a feed, cards or a table fill their
-    /// region.
+    /// or button (bar the last one's blank line), a text, an intro,
+    /// fields or a verbatim text as it wraps; a feed, cards or a table
+    /// fill their region.
     pub(crate) fn new(body: Body) -> Self {
         let rows = |n: usize| Height::Rows(u16::try_from(n).unwrap_or(u16::MAX));
         let height = match &body {
@@ -270,7 +297,9 @@ impl Block {
             Body::Pairs(pairs) => rows(pairs.len()),
             Body::Buttons(buttons) => Height::Rows(Buttons::height(buttons.len())),
             Body::List(items) => rows(items.len()),
-            Body::Text(_) | Body::Intro { .. } => Height::Fit,
+            Body::Text(_) | Body::Intro { .. } | Body::Fields(_) | Body::Verbatim { .. } => {
+                Height::Fit
+            }
             Body::Members { rows: members, .. } => rows(members.len() * 2),
             Body::Cards(_) | Body::Feed { .. } | Body::Table { .. } => Height::Fill,
         };
@@ -284,6 +313,12 @@ impl Block {
     /// The same, under the heading `title`.
     pub(crate) fn titled(mut self, title: impl Into<String>) -> Self {
         self.title = Some(title.into());
+        self
+    }
+
+    /// The same, as tall as it wraps up to `most` rows.
+    pub(crate) fn up_to(mut self, most: u16) -> Self {
+        self.height = Height::FitUpTo(most);
         self
     }
 
@@ -316,28 +351,23 @@ pub(crate) fn render(page: &Page, focus: Region, theme: &Theme, frame: &mut Fram
 
 /// Draws `blocks` top to bottom in `area`, a blank line between them;
 /// those that don't fit are left out, and the first is cut instead.
-fn stack(blocks: &[Block], theme: &Theme, frame: &mut Frame, area: Rect) {
+pub(crate) fn stack(blocks: &[Block], theme: &Theme, frame: &mut Frame, area: Rect) {
     let mut rest = area;
     for (i, block) in blocks.iter().enumerate() {
         let first = i == 0;
         let gap = u16::from(!first);
         let title = u16::from(block.title.is_some());
         let left = rest.height.saturating_sub(gap + title);
-        let height = match (&block.height, &block.body) {
-            (Height::Fit, Body::Text(text)) => {
-                let lines = prose::lines(text, rest.width, theme).len();
-                Height::Rows(u16::try_from(lines).unwrap_or(u16::MAX))
-            }
-            (Height::Fit, Body::Intro { name, text }) => {
-                Height::Rows(Intro::new(name, text, theme).height(rest.width))
-            }
-            (height, _) => *height,
+        let height = match block.height {
+            Height::Fit => Height::Rows(fit(&block.body, rest.width, theme)),
+            Height::FitUpTo(most) => Height::Rows(fit(&block.body, rest.width, theme).min(most)),
+            height => height,
         };
         let rows = match height {
             Height::Rows(n) if first => n.min(left),
             Height::Rows(n) if n <= left && rest.height >= gap + title => n,
             Height::Fill if left > 0 || (first && rest.height >= title) => left,
-            Height::Rows(_) | Height::Fit | Height::Fill => continue,
+            Height::Rows(_) | Height::Fit | Height::FitUpTo(_) | Height::Fill => continue,
         };
         let [_, heading, body, below] = Layout::vertical([
             Constraint::Length(gap),
@@ -354,6 +384,19 @@ fn stack(blocks: &[Block], theme: &Theme, frame: &mut Frame, area: Rect) {
     }
 }
 
+/// The rows `body` takes `width` columns wide, as it wraps: a text, an
+/// intro, fields or a verbatim text; one for anything else.
+fn fit(body: &Body, width: u16, theme: &Theme) -> u16 {
+    let rows = |n: usize| u16::try_from(n).unwrap_or(u16::MAX);
+    match body {
+        Body::Text(text) => rows(prose::lines(text, width, theme).len()),
+        Body::Intro { name, text } => Intro::new(name, text, theme).height(width),
+        Body::Fields(values) => fields::height(values, width),
+        Body::Verbatim { text, .. } => rows(verbatim::lines(text, width).len()),
+        _ => 1,
+    }
+}
+
 /// Draws `body` into `area`.
 fn draw(body: &Body, theme: &Theme, frame: &mut Frame, area: Rect) {
     match body {
@@ -361,6 +404,15 @@ fn draw(body: &Body, theme: &Theme, frame: &mut Frame, area: Rect) {
             frame.render_widget(Line::styled(text.as_str(), *style), area);
         }
         Body::State(rows) => frame.render_widget(StatePanel::new(rows, theme), area),
+        Body::Fields(rows) => frame.render_widget(Fields::new(rows, theme), area),
+        Body::Verbatim { text, style, tail } => {
+            let shown = Verbatim::new(text, *style, theme);
+            let shown = match tail {
+                Some(scroll) => shown.tail(*scroll),
+                None => shown,
+            };
+            frame.render_widget(shown, area);
+        }
         Body::Pairs(pairs) => frame.render_widget(Pairs::new(pairs, theme), area),
         Body::Buttons(buttons) => frame.render_widget(Buttons::new(buttons, theme), area),
         Body::Text(text) => frame.render_widget(Prose::new(text, theme), area),

@@ -9,7 +9,7 @@
 use gc_domain::World;
 use gc_domain::card::{self, CardSpec, Core, Source, View};
 use gc_domain::id::{MemberId, ProjectId, SignalId};
-use gc_domain::message::Content;
+use gc_domain::message::{Content, Source as MessageSource};
 use gc_domain::page::{Block as PageBlock, Level, PageContent, Row};
 use gc_domain::plug::Plug;
 use gc_domain::room::Room;
@@ -259,6 +259,12 @@ fn recent(context: &PageContext, limit: usize) -> Vec<CardLine> {
                     mark: None,
                     lead: None,
                     text: request.summary.clone(),
+                    detail,
+                },
+                Content::Tool(call) => CardLine {
+                    mark: Some(Mark::Source(MessageSource::Process)),
+                    lead: None,
+                    text: first(&format!("{} · {}", call.tool, call.input)),
                     detail,
                 },
             }

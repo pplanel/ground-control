@@ -31,6 +31,8 @@ pub enum Intent {
     Bottom,
     /// Open or act on the selected item.
     Open,
+    /// Show the selection's details whole, over the screen.
+    Inspect,
     /// Close, cancel, or go back.
     Back,
     /// Move focus to the neighbouring panel, or past the edge.
@@ -73,12 +75,13 @@ pub enum Intent {
 
 impl Intent {
     /// Every intent, in the order help lists them.
-    pub const ALL: [Self; 27] = [
+    pub const ALL: [Self; 28] = [
         Self::Down,
         Self::Up,
         Self::Top,
         Self::Bottom,
         Self::Open,
+        Self::Inspect,
         Self::Back,
         Self::Focus(Direction::Left),
         Self::Focus(Direction::Down),
@@ -118,6 +121,7 @@ impl Intent {
             Self::Top => "top",
             Self::Bottom => "bottom",
             Self::Open => "open",
+            Self::Inspect => "inspect",
             Self::Back => "back",
             Self::Focus(Direction::Left) => "focus.left",
             Self::Focus(Direction::Down) => "focus.down",

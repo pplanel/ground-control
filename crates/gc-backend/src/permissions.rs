@@ -137,19 +137,31 @@ pub fn request_from_hook(agent: &str, input: &str) -> Option<Request> {
 /// assert_eq!(summary(&serde_json::json!({"a": 1})), "a: 1");
 /// ```
 pub fn summary(tool_input: &serde_json::Value) -> String {
+    input(tool_input).chars().take(200).collect()
+}
+
+/// What a tool's input would do, whole: its command with all its lines,
+/// its file, URL, pattern or description, else its fields.
+///
+/// ```
+/// use gc_backend::permissions::input;
+///
+/// let long = "x".repeat(300);
+/// assert_eq!(input(&serde_json::json!({"command": long})).len(), 300);
+/// ```
+pub fn input(tool_input: &serde_json::Value) -> String {
     let field = |name: &str| {
         tool_input
             .get(name)
             .and_then(|v| v.as_str())
             .map(str::to_string)
     };
-    let summary = field("command")
+    field("command")
         .or_else(|| field("file_path"))
         .or_else(|| field("url"))
         .or_else(|| field("pattern"))
         .or_else(|| field("description"))
-        .unwrap_or_else(|| readable(tool_input));
-    summary.chars().take(200).collect()
+        .unwrap_or_else(|| readable(tool_input))
 }
 
 /// Tools that ask you something rather than ask to do something; the

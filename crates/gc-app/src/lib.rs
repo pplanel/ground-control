@@ -18,6 +18,7 @@
 mod complete;
 mod form;
 mod fuzzy;
+mod inspector;
 mod lobby;
 mod metrics;
 mod model;

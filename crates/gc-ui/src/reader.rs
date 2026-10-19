@@ -2,17 +2,15 @@
 //! feed had to cut, or anything else too long for where it is shown.
 
 use ratatui::buffer::Buffer;
-use ratatui::layout::{Constraint, Flex, Layout, Margin, Rect};
+use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::Line;
-use ratatui::widgets::{Block, BorderType, Clear, Padding, Paragraph, Widget};
+use ratatui::widgets::{Clear, Paragraph, Widget};
 use textwrap::{Options, WordSplitter};
 
 use crate::markdown::{self, Format};
+use crate::overlay::{Overlay, boxed};
 use crate::theme::Theme;
-
-/// The widest the box gets: wider lines are hard to read.
-const MAX_WIDTH: u16 = 100;
 
 /// Border and padding, in columns and rows, around the text.
 const FRAME_COLUMNS: u16 = 6;
@@ -52,16 +50,6 @@ impl<'a> Reader<'a> {
         self.scroll = scroll;
         self
     }
-}
-
-/// Where the box sits over `area`: nearly all of it, centered, at most
-/// [`MAX_WIDTH`] wide.
-fn boxed(area: Rect) -> Rect {
-    let inner = area.inner(Margin::new(2, 1));
-    let [column] = Layout::horizontal([Constraint::Length(inner.width.min(MAX_WIDTH))])
-        .flex(Flex::Center)
-        .areas(inner);
-    column
 }
 
 /// How many rows of text the box over `area` shows at once.
@@ -127,15 +115,7 @@ impl Widget for Reader<'_> {
                 theme.text_subtle,
             )
         });
-        let mut block = Block::bordered()
-            .border_type(BorderType::Rounded)
-            .border_style(theme.separator)
-            .title(Line::styled(format!(" {} ", self.title), theme.text_subtle))
-            .title_bottom(
-                Line::styled(" j/k scroll · esc to close ", theme.text_subtle).right_aligned(),
-            )
-            .padding(Padding::horizontal(2))
-            .style(Style::new().bg(theme.background));
+        let mut block = Overlay::new(self.title, "j/k scroll · esc to close", theme).block();
         if let Some(position) = position {
             block = block.title_bottom(position);
         }

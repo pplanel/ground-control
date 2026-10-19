@@ -16,19 +16,42 @@ use gc_ui::items::ItemRow;
 use gc_ui::state::{StateRow, StateValue};
 
 use super::cards::{self, PageContext};
+use crate::inspector;
 use crate::model::{Model, ProjectTab};
 use crate::nav::Panel;
-use crate::page::{Block, Body, LEFT, Page, RIGHT, Side, Sidebar};
+use crate::page::{Block, Body, INSPECTOR, LEFT, Page, RIGHT, Side, Sidebar};
 
-/// The page of the tab that is up in `project`'s room.
+/// The page of the tab that is up in `project`'s room, with the
+/// selection's details on the right when they show there.
 pub(crate) fn project(model: &Model, project: &ProjectId) -> Page {
     let room = Room::Project(project.clone());
-    match model.project_tab().cloned().unwrap_or_default() {
+    let page = match model.project_tab().cloned().unwrap_or_default() {
         ProjectTab::Overview => overview(model, project),
         ProjectTab::Agents => agents(model, &room),
         ProjectTab::Connector(_) => connector(model, project),
         ProjectTab::Settings => settings(model),
+    };
+    inspected(model, page)
+}
+
+/// `page` with the selection's details at the bottom of its right
+/// sidebar, under what it shows there (a connector's actions), when they
+/// show beside the page; the sidebar widens to the inspector's width.
+fn inspected(model: &Model, mut page: Page) -> Page {
+    let Some(details) = inspector::beside(model) else {
+        return page;
+    };
+    let mut blocks = details.blocks;
+    if let Some(first) = blocks.first_mut() {
+        first.title = Some(details.title);
     }
+    let right = page.right.get_or_insert(Sidebar {
+        side: INSPECTOR,
+        blocks: Vec::new(),
+    });
+    right.side = INSPECTOR;
+    right.blocks.extend(blocks);
+    page
 }
 
 /// The project at a glance, the full width: what it is, in a few lines
@@ -204,7 +227,11 @@ fn sidebar(
 /// The actions named `ids` as buttons, the one `focused` marked; those
 /// not plugged are left out. The first primary one is the only one
 /// drawn as primary.
-fn buttons_of(model: &Model, ids: &[ActionId], focused: Option<&ActionId>) -> Vec<Button> {
+pub(crate) fn buttons_of(
+    model: &Model,
+    ids: &[ActionId],
+    focused: Option<&ActionId>,
+) -> Vec<Button> {
     let registry = &model.registry;
     let mut primary_taken = false;
     ids.iter()
@@ -304,7 +331,8 @@ fn settings(model: &Model) -> Page {
 }
 
 /// A view across projects, or a direct room: its members, its feed, and
-/// its state with the connectors' actions.
+/// its state with the connectors' actions, the selection's details under
+/// them when they show there.
 pub(crate) fn view(model: &Model, room: &Room) -> Page {
     let title = super::room_title(&model.world, room, &model.me);
     let state = super::room_state(&model.world, room, &model.me, &model.signals);
@@ -313,7 +341,7 @@ pub(crate) fn view(model: &Model, room: &Room) -> Page {
     if !actions.is_empty() {
         right.push(Block::new(Body::Pairs(actions)).titled("Actions"));
     }
-    Page {
+    let page = Page {
         main: vec![feed(model, room, &title)],
         left: Some(Sidebar {
             side: LEFT,
@@ -323,7 +351,8 @@ pub(crate) fn view(model: &Model, room: &Room) -> Page {
             side: RIGHT,
             blocks: right,
         }),
-    }
+    };
+    inspected(model, page)
 }
 
 /// The room's members under their title, the selected one lit, filling

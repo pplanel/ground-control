@@ -33,6 +33,7 @@ use crate::model::{Mode, Model, ProjectTab, Screen};
 use crate::registry::{Entry, Registry, Run};
 
 pub(crate) mod cards;
+pub(crate) mod inspector;
 pub(crate) mod pages;
 
 /// Every room in navigator order: projects, then views, then direct
@@ -496,6 +497,19 @@ fn feed_line(world: &World, content: &Content) -> FeedLine {
             summary: request.summary.clone(),
             state: request.state,
         },
+        // A line of what the agent is doing; the inspector has the rest.
+        Content::Tool(call) => {
+            let mut lines = call.input.lines();
+            let first = lines
+                .next()
+                .unwrap_or_default()
+                .trim_end_matches([' ', '\\']);
+            let more = if lines.next().is_some() { " …" } else { "" };
+            FeedLine::Event {
+                source: Source::Process,
+                text: format!("{} · {first}{more}", call.tool),
+            }
+        }
     }
 }
 
@@ -510,7 +524,7 @@ pub(crate) fn reading(
     let when = ago(now, message.at);
     let format = match message.content {
         Content::Chat(_) => Format::Markdown,
-        Content::Event(_) | Content::Permission(_) => Format::Plain,
+        Content::Event(_) | Content::Permission(_) | Content::Tool(_) => Format::Plain,
     };
     let (who, text) = match &message.content {
         Content::Chat(chat) => (author(world, &chat.from).name, chat.text.clone()),
@@ -533,6 +547,17 @@ pub(crate) fn reading(
             ),
             request.summary.clone(),
         ),
+        Content::Tool(call) => {
+            let output = call.output.as_ref().map(|o| o.text.as_str());
+            (
+                format!("{} ran {}", author(world, &call.from).name, call.tool),
+                [Some(call.input.as_str()), output]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join("\n\n"),
+            )
+        }
     };
     Some((format!("{who} · {when}"), text, format))
 }
@@ -584,6 +609,12 @@ pub(crate) fn ago(now: Timestamp, at: Timestamp) -> String {
 /// The rows of the open page's first table, about the open project, or
 /// none: the rows the selection walks.
 pub(crate) fn table_rows(model: &Model) -> &[Row] {
+    table(model).map(|(_, rows)| rows).unwrap_or_default()
+}
+
+/// The headings and rows of the open page's first table, about the open
+/// project, if it has one.
+pub(crate) fn table(model: &Model) -> Option<(&[String], &[Row])> {
     let content = match (&model.screen, model.page()) {
         (Screen::Room(Room::Project(project)), Some(page)) => {
             model.world.page(&Subject::Project(project.clone()), page)
@@ -594,10 +625,9 @@ pub(crate) fn table_rows(model: &Model) -> &[Row] {
         .into_iter()
         .flat_map(|c| &c.main)
         .find_map(|block| match block {
-            PageBlock::Table { rows, .. } => Some(rows.as_slice()),
+            PageBlock::Table { columns, rows } => Some((columns.as_slice(), rows.as_slice())),
             _ => None,
         })
-        .unwrap_or_default()
 }
 
 /// `project`'s header: its name, working copy, repository and branch,

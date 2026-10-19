@@ -16,6 +16,7 @@ use ratatui_textarea::TextArea;
 
 use crate::complete::{Step, accept, cancel, complete};
 use crate::form::{self, OpenForm, Outcome};
+use crate::inspector;
 use crate::model::{Mode, Model, ProjectTab, Screen, Status};
 use crate::nav::{Direction, Intent, Panel, Resolution, step};
 use crate::present;
@@ -93,6 +94,15 @@ fn step_model(model: &mut Model, msg: Msg) -> Vec<Effect> {
             }
             None => vec![],
         },
+        // Details whose selection has gone close.
+        Msg::Key(_) if model.inspector.open.is_some() && inspector::over(model).is_none() => {
+            model.inspector.open = None;
+            step_model(model, msg)
+        }
+        Msg::Key(key) if model.inspector.open.is_some() => inspector::key(model, key)
+            .map(Effect::Send)
+            .into_iter()
+            .collect(),
         Msg::Key(key) if model.reader.is_some() => {
             reader::key(model, key);
             vec![]
@@ -485,6 +495,10 @@ fn act(model: &mut Model, intent: Intent, origin: Origin) -> Vec<Effect> {
             model.help = open;
         }
         Intent::Back if model.help => model.help = false,
+        Intent::Back if inspector::beside(model).is_some() => {
+            inspector::dismiss(model);
+        }
+        Intent::Inspect => inspector::open(model),
         Intent::Back => {
             if let Screen::Room(room) = std::mem::take(&mut model.screen) {
                 // Back where you came from, with the room still selected.
@@ -497,6 +511,8 @@ fn act(model: &mut Model, intent: Intent, origin: Origin) -> Vec<Effect> {
             (Panel::Navigator, Some(room)) if model.screen == Screen::Lobby => {
                 open_room(model, room);
             }
+            (Panel::Members, _) => inspector::open(model),
+            (Panel::Feed, _) if model.page().is_some() => inspector::open(model),
             (Panel::Feed, _) if model.shows_feed() => read_selected(model),
             (Panel::Buttons, _) => return press_button(model),
             _ => {}
@@ -557,8 +573,10 @@ fn start_writing(model: &mut Model, start: &str) {
     }
 }
 
-/// Moves the selection of the focused panel.
+/// Moves the selection of the focused panel; details put away come
+/// back with it.
 fn move_selection(model: &mut Model, intent: Intent) {
+    model.inspector.dismissed = None;
     let room = match &model.screen {
         Screen::Room(room) => Some(room.clone()),
         Screen::Lobby => None,

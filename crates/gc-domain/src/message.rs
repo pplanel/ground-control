@@ -8,7 +8,7 @@
 
 use jiff::Timestamp;
 
-use crate::id::{HostId, MemberId, MessageId, PermissionId, ProjectId};
+use crate::id::{HostId, MemberId, MessageId, PermissionId, ProjectId, ToolCallId};
 use crate::room::DirectId;
 
 /// The members `text` addresses with `@name`, in order, without trailing
@@ -64,6 +64,9 @@ pub enum Content {
     Event(Event),
     /// An agent asks a person before going on.
     Permission(PermissionRequest),
+    /// An agent called a tool: what it ran, and once it ended, what came
+    /// out.
+    Tool(ToolCall),
 }
 
 /// A chat line from a member.
@@ -96,6 +99,84 @@ pub enum Level {
     Info,
     /// Worth acting on: a failed run, a machine gone offline, a crash.
     Alert,
+}
+
+/// An agent's call of a tool, such as running `cargo test` in Bash.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolCall {
+    /// Its id, as the agent names it; its output arrives by it
+    /// ([`DomainEvent::ToolFinished`]).
+    ///
+    /// [`DomainEvent::ToolFinished`]: crate::event::DomainEvent::ToolFinished
+    pub id: ToolCallId,
+    /// The agent calling it.
+    pub from: MemberId,
+    /// The tool, such as `Bash`.
+    pub tool: String,
+    /// What it runs on, whole: a command with all its lines, a file's
+    /// path, a URL.
+    pub input: String,
+    /// What came out, once the call ended.
+    pub output: Option<ToolOutput>,
+}
+
+/// What a tool call gave back: its last lines, at most
+/// [`ToolOutput::LINES`] of them and [`ToolOutput::BYTES`] in all, as the
+/// end of a run says the most (a test's failures, a build's error).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ToolOutput {
+    /// The text kept.
+    pub text: String,
+    /// Whether the call failed.
+    pub error: bool,
+    /// Whether earlier lines were left out.
+    pub cut: bool,
+}
+
+impl ToolOutput {
+    /// The most lines kept.
+    pub const LINES: usize = 200;
+    /// The most bytes kept.
+    pub const BYTES: usize = 16 * 1024;
+
+    /// The output `text`, failed or not, kept to its last lines.
+    ///
+    /// ```
+    /// use gc_domain::message::ToolOutput;
+    ///
+    /// let short = ToolOutput::new("ok\n", false);
+    /// assert_eq!((short.text.as_str(), short.cut), ("ok", false));
+    /// let long: String = (1..=500).map(|n| format!("line {n}\n")).collect();
+    /// let kept = ToolOutput::new(&long, true);
+    /// assert!(kept.cut && kept.error);
+    /// assert_eq!(kept.text.lines().count(), ToolOutput::LINES);
+    /// assert_eq!(kept.text.lines().last(), Some("line 500"));
+    /// ```
+    pub fn new(text: &str, error: bool) -> Self {
+        let text = text.trim_end();
+        let lines: Vec<&str> = text.lines().collect();
+        let mut start = lines.len().saturating_sub(Self::LINES);
+        let mut kept = lines[start..].join("\n");
+        // Lines too long for the bytes: keep the end of the last ones.
+        while kept.len() > Self::BYTES && start < lines.len() {
+            start += 1;
+            kept = lines[start..].join("\n");
+        }
+        if kept.is_empty() && !lines.is_empty() {
+            let last = lines[lines.len() - 1];
+            let mut at = last.len().saturating_sub(Self::BYTES);
+            while !last.is_char_boundary(at) {
+                at += 1;
+            }
+            kept = last[at..].to_string();
+        }
+        let cut = kept.len() < text.len();
+        Self {
+            text: kept,
+            error,
+            cut,
+        }
+    }
 }
 
 /// Where an [`Event`] comes from.
@@ -187,14 +268,17 @@ impl Content {
             Self::Chat(_) => "dev.groundcontrol.chat",
             Self::Event(_) => "dev.groundcontrol.event",
             Self::Permission(_) => "dev.groundcontrol.permission_request",
+            Self::Tool(_) => "dev.groundcontrol.tool_call",
         }
     }
 
-    /// The member who wrote it, for chat and permission requests.
+    /// The member who wrote it, for chat, permission requests and tool
+    /// calls.
     pub fn author(&self) -> Option<&MemberId> {
         match self {
             Self::Chat(chat) => Some(&chat.from),
             Self::Permission(request) => Some(&request.from),
+            Self::Tool(call) => Some(&call.from),
             Self::Event(_) => None,
         }
     }
@@ -225,6 +309,7 @@ impl Message {
         match &self.content {
             Content::Chat(chat) => chat.text.clone(),
             Content::Event(event) => event.text.clone(),
+            Content::Tool(call) => format!("{}: {}", call.tool, call.input),
             Content::Permission(request) => match request.state {
                 PermissionState::Pending => {
                     format!(

@@ -19,6 +19,8 @@
 //! - permission decisions are kept by request, so a decision that
 //!   arrives before its request still applies; of two conflicting
 //!   decisions, Deny wins;
+//! - a tool call's output is kept by call, so one that arrives before
+//!   the call still applies;
 //! - memberships only grow, and read markers only move forward;
 //! - questions are kept by id, and an answer closes one even if it
 //!   arrives first.
@@ -33,10 +35,12 @@ use crate::event::DomainEvent;
 use crate::form::Question;
 use crate::host::Host;
 use crate::id::{
-    HostId, MemberId, MessageId, PageId, PermissionId, ProjectId, QuestionId, SignalId,
+    HostId, MemberId, MessageId, PageId, PermissionId, ProjectId, QuestionId, SignalId, ToolCallId,
 };
 use crate::member::{Member, MemberKind, Presence};
-use crate::message::{About, Content, Decision, Message, PermissionRequest, PermissionState};
+use crate::message::{
+    About, Content, Decision, Message, PermissionRequest, PermissionState, ToolOutput,
+};
 use crate::page::PageContent;
 use crate::project::Project;
 use crate::room::{DirectId, Room};
@@ -85,6 +89,8 @@ pub struct World {
     messages: BTreeMap<MessageId, Message>,
     decisions: BTreeMap<PermissionId, Decision>,
     withdrawn: BTreeSet<PermissionId>,
+    /// What tool calls gave back, by call.
+    outputs: BTreeMap<ToolCallId, ToolOutput>,
     questions: BTreeMap<QuestionId, Question>,
     answered: BTreeSet<QuestionId>,
     read: BTreeMap<(MemberId, Room), MessageId>,
@@ -188,6 +194,10 @@ impl World {
                 self.withdrawn.insert(permission.clone());
                 self.settle(&permission);
             }
+            DomainEvent::ToolFinished { call, output } => {
+                self.outputs.insert(call.clone(), output);
+                self.finish(&call);
+            }
             DomainEvent::Asked(question) => {
                 self.questions
                     .entry(question.id.clone())
@@ -239,6 +249,10 @@ impl World {
             self.withdrawn.insert(permission.clone());
             self.settle(&permission);
         }
+        for (call, output) in other.outputs {
+            self.outputs.insert(call.clone(), output);
+            self.finish(&call);
+        }
         for (id, question) in other.questions {
             self.questions.entry(id).or_insert(question);
         }
@@ -256,15 +270,39 @@ impl World {
     }
 
     /// Keeps `message`, once, with its request settled if a decision or
-    /// a withdrawal came first.
+    /// a withdrawal came first, and its tool call's output if that did.
     fn post(&mut self, message: Message) {
         let request = match &message.content {
             Content::Permission(request) => Some(request.id.clone()),
             _ => None,
         };
+        let call = match &message.content {
+            Content::Tool(call) => Some(call.id.clone()),
+            _ => None,
+        };
         self.messages.entry(message.id.clone()).or_insert(message);
         if let Some(request) = request {
             self.settle(&request);
+        }
+        if let Some(call) = call {
+            self.finish(&call);
+        }
+    }
+
+    /// Gives tool call `call` its output, if both are known.
+    fn finish(&mut self, call: &ToolCallId) {
+        let Some(output) = self.outputs.get(call) else {
+            return;
+        };
+        let posted = self
+            .messages
+            .values_mut()
+            .find_map(|m| match &mut m.content {
+                Content::Tool(posted) if posted.id == *call => Some(posted),
+                _ => None,
+            });
+        if let Some(posted) = posted {
+            posted.output = Some(output.clone());
         }
     }
 

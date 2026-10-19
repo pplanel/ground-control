@@ -18,14 +18,15 @@ use std::time::Duration;
 
 use claude_codes::io::{
     ClaudeInput, ClaudeOutput, ContentBlock, ControlRequestPayload, ControlResponse,
-    ControlResponsePayload, SystemSubtype,
+    ControlResponsePayload, SystemSubtype, ToolResultBlock, ToolResultContent,
 };
 use gc_domain::event::DomainEvent;
 use gc_domain::form::Answers;
-use gc_domain::id::{HostId, MemberId, PermissionId, ProjectId};
+use gc_domain::id::{HostId, MemberId, PermissionId, ProjectId, ToolCallId};
 use gc_domain::member::{Agent, AgentRole, Member, MemberKind, Presence, Provider, Tool};
 use gc_domain::message::{
     About, Chat, Content, Decision, Event, Level, PermissionRequest, PermissionState, Source,
+    ToolCall, ToolOutput,
 };
 use gc_term::client;
 use gc_term::holder::{self, Spec};
@@ -525,24 +526,37 @@ impl Reader {
         };
         match output {
             ClaudeOutput::User(user) => {
-                // Your prompts, echoed back; tool results stay out.
-                let text = texts(&user.message.content);
-                // A subagent's prompt comes as a user message under the
-                // tool call that started it: Claude's words, not yours.
-                if text.is_empty()
-                    || user.is_meta == Some(true)
-                    || user.parent_tool_use_id.is_some()
-                {
+                // A subagent's prompt and its tools' results come under
+                // the tool call that started it: Claude's, not yours, and
+                // its calls aren't in the room.
+                if user.parent_tool_use_id.is_some() {
                     return Vec::new();
+                }
+                // What Claude's tools gave back ends their calls.
+                let mut effects: Vec<Effect> = user
+                    .message
+                    .content
+                    .iter()
+                    .filter_map(|block| match block {
+                        ContentBlock::ToolResult(result) => Some(finished(result)),
+                        _ => None,
+                    })
+                    .collect();
+                // Your prompts, echoed back.
+                let text = texts(&user.message.content);
+                if text.is_empty() || user.is_meta == Some(true) {
+                    return effects;
                 }
                 // Written from the room, it's there already; the rest is
                 // the session's history.
                 let mut posted = self.posted.lock().unwrap();
                 if let Some(at) = posted.iter().position(|p| p.trim() == text.trim()) {
                     posted.remove(at);
-                    return vec![presence(Presence::Working)];
+                    effects.push(presence(Presence::Working));
+                    return effects;
                 }
-                vec![chat(&self.me, text), presence(Presence::Working)]
+                effects.extend([chat(&self.me, text), presence(Presence::Working)]);
+                effects
             }
             ClaudeOutput::Assistant(assistant) => {
                 // Subagents' turns would drown the room.
@@ -556,16 +570,16 @@ impl Reader {
                             effects.push(chat(&self.agent, text.text.trim().to_string()));
                         }
                         ContentBlock::ToolUse(tool) => {
-                            let summary = permissions::summary(&tool.input);
-                            effects.push(post(Content::Event(Event {
-                                source: Source::Process,
-                                text: format!("{} · {summary}", tool.name),
-                                level: Level::Info,
+                            let input = permissions::input(&tool.input);
+                            let running = Tool::new(tool.name.clone(), &input);
+                            effects.push(post(Content::Tool(ToolCall {
+                                id: ToolCallId::new(tool.id.clone()),
+                                from: self.agent.clone(),
+                                tool: tool.name.clone(),
+                                input,
+                                output: None,
                             })));
-                            effects.push(presence(Presence::Running(Tool::new(
-                                tool.name.clone(),
-                                &summary,
-                            ))));
+                            effects.push(presence(Presence::Running(running)));
                         }
                         _ => {}
                     }
@@ -685,6 +699,27 @@ fn cancelled(line: &str) -> Option<Effect> {
     Some(Effect::Cancelled {
         request_id: value["request_id"].as_str()?.to_string(),
     })
+}
+
+/// The end of the tool call `result` answers, with what it gave back:
+/// its text, and a note in place of anything else, such as an image.
+fn finished(result: &ToolResultBlock) -> Effect {
+    let text = match &result.content {
+        Some(ToolResultContent::Text(text)) => text.clone(),
+        Some(ToolResultContent::Structured(parts)) => parts
+            .iter()
+            .map(|part| match part["text"].as_str() {
+                Some(text) => text.to_string(),
+                None => format!("[{}]", part["type"].as_str().unwrap_or("content")),
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+        None => String::new(),
+    };
+    Effect::Emit(Emit::Event(DomainEvent::ToolFinished {
+        call: ToolCallId::new(result.tool_use_id.clone()),
+        output: ToolOutput::new(&text, result.is_error == Some(true)),
+    }))
 }
 
 /// The text parts of a message, joined; none for tool results or text
@@ -1336,6 +1371,13 @@ mod tests {
                     content: Content::Event(event),
                     ..
                 }) => Some(("event".into(), event.text.clone())),
+                Effect::Emit(Emit::Post {
+                    content: Content::Tool(call),
+                    ..
+                }) => Some((
+                    format!("tool {}", call.id),
+                    format!("{} · {}", call.tool, call.input),
+                )),
                 _ => None,
             })
             .collect()
@@ -1353,11 +1395,31 @@ mod tests {
             said(&effects(reply)),
             [
                 ("claude:c1".into(), "Vou rodar.".into()),
-                ("event".into(), "Bash · cargo test".into())
+                ("tool t1".into(), "Bash · cargo test".into())
             ]
         );
         let result = r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]},"session_id":"37e6a786-43a7-487e-a7e4-eabed91ecf56"}"#;
-        assert!(said(&effects(result)).is_empty());
+        let ended = effects(result);
+        assert!(said(&ended).is_empty(), "a result is no message");
+        assert!(
+            matches!(&ended[..], [Effect::Emit(Emit::Event(DomainEvent::ToolFinished { call, output }))]
+            if call.to_string() == "t1" && output.text == "ok" && !output.error)
+        );
+    }
+
+    #[test]
+    fn a_tool_call_keeps_its_whole_input_and_a_failure_says_so() {
+        let command = format!("cargo test \\\n  {}", "--workspace ".repeat(30));
+        let call = json!({"type":"assistant","message":{"id":"m1","role":"assistant","model":"claude","content":[{"type":"tool_use","id":"t2","name":"Bash","input":{"command": command}}]},"session_id":"s"});
+        let posted = effects(&call.to_string());
+        assert!(posted.iter().any(|e| matches!(e,
+            Effect::Emit(Emit::Post { content: Content::Tool(call), .. }) if call.input == command)));
+        let result = json!({"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t2","is_error":true,"content":[{"type":"text","text":"error[E0425]"},{"type":"image"}]}]},"session_id":"37e6a786-43a7-487e-a7e4-eabed91ecf56"});
+        let ended = effects(&result.to_string());
+        assert!(
+            matches!(&ended[..], [Effect::Emit(Emit::Event(DomainEvent::ToolFinished { output, .. }))]
+            if output.text == "error[E0425]\n[image]" && output.error)
+        );
     }
 
     #[test]
