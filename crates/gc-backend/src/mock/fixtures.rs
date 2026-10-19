@@ -25,7 +25,7 @@ use gc_domain::message::{
     About, Chat, Content, Event, Level, Message, PermissionRequest, PermissionState, Source,
     mentions,
 };
-use gc_domain::project::{Divergence, Project, WorkingCopy};
+use gc_domain::project::{Commit, Divergence, Project, WorkingCopy};
 use gc_domain::signal::Subject;
 
 use crate::github::CiState;
@@ -140,6 +140,15 @@ pub fn events(now: Timestamp) -> Vec<DomainEvent> {
                     dirty,
                     worktrees,
                 }),
+                description: description(project).map(String::from),
+                commits: commits(project)
+                    .iter()
+                    .map(|(id, minutes_ago, subject)| Commit {
+                        id: (*id).into(),
+                        subject: (*subject).into(),
+                        at: now - SignedDuration::from_mins(*minutes_ago),
+                    })
+                    .collect(),
                 ..Project::new(ProjectId::new(project))
             },
             at: b.since,
@@ -269,6 +278,59 @@ pub fn events(now: Timestamp) -> Vec<DomainEvent> {
     b.read(Room::Project(ProjectId::new("nix-darwin")));
     b.read(Room::Project(ProjectId::new("airshell")));
     b.events
+}
+
+/// What `project`'s README says it is.
+fn description(project: &str) -> Option<&'static str> {
+    Some(match project {
+        "ground-control" => {
+            "A terminal **command center** shaped like a chat lobby. Every project is a \
+             room, its control room: what it is, who works on it and what waits for you, \
+             with a tab per plugged connector."
+        }
+        "claude-mesh" => {
+            "Keeps Claude Code's sessions, memory, plans and history the same on every \
+             Mac, over `airshell`."
+        }
+        "airshell" => "SSH between nearby Macs over AWDL, with no network in between.",
+        "nix-darwin" => {
+            "Pedro's Macs as code: packages, services and Claude Code, rolled out by \
+             `nix-sync`."
+        }
+        "crush_ui" => "Crush's look ported to ratatui, proven cell by cell by golden tests.",
+        _ => return None,
+    })
+}
+
+/// `project`'s last commits, newest first: hash, minutes ago, subject.
+fn commits(project: &str) -> &'static [(&'static str, i64, &'static str)] {
+    match project {
+        "ground-control" => &[
+            (
+                "82aaab5",
+                35,
+                "Connectors declare their pages as data: blocks the app knows how to draw",
+            ),
+            ("da81a9d", 95, "A tab's body is a page: blocks in regions"),
+            ("521e66d", 140, "Shift-L and shift-H walk a project's tabs"),
+            ("6840ac9", 190, "Reading a working copy takes no lock"),
+        ],
+        "claude-mesh" => &[
+            ("3f1c2e9", 22, "Tail reads wait for the writer's flush"),
+            (
+                "b7d04a1",
+                80,
+                "Peers retry with backoff when airshell is down",
+            ),
+            ("19e8c5f", 1_500, "Plans sync like memory"),
+        ],
+        "airshell" => &[("c0ffee1", 50, "AIR-57: split the crate in three")],
+        "nix-darwin" => &[
+            ("5a6b7c8", 40, "Bump claude-code-nix"),
+            ("9d8e7f6", 41, "nix-sync health checks cover cloudflared"),
+        ],
+        _ => &[],
+    }
 }
 
 fn project(id: &str) -> About {

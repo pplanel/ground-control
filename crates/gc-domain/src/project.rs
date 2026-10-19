@@ -2,6 +2,8 @@
 
 use std::path::PathBuf;
 
+use jiff::Timestamp;
+
 use crate::id::ProjectId;
 
 /// A project. Each one has a room keyed by its id. What integrations know
@@ -20,6 +22,11 @@ pub struct Project {
     pub repository: Option<String>,
     /// How its working copy stands, if known.
     pub git: Option<WorkingCopy>,
+    /// What it is, in a few lines of markdown, such as the first
+    /// paragraph of its README; `None` when it doesn't say.
+    pub description: Option<String>,
+    /// The last commits on its branch, newest first.
+    pub commits: Vec<Commit>,
 }
 
 impl Project {
@@ -31,6 +38,7 @@ impl Project {
     ///
     /// let project = Project::new(ProjectId::new("ground-control"));
     /// assert_eq!((project.branch, project.path, project.git), (None, None, None));
+    /// assert!(project.commits.is_empty());
     /// ```
     pub fn new(id: ProjectId) -> Self {
         Self {
@@ -39,6 +47,8 @@ impl Project {
             path: None,
             repository: None,
             git: None,
+            description: None,
+            commits: Vec::new(),
         }
     }
 }
@@ -62,4 +72,15 @@ pub struct Divergence {
     pub ahead: u32,
     /// Commits upstream and not here.
     pub behind: u32,
+}
+
+/// A commit, as a project's overview lists it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Commit {
+    /// Its hash, abbreviated, such as `82aaab5`.
+    pub id: String,
+    /// The first line of its message.
+    pub subject: String,
+    /// When it was committed.
+    pub at: Timestamp,
 }

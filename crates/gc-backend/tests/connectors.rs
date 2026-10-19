@@ -14,9 +14,10 @@ use gc_backend::connector::{
     spawn_chat,
 };
 use gc_backend::domain::action::Context;
+use gc_backend::domain::card::{CardSpec, Source as CardSource, View};
 use gc_backend::domain::command::Command;
 use gc_backend::domain::event::DomainEvent;
-use gc_backend::domain::id::{ActionId, MemberId, MessageId, ProjectId};
+use gc_backend::domain::id::{ActionId, MemberId, MessageId, PageId, ProjectId};
 use gc_backend::domain::member::Presence;
 use gc_backend::domain::message::{About, Content, Decision};
 use gc_backend::domain::page::{Block, PageContent};
@@ -525,6 +526,34 @@ fn secrets_show_names_and_dates_never_values() {
         ["secret", "scope", "updated"]
     );
     assert_eq!(secrets.keys.as_deref(), Some("g a s"));
+}
+
+#[test]
+fn connectors_suggest_cards_over_their_pages() {
+    let cards: Vec<CardSpec> = [
+        describe(&MockGithub::default()),
+        describe(&MockLinear::default()),
+    ]
+    .into_iter()
+    .flat_map(|plug| plug.cards)
+    .collect();
+    assert_eq!(
+        cards,
+        [
+            CardSpec::new(
+                "Issues and PRs",
+                CardSource::Page(PageId::new("github.issues")),
+                View::Table
+            )
+            .limit(5),
+            CardSpec::new(
+                "Linear",
+                CardSource::Page(PageId::new("linear.issues")),
+                View::Table
+            )
+            .limit(5),
+        ]
+    );
 }
 
 #[test]

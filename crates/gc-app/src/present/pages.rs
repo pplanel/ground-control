@@ -11,6 +11,7 @@ use gc_domain::signal::Subject;
 use gc_ui::items::ItemRow;
 use gc_ui::state::{StateRow, StateValue};
 
+use super::cards::{self, PageContext};
 use crate::model::{Model, ProjectTab};
 use crate::nav::Panel;
 use crate::page::{Block, Body, LEFT, Page, RIGHT, Side, Sidebar};
@@ -19,31 +20,34 @@ use crate::page::{Block, Body, LEFT, Page, RIGHT, Side, Sidebar};
 pub(crate) fn project(model: &Model, project: &ProjectId) -> Page {
     let room = Room::Project(project.clone());
     match model.project_tab().cloned().unwrap_or_default() {
-        ProjectTab::Overview => overview(model, &room),
+        ProjectTab::Overview => overview(model, project),
         ProjectTab::Agents => agents(model, &room),
         ProjectTab::Connector(_) => connector(model, project),
         ProjectTab::Settings => settings(model),
     }
 }
 
-/// The project at a glance, the full width: its state, who is working,
-/// and what waits for you, which takes what is left.
-fn overview(model: &Model, room: &Room) -> Page {
-    let state = super::room_state(&model.world, room, &model.me, &model.signals);
-    let working = super::working(&model.world, room, &model.me);
-    let needs = super::needs(&model.world, &model.me, model.now, room);
-    let mut main = vec![Block::new(Body::State(state)).titled("State")];
-    if !working.is_empty() {
-        main.push(
-            Block::new(Body::Members {
-                rows: working,
-                selected: None,
-                focused: false,
-            })
-            .titled("Working"),
-        );
+/// The project at a glance, the full width: what it is, in a few lines
+/// of its README beside its name, then its cards in a grid, those
+/// Ground Control and the plugged connectors suggest.
+fn overview(model: &Model, project: &ProjectId) -> Page {
+    let context = PageContext::of(model, project);
+    let mut main = Vec::new();
+    if let Some(text) = model
+        .world
+        .project(project)
+        .and_then(|p| p.description.clone())
+    {
+        main.push(Block::new(Body::Intro {
+            name: project.to_string(),
+            text,
+        }));
     }
-    main.push(Block::new(Body::Needs(needs)).titled("Needs you"));
+    let shown = cards::resolved(&model.plugged)
+        .iter()
+        .filter_map(|spec| cards::card(&context, spec))
+        .collect();
+    main.push(Block::new(Body::Cards(shown)));
     Page {
         main,
         ..Page::default()

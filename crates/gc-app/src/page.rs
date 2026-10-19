@@ -31,10 +31,11 @@
 
 use gc_domain::page::Row;
 use gc_ui::Theme;
+use gc_ui::cards::{Card, CardGrid};
 use gc_ui::feed::{Feed, FeedRow};
+use gc_ui::intro::Intro;
 use gc_ui::items::{ItemList, ItemRow};
 use gc_ui::members::{MemberList, MemberRow};
-use gc_ui::needs::{NeedsList, NeedsRow};
 use gc_ui::pairs::{Pair, Pairs};
 use gc_ui::prose::{self, Prose};
 use gc_ui::section::Section;
@@ -200,8 +201,16 @@ pub(crate) enum Body {
         /// Whether the list has focus.
         focused: bool,
     },
-    /// Requests waiting for you, as cards.
-    Needs(Vec<NeedsRow>),
+    /// A project in a few lines: its name, and what it says it is, in
+    /// markdown.
+    Intro {
+        /// The project's name.
+        name: String,
+        /// What it says it is.
+        text: String,
+    },
+    /// Cards in a grid, such as a project's overview.
+    Cards(Vec<Card>),
     /// A feed of messages.
     Feed {
         /// The messages, oldest first.
@@ -234,7 +243,8 @@ pub(crate) enum Body {
 impl Block {
     /// A block showing `body`, untitled, as tall as what it holds: a line
     /// for a note or tabs, a row per value, pair or item, two per member,
-    /// a text as it wraps; a feed, requests or a table fill their region.
+    /// a text or an intro as it wraps; a feed, cards or a table fill their
+    /// region.
     pub(crate) fn new(body: Body) -> Self {
         let rows = |n: usize| Height::Rows(u16::try_from(n).unwrap_or(u16::MAX));
         let height = match &body {
@@ -242,9 +252,9 @@ impl Block {
             Body::State(state) => rows(state.len()),
             Body::Pairs(pairs) => rows(pairs.len()),
             Body::List(items) => rows(items.len()),
-            Body::Text(_) => Height::Fit,
+            Body::Text(_) | Body::Intro { .. } => Height::Fit,
             Body::Members { rows: members, .. } => rows(members.len() * 2),
-            Body::Needs(_) | Body::Feed { .. } | Body::Table { .. } => Height::Fill,
+            Body::Cards(_) | Body::Feed { .. } | Body::Table { .. } => Height::Fill,
         };
         Self {
             title: None,
@@ -300,6 +310,9 @@ fn stack(blocks: &[Block], theme: &Theme, frame: &mut Frame, area: Rect) {
                 let lines = prose::lines(text, rest.width, theme).len();
                 Height::Rows(u16::try_from(lines).unwrap_or(u16::MAX))
             }
+            (Height::Fit, Body::Intro { name, text }) => {
+                Height::Rows(Intro::new(name, text, theme).height(rest.width))
+            }
             (height, _) => *height,
         };
         let rows = match height {
@@ -343,7 +356,8 @@ fn draw(body: &Body, theme: &Theme, frame: &mut Frame, area: Rect) {
                 .focused(*focused),
             area,
         ),
-        Body::Needs(rows) => frame.render_widget(NeedsList::new(rows, theme), area),
+        Body::Intro { name, text } => frame.render_widget(Intro::new(name, text, theme), area),
+        Body::Cards(cards) => frame.render_widget(CardGrid::new(cards, theme), area),
         Body::Feed {
             rows,
             selected,

@@ -23,7 +23,6 @@ use gc_ui::hosts::HostRow;
 use gc_ui::markdown::Format;
 use gc_ui::members::MemberRow;
 use gc_ui::navigator::{NavEntry, NavSection};
-use gc_ui::needs::NeedsRow;
 use gc_ui::pairs::Pair;
 use gc_ui::projects::ProjectCard;
 use gc_ui::rooms::{RoomKind, RoomRow};
@@ -33,6 +32,7 @@ use jiff::Timestamp;
 use crate::model::{Mode, Model, ProjectTab, Screen};
 use crate::registry::{Entry, Registry, Run};
 
+pub(crate) mod cards;
 pub(crate) mod pages;
 
 /// Every room in navigator order: projects, then views, then direct
@@ -538,7 +538,7 @@ pub(crate) fn reading(
 }
 
 /// A member as the feed shows them; an unknown id shows as itself.
-fn author(world: &World, id: &MemberId) -> Author {
+pub(crate) fn author(world: &World, id: &MemberId) -> Author {
     match world.member(id) {
         Some(member) => Author {
             name: member.name.clone(),
@@ -673,22 +673,6 @@ pub(crate) fn pages(model: &Model) -> Option<(Vec<&PageSpec>, usize)> {
     let pages = Model::pages_of(model.plug_of(open)?);
     let current = pages.iter().position(|p| p.id == *open).unwrap_or(0);
     Some((pages, current))
-}
-
-/// The requests waiting in `room`, oldest first, as cards.
-pub(crate) fn needs(world: &World, me: &MemberId, now: Timestamp, room: &Room) -> Vec<NeedsRow> {
-    let mut waiting: Vec<_> = world.pending(Some(room)).collect();
-    waiting.sort_by_key(|(m, _)| (m.at, m.id.clone()));
-    waiting
-        .into_iter()
-        .map(|(message, request)| NeedsRow {
-            time: ago(now, message.at),
-            room: label(world, &message.about, me),
-            author: author(world, &request.from),
-            tool: request.tool.clone(),
-            summary: request.summary.clone(),
-        })
-        .collect()
 }
 
 /// The members of `room` doing something or waiting on you, in

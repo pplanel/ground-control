@@ -63,14 +63,18 @@
 //!   ([`action`]), on your behalf from other [`channel`]s too, as far as
 //!   their policy allows; approving and spawning are still missing.
 //! - Connectors bring their own pages, as data ([`page`]): a table, a
-//!   text, a list, labelled values, actions. Cards, forms and terminals
-//!   are to come as new blocks.
+//!   text, a list, labelled values, actions. Forms and terminals are to
+//!   come as new blocks.
+//! - A project's overview is a grid of [`card`]s, each a query over the
+//!   facts the world keeps: Ground Control's defaults, then those plugged
+//!   connectors suggest; settings will reorder them.
 //! - [`message::Source`] is still a closed enum. It should come from the
 //!   adapters instead: each plugged adapter (git, GitHub, Linear…) brings
 //!   its events, pages, commands and key bindings, and an unplugged one
 //!   brings none. To shape when the backend boundary lands (HGR-223).
 
 pub mod action;
+pub mod card;
 pub mod channel;
 pub mod command;
 pub mod event;

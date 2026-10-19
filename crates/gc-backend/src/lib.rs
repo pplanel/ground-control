@@ -12,7 +12,8 @@
 //! reports events on its own and offers actions, running as tasks of its
 //! own. [`mock`] provides the pretend connectors of the demo, one of
 //! which reports the fixtures it starts from; outside the demo, [`local`]
-//! reports this machine, you and your projects instead.
+//! reports this machine, you and your projects instead, with what their
+//! working copies ([`git`]) and READMEs ([`readme`]) say.
 
 pub use gc_domain as domain;
 
@@ -25,3 +26,4 @@ pub mod local;
 pub mod matrix;
 pub mod mock;
 pub mod permissions;
+pub mod readme;

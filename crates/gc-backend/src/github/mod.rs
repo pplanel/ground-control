@@ -5,6 +5,7 @@
 mod gh;
 
 use gc_domain::action::Scope;
+use gc_domain::card::View;
 use gc_domain::form::Field;
 use gc_domain::signal::{SubjectKind, Tone, Value};
 use strum::{Display, EnumString, VariantArray};
@@ -41,7 +42,8 @@ impl Signals for GithubSignal {
 }
 
 /// The pages GitHub adds to project rooms: a table each, with GitHub's
-/// actions beside it.
+/// actions beside it. Its open issues and pull requests suggest a card
+/// for the overview.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Display, VariantArray)]
 pub enum GithubPage {
     /// Open issues and pull requests.
@@ -66,9 +68,13 @@ impl Pages for GithubPage {
             GithubPage::Environments => ("Environments", "g a e"),
             GithubPage::Secrets => ("Secrets", "g a s"),
         };
-        Page::new(label, SubjectKind::Project)
+        let page = Page::new(label, SubjectKind::Project)
             .keys(keys)
-            .actions_beside()
+            .actions_beside();
+        match self {
+            GithubPage::Issues => page.card("Issues and PRs", View::Table, 5),
+            GithubPage::Workflows | GithubPage::Environments | GithubPage::Secrets => page,
+        }
     }
 }
 

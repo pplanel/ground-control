@@ -8,7 +8,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::id::QuestionId;
+use crate::id::{ProjectId, QuestionId};
 
 /// What an action asks, in order.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -101,6 +101,9 @@ pub struct Question {
     pub connector: String,
     /// What it asks, in a line, such as `Deploy release.yml to production?`.
     pub title: String,
+    /// The project it is about, if one: its overview lists it with what
+    /// needs you.
+    pub project: Option<ProjectId>,
     /// What it needs to know.
     pub form: FormSpec,
 }

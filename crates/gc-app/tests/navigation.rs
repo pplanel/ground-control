@@ -1172,6 +1172,20 @@ async fn each_tab_120x36() {
     insta::assert_snapshot!("tab_settings_120x36", render(&m, 120, 36));
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_narrow_overview_stacks_its_cards_70x30() {
+    let mut m = in_ground_control();
+    with_tables(&mut m).await;
+    update(
+        &mut m,
+        Msg::Resize {
+            width: 70,
+            height: 30,
+        },
+    );
+    insta::assert_snapshot!(render(&m, 70, 30));
+}
+
 /// A connector of notes, with one page about projects: a sidebar on
 /// each side, the right one always showing where the notes come from.
 fn notes() -> Plug {
@@ -1445,6 +1459,7 @@ fn deploy_question() -> gc_backend::domain::form::Question {
         id: gc_backend::domain::id::QuestionId::new("github.deploy-39-airshell"),
         connector: "github".into(),
         title: "Deploy airshell #39 to production?".into(),
+        project: Some(gc_backend::domain::id::ProjectId::new("airshell")),
         form: FormSpec {
             fields: vec![Field::choice("deploy", "Deploy", &["now", "hold"])],
         },

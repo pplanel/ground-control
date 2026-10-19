@@ -1,6 +1,6 @@
 //! What git says about a working copy: its branch, how it stands against
-//! its upstream, what is changed in it, its other worktrees, and the
-//! repository its `origin` names.
+//! its upstream, what is changed in it, its other worktrees, the
+//! repository its `origin` names, and its last commits.
 //!
 //! Reading runs `git` (one `status --porcelain=v2 --branch` gives branch,
 //! upstream and changes at once); what it prints is parsed by plain
@@ -22,7 +22,7 @@
 
 use std::path::Path;
 
-use gc_domain::project::{Divergence, WorkingCopy};
+use gc_domain::project::{Commit, Divergence, WorkingCopy};
 
 /// What one reading of a working copy found.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,7 +33,16 @@ pub struct Reading {
     pub copy: WorkingCopy,
     /// Its `origin` as `owner/name`, if it has one that reads so.
     pub repository: Option<String>,
+    /// The last commits on its branch, newest first.
+    pub commits: Vec<Commit>,
 }
+
+/// How many commits a reading keeps.
+const COMMITS: usize = 5;
+
+/// What `git log` prints per commit: hash, date and subject, a unit
+/// separator apart.
+const LOG_FORMAT: &str = "--format=%h%x1f%cI%x1f%s";
 
 /// Reads the working copy at `path`, or `None` when git can't: no git,
 /// or no working copy there.
@@ -45,10 +54,16 @@ pub async fn read(path: &Path) -> Option<Reading> {
     let repository = git(path, &["remote", "get-url", "origin"])
         .await
         .and_then(|url| repository(url.trim()));
+    let count = format!("-{COMMITS}");
+    let commits = git(path, &["log", &count, LOG_FORMAT])
+        .await
+        .map(|text| log(&text))
+        .unwrap_or_default();
     Some(Reading {
         branch,
         copy,
         repository,
+        commits,
     })
 }
 
@@ -102,6 +117,29 @@ fn divergence(ab: &str) -> Option<Divergence> {
 pub fn worktrees(text: &str) -> u32 {
     let all = text.lines().filter(|l| l.starts_with("worktree ")).count();
     u32::try_from(all.saturating_sub(1)).unwrap_or(u32::MAX)
+}
+
+/// The commits `git log` printed as hash, date and subject a unit
+/// separator apart (`%h%x1f%cI%x1f%s`), in order; a line
+/// that doesn't read so is left out.
+///
+/// ```
+/// use gc_backend::git::log;
+///
+/// let commits = log("82aaab5\x1f2026-10-18T22:52:37-03:00\x1fPages are data\n");
+/// assert_eq!(commits[0].id, "82aaab5");
+/// assert_eq!(commits[0].subject, "Pages are data");
+/// ```
+pub fn log(text: &str) -> Vec<Commit> {
+    text.lines()
+        .filter_map(|line| {
+            let mut parts = line.splitn(3, '\x1f');
+            let id = parts.next()?.to_string();
+            let at = parts.next()?.parse().ok()?;
+            let subject = parts.next()?.to_string();
+            Some(Commit { id, subject, at })
+        })
+        .collect()
 }
 
 /// The `owner/name` a remote URL points at, over SSH or HTTPS, with or
@@ -162,10 +200,21 @@ mod tests {
         assert_eq!(worktrees(""), 0);
     }
 
+    #[test]
+    fn a_log_line_that_doesnt_read_is_left_out() {
+        let text = "a1\x1f2026-10-18T22:00:00Z\x1fOne\nbroken\nb2\x1fnot a date\x1fTwo\nc3\x1f2026-10-18T21:00:00+02:00\x1fThree \x1f with a separator\n";
+        let commits = log(text);
+        let ids: Vec<&str> = commits.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids, ["a1", "c3"]);
+        assert_eq!(commits[1].subject, "Three \x1f with a separator");
+        assert_eq!(commits[1].at, "2026-10-18T19:00:00Z".parse().unwrap());
+    }
+
     #[tokio::test]
     async fn a_working_copy_reads_and_no_working_copy_does_not() {
         let here = Path::new(env!("CARGO_MANIFEST_DIR"));
-        assert!(read(here).await.is_some(), "this crate is in one");
+        let reading = read(here).await.expect("this crate is in one");
+        assert!(!reading.commits.is_empty(), "with commits");
         assert_eq!(read(Path::new("/nowhere/at/all")).await, None);
     }
 

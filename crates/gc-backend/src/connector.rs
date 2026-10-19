@@ -94,6 +94,7 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use gc_domain::action::{ActionSpec, Capabilities, Context, Scope};
+use gc_domain::card::{CardSpec, Source as CardSource, View};
 use gc_domain::channel::{Channel, Policy};
 use gc_domain::command::Command;
 use gc_domain::event::DomainEvent;
@@ -187,6 +188,7 @@ pub struct Page {
     left: Option<Sidebar>,
     right: Option<Sidebar>,
     actions_beside: bool,
+    cards: Vec<(String, View, usize)>,
 }
 
 impl Page {
@@ -200,6 +202,7 @@ impl Page {
             left: None,
             right: None,
             actions_beside: false,
+            cards: Vec::new(),
         }
     }
 
@@ -227,6 +230,15 @@ impl Page {
     /// what it always shows.
     pub fn actions_beside(mut self) -> Self {
         self.actions_beside = true;
+        self
+    }
+
+    /// Suggesting a card titled `title` for projects' overviews, showing
+    /// `limit` items of the page at most, drawn as `view` (its first
+    /// table's rows, as a table or a list, or the block the view draws).
+    /// Settings may leave it out.
+    pub fn card(mut self, title: impl Into<String>, view: View, limit: usize) -> Self {
+        self.cards.push((title.into(), view, limit));
         self
     }
 }
@@ -521,7 +533,7 @@ impl Plugged {
 
 /// How `connector` looks to the app: its name, its actions, signals and
 /// pages with their full ids (`github.ci.rerun`, `github.ci`,
-/// `github.workflows`).
+/// `github.workflows`), and the cards its pages suggest.
 pub fn describe<C: Connector>(connector: &C) -> Plug {
     let name = connector.name().to_string();
     let actions: Vec<ActionSpec> = C::Action::VARIANTS
@@ -560,6 +572,7 @@ pub fn describe<C: Connector>(connector: &C) -> Plug {
             }
         })
         .collect();
+    let mut cards = Vec::new();
     let pages = C::Page::VARIANTS
         .iter()
         .map(|&page| {
@@ -570,7 +583,11 @@ pub fn describe<C: Connector>(connector: &C) -> Plug {
                 left,
                 mut right,
                 actions_beside,
+                cards: suggested,
             } = page.spec();
+            cards.extend(suggested.into_iter().map(|(title, view, limit)| {
+                CardSpec::new(title, CardSource::Page(page_id(connector, page)), view).limit(limit)
+            }));
             if actions_beside {
                 right.get_or_insert_default().blocks.push(Block::Actions {
                     title: Some("Actions".into()),
@@ -593,6 +610,7 @@ pub fn describe<C: Connector>(connector: &C) -> Plug {
         actions,
         signals,
         pages,
+        cards,
         capabilities: Capabilities::default(),
     }
 }

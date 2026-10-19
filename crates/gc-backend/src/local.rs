@@ -1,6 +1,7 @@
 //! What Ground Control knows by itself, outside the demo: this machine,
 //! you, and the projects you listed, with their working copies as git
-//! sees them, read again every so often; and what you write, posted as
+//! sees them and what their READMEs say they are, read again every so
+//! often; and what you write, posted as
 //! you wrote it, with nobody pretending to answer.
 //!
 //! ```
@@ -46,7 +47,7 @@ use gc_domain::world::World;
 use jiff::Timestamp;
 
 use crate::connector::{Chat, Connector, Emit, NoActions, NoPages, NoSignals, Outbox};
-use crate::git;
+use crate::{git, readme};
 
 /// Tells where something real carries the chat, and the echo stays out.
 type Quiet = Arc<dyn Fn(&About) -> bool + Send + Sync>;
@@ -120,9 +121,9 @@ impl Local {
         }
     }
 
-    /// The same, reading each project's working copy (at its path) when
-    /// plugged and again `every` so often, reporting the project when
-    /// what git says changes.
+    /// The same, reading each project's working copy (at its path) and
+    /// README when plugged and again `every` so often, reporting the
+    /// project when what they say changes.
     pub fn watching_git(mut self, every: Duration) -> Self {
         self.git_every = Some(every);
         self
@@ -172,8 +173,8 @@ impl Connector for Local {
     }
 }
 
-/// Reads each of `projects`' working copies now and `every` so often
-/// after, reporting a project whenever what git says of it changes.
+/// Reads each of `projects`' working copies and READMEs now and `every`
+/// so often after, reporting a project whenever what they say changes.
 async fn watch_git(mut projects: Vec<Project>, every: Duration, out: Outbox) {
     let mut ticks = tokio::time::interval(every);
     ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -190,6 +191,8 @@ async fn watch_git(mut projects: Vec<Project>, every: Duration, out: Outbox) {
                 branch: reading.branch,
                 git: Some(reading.copy),
                 repository: reading.repository.or_else(|| project.repository.clone()),
+                commits: reading.commits,
+                description: readme::read(&path).await,
                 ..project.clone()
             };
             if read != *project {

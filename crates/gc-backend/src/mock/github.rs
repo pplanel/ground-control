@@ -80,6 +80,7 @@ impl MockGithub {
                 id: QuestionId::new(format!("github.deploy-{run}-{project}")),
                 connector: "github".into(),
                 title: format!("Deploy {project} #{run} to production?"),
+                project: Some(project.clone()),
                 form: FormSpec {
                     fields: vec![
                         Field::choice("deploy", "Deploy", &["now", "hold"]),

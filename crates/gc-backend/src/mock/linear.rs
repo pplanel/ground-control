@@ -3,6 +3,7 @@
 use std::future::Future;
 
 use gc_domain::action::Context;
+use gc_domain::card::View;
 use gc_domain::id::ProjectId;
 use gc_domain::page::{PageContent, Row};
 use gc_domain::signal::{Subject, SubjectKind, Tone, Value};
@@ -12,7 +13,8 @@ use crate::connector::{
     Change, Connector, Emit, NoActions, NoSignals, Outbox, Page, Pages, page_id,
 };
 
-/// The page the mock Linear adds to project rooms: a table.
+/// The page the mock Linear adds to project rooms: a table, whose first
+/// rows it suggests as a card for the overview.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Display, VariantArray)]
 pub enum LinearPage {
     /// The project's issues.
@@ -23,7 +25,11 @@ pub enum LinearPage {
 impl Pages for LinearPage {
     fn spec(self) -> Page {
         match self {
-            LinearPage::Issues => Page::new("Linear", SubjectKind::Project).keys("g l"),
+            LinearPage::Issues => {
+                Page::new("Linear", SubjectKind::Project)
+                    .keys("g l")
+                    .card("Linear", View::Table, 5)
+            }
         }
     }
 }

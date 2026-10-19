@@ -559,6 +559,7 @@ fn question(id: &str) -> gc_domain::form::Question {
         id: gc_domain::id::QuestionId::new(id),
         connector: "github".into(),
         title: "Deploy?".into(),
+        project: None,
         form: gc_domain::form::FormSpec::default(),
     }
 }
