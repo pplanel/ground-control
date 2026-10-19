@@ -34,6 +34,7 @@ use gc_term::protocol::{FromHolder, Kind, ToHolder};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
+use crate::claude::runtime::{Tracker, launched};
 use crate::connector::{Change, Emit, Outbox};
 use crate::permissions;
 
@@ -559,7 +560,8 @@ impl Reader {
                 effects
             }
             ClaudeOutput::Assistant(assistant) => {
-                // Subagents' turns would drown the room.
+                // Subagents' turns would drown the room; the tracker
+                // (`super::runtime`) counts them instead.
                 if assistant.parent_tool_use_id.is_some() {
                     return Vec::new();
                 }
@@ -1211,6 +1213,19 @@ impl Held {
             }))
             .await;
         }
+        // What the session runs, its subagents and background work: from
+        // the same lines, kept apart from the room.
+        let mut tracker = Tracker::new(launched(
+            member.clone(),
+            &info.command,
+            Some(info.cwd.clone()),
+            info.pid,
+            info.holder,
+            Some(info.started),
+        ));
+        for event in tracker.first(jiff::Timestamp::now()) {
+            out.emit(Emit::Event(event)).await;
+        }
         let mut reader = Reader {
             agent: member.clone(),
             me: self.me.clone(),
@@ -1245,6 +1260,9 @@ impl Held {
                                 held.apply(&name, reader.line(&line, &mut || {
                                     PermissionId::new(NEXT.fetch_add(1, Ordering::Relaxed))
                                 }), &out).await;
+                                for event in tracker.line(&line, jiff::Timestamp::now()) {
+                                    out.emit(Emit::Event(event)).await;
+                                }
                             }
                         }
                         Ok(Some(FromHolder::Hello(_))) => {}
@@ -1256,6 +1274,9 @@ impl Held {
                         }
                     }
                 }
+            }
+            for event in tracker.ended(jiff::Timestamp::now()) {
+                out.emit(Emit::Event(event)).await;
             }
             held.gone(&name, &member, &out).await;
         });

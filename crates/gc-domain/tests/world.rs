@@ -13,6 +13,7 @@ use gc_domain::message::{
 use gc_domain::page::{Block, PageContent};
 use gc_domain::project::Project;
 use gc_domain::room::{DirectId, Room};
+use gc_domain::runtime::{Known, Runtime, Task, TaskKind, TaskState, Worktree};
 use gc_domain::signal::{Subject, Tone, Value};
 use gc_domain::world::World;
 use jiff::Timestamp;
@@ -581,6 +582,14 @@ fn many_events() -> Vec<DomainEvent> {
             up_to: MessageId::new(1u64),
         },
     ];
+    events.extend([
+        task(TaskState::Running, 2),
+        task(TaskState::Done, 3),
+        task(TaskState::Running, 3),
+        runtime(Some("/src/gc"), 1),
+        runtime(Some("/src/gc/.claude/worktrees/a"), 4),
+        worktrees(&["/src/gc", "/src/gc/.claude/worktrees/a"], 2),
+    ]);
     let snapshot = world([
         presence(liet(), Presence::Idle, 1),
         chat(5, liet(), "from the snapshot"),
@@ -697,5 +706,115 @@ fn an_agent_known_by_name_gives_its_place_to_a_session_of_it() {
         ids(&w),
         ["claude:duncan", "claude:liet", "duncan"],
         "another host's agent of that name is another agent"
+    );
+}
+
+fn task(state: TaskState, minute: u32) -> DomainEvent {
+    DomainEvent::TaskChanged {
+        task: Box::new(Task {
+            id: ToolCallId::new("toolu_013pCG5HzjkVj8TNiWWTYHWN"),
+            session: liet(),
+            kind: TaskKind::Subagent {
+                kind: Some("general-purpose".into()),
+            },
+            description: Some("echo probe".into()),
+            background: false,
+            parent: None,
+            state,
+            started: Some(at(1)),
+            ended: (!state.running()).then(|| at(minute)),
+            tools: Some(1),
+            last_tool: None,
+            outcome: None,
+        }),
+        at: at(minute),
+    }
+}
+
+fn runtime(cwd: Option<&str>, minute: u32) -> DomainEvent {
+    DomainEvent::RuntimeChanged {
+        runtime: Box::new(Runtime {
+            cwd: cwd.map(Into::into),
+            model: Some("claude-haiku-5-5".into()),
+            ..Runtime::new(liet(), Known::Full)
+        }),
+        at: at(minute),
+    }
+}
+
+fn worktrees(paths: &[&str], minute: u32) -> DomainEvent {
+    DomainEvent::WorktreesChanged {
+        project: gc(),
+        worktrees: paths
+            .iter()
+            .enumerate()
+            .map(|(n, path)| Worktree {
+                path: path.into(),
+                branch: Some(if n == 0 {
+                    "main".into()
+                } else {
+                    format!("hgr-27{n}-x")
+                }),
+                head: format!("abc{n}"),
+                main: n == 0,
+                against_main: None,
+                dirty: Some(0),
+                issue: (n > 0).then(|| format!("HGR-27{n}")),
+            })
+            .collect(),
+        at: at(minute),
+    }
+}
+
+#[test]
+fn a_task_ends_whichever_report_arrives_last_and_a_tie_settles_on_the_end() {
+    let state = |w: &World| w.tasks(&liet()).next().map(|t| t.state);
+    let w = world([task(TaskState::Done, 3), task(TaskState::Running, 2)]);
+    assert_eq!(state(&w), Some(TaskState::Done), "a late running report");
+    let w = world([task(TaskState::Done, 3), task(TaskState::Running, 3)]);
+    assert_eq!(state(&w), Some(TaskState::Done), "a tie");
+    assert_eq!(w.tasks(&pedro()).count(), 0, "another session's");
+}
+
+#[test]
+fn a_session_replayed_at_once_ends_where_it_was() {
+    // A held session's history arrives in a burst on attach: the same
+    // reports again, in order, with later times.
+    let first = world([task(TaskState::Running, 1), task(TaskState::Done, 2)]);
+    let replayed = world([
+        task(TaskState::Running, 1),
+        task(TaskState::Done, 2),
+        task(TaskState::Running, 5),
+        task(TaskState::Done, 6),
+    ]);
+    let ended = |w: &World| w.tasks(&liet()).map(|t| t.state).collect::<Vec<_>>();
+    assert_eq!(ended(&first), ended(&replayed));
+}
+
+#[test]
+fn a_session_works_in_the_deepest_worktree_that_holds_its_folder() {
+    let w = world([
+        upsert(agent(Presence::Working), 0),
+        worktrees(&["/src/gc", "/src/gc/.claude/worktrees/a"], 1),
+        runtime(Some("/src/gc/.claude/worktrees/a/crates"), 1),
+    ]);
+    let [main, linked] = w.worktrees(&gc()) else {
+        panic!("two worktrees");
+    };
+    assert_eq!(w.working_in(&gc(), main).count(), 0);
+    let here: Vec<_> = w
+        .working_in(&gc(), linked)
+        .map(|r| r.member.clone())
+        .collect();
+    assert_eq!(here, [liet()]);
+    assert_eq!(w.known(&liet()), Known::Full);
+    assert_eq!(w.known(&pedro()), Known::Unknown);
+
+    let mut gone = w.clone();
+    gone.apply(presence(liet(), Presence::Gone, 2));
+    assert_eq!(
+        gone.working_in(&gc(), linked).count(),
+        0,
+        "gone agents leave"
     );
 }

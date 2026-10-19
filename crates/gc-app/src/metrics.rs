@@ -69,6 +69,10 @@ fn kind(event: &DomainEvent) -> &'static str {
         DomainEvent::Read { .. } => "read",
         DomainEvent::Asked(_) => "asked",
         DomainEvent::Answered { .. } => "answered",
+        DomainEvent::RuntimeChanged { .. } => "runtime",
+        DomainEvent::TaskChanged { .. } => "task",
+        DomainEvent::ProcessesChanged { .. } => "processes",
+        DomainEvent::WorktreesChanged { .. } => "worktrees",
     }
 }
 

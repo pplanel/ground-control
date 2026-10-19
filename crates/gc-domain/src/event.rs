@@ -1,8 +1,8 @@
 //! Facts that change the world. Backends produce them; [`World`] folds them.
 //!
-//! Facts about state (a machine, a project, a member, a presence, a signal) say
-//! when they were true, so the world keeps the latest whatever order they
-//! arrive in.
+//! Facts about state (a machine, a project, a member, a presence, a signal,
+//! a session's runtime, a task, processes, worktrees) say when they were
+//! true, so the world keeps the latest whatever order they arrive in.
 //!
 //! [`World`]: crate::world::World
 
@@ -18,6 +18,7 @@ use crate::message::{About, Decision, Message, ToolOutput};
 use crate::page::PageContent;
 use crate::project::Project;
 use crate::room::Room;
+use crate::runtime::{Process, Runtime, Task, Worktree};
 use crate::signal::{Subject, Value};
 use crate::world::World;
 
@@ -139,6 +140,41 @@ pub enum DomainEvent {
     PermissionWithdrawn {
         /// The request.
         permission: PermissionId,
+    },
+    /// A session's runtime, whole: what it runs as, its context and
+    /// tokens, its process (see [`crate::runtime`]).
+    RuntimeChanged {
+        /// The runtime, of the member it names.
+        runtime: Box<Runtime>,
+        /// When this was true.
+        at: Timestamp,
+    },
+    /// A subagent or background command, whole, as it starts, goes on
+    /// and ends.
+    TaskChanged {
+        /// The task, of the session it names.
+        task: Box<Task>,
+        /// When this was true.
+        at: Timestamp,
+    },
+    /// The processes under an agent's own, all of them; none once it's
+    /// gone.
+    ProcessesChanged {
+        /// The agent.
+        member: MemberId,
+        /// Its process and those under it, each after its parent.
+        processes: Vec<Process>,
+        /// When this was true.
+        at: Timestamp,
+    },
+    /// A project's worktrees, all of them.
+    WorktreesChanged {
+        /// The project.
+        project: ProjectId,
+        /// Its main working copy first, then the linked ones.
+        worktrees: Vec<Worktree>,
+        /// When this was true.
+        at: Timestamp,
     },
     /// A member has seen a room up to a message.
     Read {

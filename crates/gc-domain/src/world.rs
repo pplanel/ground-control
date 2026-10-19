@@ -7,8 +7,9 @@
 //! order:
 //!
 //! - state (a machine, a project, a member, a presence, a signal, what a
-//!   page shows) keeps the fact that was true latest; at the same moment, the
-//!   greater value, so a tie is settled the same way everywhere;
+//!   page shows, a session's runtime, a task, an agent's processes, a
+//!   project's worktrees) keeps the fact that was true latest; at the same
+//!   moment, the greater value, so a tie is settled the same way everywhere;
 //! - a member a source only infers gives way to the member a source that
 //!   knows it upserts, whichever arrived first;
 //! - presence is kept apart from the member it belongs to, and signals
@@ -28,6 +29,7 @@
 //! Nothing is ever removed: there are no deletions yet.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 use jiff::Timestamp;
 
@@ -44,6 +46,7 @@ use crate::message::{
 use crate::page::PageContent;
 use crate::project::Project;
 use crate::room::{DirectId, Room};
+use crate::runtime::{Known, Process, Runtime, Task, Worktree};
 use crate::signal::{Subject, Value};
 
 /// Hosts, projects, members, and every message in one log.
@@ -94,6 +97,14 @@ pub struct World {
     questions: BTreeMap<QuestionId, Question>,
     answered: BTreeSet<QuestionId>,
     read: BTreeMap<(MemberId, Room), MessageId>,
+    /// Sessions' runtimes, by member.
+    runtimes: BTreeMap<MemberId, Latest<Runtime>>,
+    /// Subagents and background commands, by session and id.
+    tasks: BTreeMap<(MemberId, ToolCallId), Latest<Task>>,
+    /// The processes under each agent's own.
+    processes: BTreeMap<MemberId, Latest<Vec<Process>>>,
+    /// Each project's worktrees.
+    worktrees: BTreeMap<ProjectId, Latest<Vec<Worktree>>>,
     /// Members as shown: with their latest presence.
     shown_members: BTreeMap<MemberId, Member>,
 }
@@ -206,6 +217,23 @@ impl World {
             DomainEvent::Answered { question } => {
                 self.answered.insert(question);
             }
+            DomainEvent::RuntimeChanged { runtime, at } => {
+                keep_latest(&mut self.runtimes, runtime.member.clone(), at, *runtime);
+            }
+            DomainEvent::TaskChanged { task, at } => {
+                let key = (task.session.clone(), task.id.clone());
+                keep_latest(&mut self.tasks, key, at, *task);
+            }
+            DomainEvent::ProcessesChanged {
+                member,
+                processes,
+                at,
+            } => keep_latest(&mut self.processes, member, at, processes),
+            DomainEvent::WorktreesChanged {
+                project,
+                worktrees,
+                at,
+            } => keep_latest(&mut self.worktrees, project, at, worktrees),
         }
     }
 
@@ -259,6 +287,18 @@ impl World {
         self.answered.extend(other.answered);
         for ((member, room), up_to) in other.read {
             self.read(room, member, up_to);
+        }
+        for (id, Latest { at, value }) in other.runtimes {
+            keep_latest(&mut self.runtimes, id, at, value);
+        }
+        for (key, Latest { at, value }) in other.tasks {
+            keep_latest(&mut self.tasks, key, at, value);
+        }
+        for (id, Latest { at, value }) in other.processes {
+            keep_latest(&mut self.processes, id, at, value);
+        }
+        for (id, Latest { at, value }) in other.worktrees {
+            keep_latest(&mut self.worktrees, id, at, value);
         }
         let members: Vec<_> = self
             .members
@@ -496,6 +536,73 @@ impl World {
                 }
                 _ => None,
             })
+    }
+
+    /// The runtime of session `member`, if a source told it.
+    pub fn runtime(&self, member: &MemberId) -> Option<&Runtime> {
+        self.runtimes.get(member).map(|latest| &latest.value)
+    }
+
+    /// How much is known about session `member`'s runtime.
+    pub fn known(&self, member: &MemberId) -> Known {
+        self.runtime(member).map_or(Known::Unknown, |r| r.known)
+    }
+
+    /// Every runtime told, by member.
+    pub fn runtimes(&self) -> impl Iterator<Item = &Runtime> {
+        self.runtimes.values().map(|latest| &latest.value)
+    }
+
+    /// The subagents and background commands session `member` started,
+    /// by id; running or not.
+    pub fn tasks<'a>(&'a self, member: &'a MemberId) -> impl Iterator<Item = &'a Task> {
+        self.tasks
+            .iter()
+            .filter(move |((session, _), _)| session == member)
+            .map(|(_, latest)| &latest.value)
+    }
+
+    /// The processes under agent `member`'s own, its own first, each
+    /// after its parent; none when not told or gone.
+    pub fn processes(&self, member: &MemberId) -> &[Process] {
+        self.processes
+            .get(member)
+            .map_or(&[], |latest| latest.value.as_slice())
+    }
+
+    /// `project`'s worktrees, its main working copy first; none when not
+    /// told.
+    pub fn worktrees(&self, project: &ProjectId) -> &[Worktree] {
+        self.worktrees
+            .get(project)
+            .map_or(&[], |latest| latest.value.as_slice())
+    }
+
+    /// The worktree of `project` that `cwd` is in: the deepest that holds
+    /// it, as linked worktrees often live inside the main one
+    /// (`.claude/worktrees/…`).
+    pub fn worktree_at(&self, project: &ProjectId, cwd: &Path) -> Option<&Worktree> {
+        self.worktrees(project)
+            .iter()
+            .filter(|w| w.holds(cwd))
+            .max_by_key(|w| w.path.components().count())
+    }
+
+    /// The sessions still here working in `worktree` of `project`: those
+    /// whose folder is in it and in no deeper worktree.
+    pub fn working_in<'a>(
+        &'a self,
+        project: &'a ProjectId,
+        worktree: &'a Worktree,
+    ) -> impl Iterator<Item = &'a Runtime> {
+        self.runtimes().filter(move |runtime| {
+            let here = self.member(&runtime.member).is_some_and(Member::here);
+            here && runtime
+                .cwd
+                .as_deref()
+                .and_then(|cwd| self.worktree_at(project, cwd))
+                .is_some_and(|w| w.path == worktree.path)
+        })
     }
 
     /// The direct conversations `member` takes part in, by id.

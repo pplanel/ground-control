@@ -54,8 +54,11 @@
 //!   branch and how it stands ([`project::WorkingCopy`]); no projects
 //!   spanning several repositories, no hosts. What integrations know
 //!   about it are their [`signal`]s (CI is GitHub's).
-//! - Long-running processes aren't a concept yet; they only appear as
-//!   [`message::Source::Process`] events.
+//! - What agents run beside their turns is [`runtime`]: a session's
+//!   model, context and tokens, its subagents and background commands,
+//!   the processes under it and the worktrees of its project, each
+//!   saying how much its source knows. Processes don't post messages;
+//!   [`message::Source::Process`] events are still separate.
 //! - The variants of [`member::Presence`],
 //!   [`message::Source`] and [`member::AgentRole`] are guesses from workmux
 //!   and GitHub, to be revised against real data.
@@ -90,6 +93,7 @@ pub mod page;
 pub mod plug;
 pub mod project;
 pub mod room;
+pub mod runtime;
 pub mod settings;
 pub mod signal;
 pub mod world;
