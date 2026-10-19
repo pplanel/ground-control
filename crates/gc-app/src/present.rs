@@ -281,32 +281,37 @@ pub(crate) fn room_state(
                 .filter(|a| a.presence.busy())
                 .count();
             let subject = Subject::Project(id.clone());
+            // Only what there is: a signal nobody reported, such as CI on
+            // a project without it, and counts at zero stay out.
             let signal_rows = signals
                 .iter()
                 .filter(|spec| spec.about == SubjectKind::Project)
-                .map(|spec| StateRow {
-                    label: spec.label.clone(),
-                    value: world
-                        .signal(&subject, &spec.id)
-                        .cloned()
-                        .map_or(StateValue::Text("—".into()), StateValue::Signal),
+                .filter_map(|spec| {
+                    Some(StateRow {
+                        label: spec.label.clone(),
+                        value: StateValue::Signal(world.signal(&subject, &spec.id)?.clone()),
+                    })
                 });
             let mut rows = vec![StateRow {
                 label: "branch".into(),
                 value: StateValue::Text(branch),
             }];
             rows.extend(signal_rows);
-            rows.extend([
-                StateRow {
-                    label: "working".into(),
-                    value: StateValue::Count {
-                        n: working,
-                        attention: false,
+            rows.extend(
+                [
+                    StateRow {
+                        label: "working".into(),
+                        value: StateValue::Count {
+                            n: working,
+                            attention: false,
+                        },
                     },
-                },
-                needs_you,
-                unread,
-            ]);
+                    needs_you,
+                    unread,
+                ]
+                .into_iter()
+                .filter(|row| !matches!(row.value, StateValue::Count { n: 0, .. })),
+            );
             rows
         }
         Room::Alerts => vec![
