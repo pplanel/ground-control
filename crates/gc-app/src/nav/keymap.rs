@@ -169,7 +169,7 @@ impl Keymap {
                 bind(
                     vec![vec![key!(enter)]],
                     Intent::Open,
-                    "open a room, a message, details",
+                    "open a room, a message, details; edit a setting",
                     Some("open"),
                 ),
                 bind(

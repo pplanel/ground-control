@@ -14,7 +14,8 @@
 //! which reports the fixtures it starts from; outside the demo, [`local`]
 //! reports this machine, you and your projects instead, with what their
 //! working copies ([`git`]) and READMEs ([`readme`]) say, and their
-//! logos ([`logo`]).
+//! logos ([`logo`]). The [`settings`] files are read and written here
+//! too.
 
 pub use gc_domain as domain;
 
@@ -29,3 +30,4 @@ pub mod matrix;
 pub mod mock;
 pub mod permissions;
 pub mod readme;
+pub mod settings;

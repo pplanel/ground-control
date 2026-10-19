@@ -3,13 +3,16 @@
 use std::path::PathBuf;
 
 use crokey::KeyCombination;
-use gc_domain::World;
 use gc_domain::action::Capabilities;
+use gc_domain::channel::Policy;
 use gc_domain::id::{ActionId, MemberId, MessageId, PageId, PermissionId, ProjectId};
+use gc_domain::message::{About, Content};
 use gc_domain::page::PageSpec;
 use gc_domain::plug::Plug;
 use gc_domain::room::Room;
+use gc_domain::settings::Settings;
 use gc_domain::signal::{SignalSpec, SubjectKind};
+use gc_domain::{Command, World};
 use gc_ui::Theme;
 use gc_ui::logo::Logo;
 use gc_ui::picture::Graphics;
@@ -133,6 +136,8 @@ pub struct Model {
     pub(crate) home: Option<PathBuf>,
     /// Projects' logos, made for the terminal.
     pub(crate) pictures: Pictures,
+    /// Every setting, resolved; edited in the Settings tab.
+    pub(crate) settings: Settings,
 }
 
 impl Model {
@@ -175,6 +180,7 @@ impl Model {
             started: now,
             home: None,
             pictures: Pictures::default(),
+            settings: Settings::default(),
         }
     }
 
@@ -184,6 +190,71 @@ impl Model {
         self.pictures = Pictures::new(graphics);
         self.pictures.sync(&self.world);
         self
+    }
+
+    /// The same, with `settings` as read from their files, with this
+    /// run's flags and defaults.
+    pub fn with_settings(mut self, settings: Settings) -> Self {
+        self.settings = settings;
+        self
+    }
+
+    /// Every setting, as edited so far.
+    pub fn settings(&self) -> &Settings {
+        &self.settings
+    }
+
+    /// What a channel may do with `command`, by the settings of the
+    /// project it is about: a post's project, a request's or a
+    /// question's, an action's. One about no project is held to the
+    /// global settings.
+    ///
+    /// ```
+    /// use gc_app::Model;
+    /// use gc_domain::Command;
+    /// use gc_domain::channel::{ActionClass, Channel};
+    /// use gc_domain::id::{MemberId, ProjectId};
+    /// use gc_domain::message::About;
+    /// use gc_domain::settings::{Edit, Key, Scope, Settings, Value};
+    /// use gc_ui::Theme;
+    ///
+    /// let airshell = ProjectId::new("airshell");
+    /// let mut settings = Settings::default();
+    /// let here = Scope::Project(airshell.clone());
+    /// settings.apply(Edit::Set { scope: here, key: Key::MatrixMay, value: Value::List(vec![]) }).unwrap();
+    /// let now = "2026-10-16T12:00:00Z".parse().unwrap();
+    /// let model = Model::new(Theme::default(), "0.1.0", MemberId::new("pedro"), now)
+    ///     .with_settings(settings);
+    /// let post = |p: &str| Command::Post { about: About::Project(ProjectId::new(p)), text: "hi".into() };
+    /// assert!(!model.policy_for(&post("airshell")).allows(Channel::Matrix, ActionClass::Post));
+    /// assert!(model.policy_for(&post("nix-darwin")).allows(Channel::Matrix, ActionClass::Post));
+    /// ```
+    pub fn policy_for(&self, command: &Command) -> Policy {
+        let project = match command {
+            Command::Post { about, .. } => match about {
+                About::Project(project) => Some(project.clone()),
+                _ => None,
+            },
+            Command::Resolve { permission, .. } => {
+                self.world
+                    .all_messages()
+                    .find_map(|m| match (&m.content, &m.about) {
+                        (Content::Permission(r), About::Project(project))
+                            if r.id == *permission =>
+                        {
+                            Some(project.clone())
+                        }
+                        _ => None,
+                    })
+            }
+            Command::Answer { question, .. } => self
+                .world
+                .questions()
+                .find(|q| q.id == *question)
+                .and_then(|q| q.project.clone()),
+            Command::Invoke { context, .. } => context.project.clone(),
+        };
+        self.settings.policy(project.as_ref())
     }
 
     /// The same, showing paths under `home` from `~`.

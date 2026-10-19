@@ -10,7 +10,8 @@
 use gc_domain::id::{ActionId, ProjectId};
 use gc_domain::page;
 use gc_domain::room::Room;
-use gc_domain::signal::Subject;
+use gc_domain::settings::{Applies, Key, Reach, Source};
+use gc_domain::signal::{Subject, Tone, Value};
 use gc_ui::buttons::Button;
 use gc_ui::gradient;
 use gc_ui::items::ItemRow;
@@ -30,7 +31,7 @@ pub(crate) fn project(model: &Model, project: &ProjectId) -> Page {
         ProjectTab::Overview => overview(model, project),
         ProjectTab::Agents => agents(model, &room),
         ProjectTab::Connector(_) => connector(model, project),
-        ProjectTab::Settings => settings(model),
+        ProjectTab::Settings => settings(model, project),
     };
     inspected(model, page)
 }
@@ -55,17 +56,23 @@ fn inspected(model: &Model, mut page: Page) -> Page {
     page
 }
 
-/// The project at a glance, the full width: what it is, in a few lines
-/// of its README beside its logo (or its name, in its own colors), then
-/// its cards in a grid, those Ground Control and the plugged connectors
-/// suggest.
+/// The project at a glance, the full width: what it is, as its settings
+/// say or in a few lines of its README, beside its logo (or its name, in
+/// its own colors); then its cards in a grid, those Ground Control and
+/// the plugged connectors suggest, or those its settings pick, in their
+/// order.
 fn overview(model: &Model, project: &ProjectId) -> Page {
     let context = PageContext::of(model, project);
     let name = project.to_string();
     let text = model
-        .world
-        .project(project)
-        .and_then(|p| p.description.clone())
+        .settings
+        .text(Some(project), Key::Description)
+        .or_else(|| {
+            model
+                .world
+                .project(project)
+                .and_then(|p| p.description.clone())
+        })
         .unwrap_or_default();
     let mut main = vec![Block::new(Body::Intro {
         colors: gradient::pair(&name),
@@ -73,7 +80,9 @@ fn overview(model: &Model, project: &ProjectId) -> Page {
         name,
         text,
     })];
-    let shown = cards::resolved(&model.plugged)
+    let picked = model.settings.get(Some(project), Key::OverviewCards).value;
+    let picked = picked.map(|_| model.settings.list(Some(project), Key::OverviewCards));
+    let shown = cards::chosen(cards::resolved(&model.plugged), picked.as_deref())
         .iter()
         .filter_map(|spec| cards::card(&context, spec))
         .collect();
@@ -322,14 +331,91 @@ fn block_of(
     Some(shown)
 }
 
-/// The project's settings, to come.
-fn settings(model: &Model) -> Page {
-    Page {
-        main: vec![Block::new(Body::Note {
-            text: "Nothing to set here yet: the project's settings come soon.".into(),
+/// The project's settings: each one's value, where it comes from (the
+/// default, every project's, this project's, or a flag), and when a
+/// change is seen; the selected one explained on the right.
+fn settings(model: &Model, project: &ProjectId) -> Page {
+    let rows = Key::ALL
+        .iter()
+        .map(|key| {
+            let resolved = model.settings.get(Some(project), *key);
+            let value = resolved
+                .value
+                .map_or_else(|| key.unset().to_string(), |v| v.to_string());
+            let from = match resolved.source {
+                Source::Default => Value::Status {
+                    tone: Tone::Quiet,
+                    text: "default".into(),
+                },
+                Source::Flag => Value::Status {
+                    tone: Tone::Busy,
+                    text: "flag".into(),
+                },
+                source => Value::Text(source.to_string()),
+            };
+            vec![
+                Value::Text(key.label().into()),
+                Value::Text(value),
+                from,
+                Value::Text(applies(*key).into()),
+            ]
+        })
+        .collect();
+    // One line, above the table, which fills what is left.
+    let note = "enter edits · this project's > every project's > default; a flag wins this run";
+    let main = vec![
+        Block::new(Body::Note {
+            text: note.into(),
             style: model.theme.text_subtle.into(),
-        })],
-        ..Page::default()
+        }),
+        Block::new(Body::Table {
+            columns: ["setting", "value", "from", "seen"]
+                .map(String::from)
+                .to_vec(),
+            rows,
+            selected: model.selected_row,
+            focused: model.focus() == Panel::Feed,
+        }),
+    ];
+    let selected = model
+        .selected_row
+        .and_then(|row| Key::ALL.get(row).copied());
+    let right = selected.map(|key| {
+        let reach = match key.reach() {
+            Reach::Project => "this project",
+            Reach::Global => "every project",
+            Reach::Both => "every project, or this one",
+        };
+        let row = |label: &str, value: &str| StateRow {
+            label: label.into(),
+            value: StateValue::Text(value.into()),
+        };
+        Sidebar {
+            side: RIGHT,
+            blocks: vec![
+                Block::new(Body::Fields(vec![
+                    row("what", key.help()),
+                    row("in files", key.name()),
+                    row("set for", reach),
+                    row("seen", applies(key)),
+                ]))
+                .titled(key.label()),
+            ],
+        }
+    });
+    Page {
+        main,
+        left: None,
+        right,
+    }
+}
+
+/// When a change to `key` is seen, in a word or two.
+fn applies(key: Key) -> &'static str {
+    match key.applies() {
+        Applies::Now => "now",
+        Applies::OnRestart => "on restart",
+        Applies::NotYet => "not used yet",
     }
 }
 

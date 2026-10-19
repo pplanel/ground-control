@@ -23,6 +23,24 @@
 //!   tasks of its own, that report domain events and carry commands out.
 //! - `gc-app` keeps the state, decides, and lays out the screens.
 //! - `gc-ui` draws view models in the charmtone theme.
+//!
+//! # Settings and flags
+//!
+//! Settings are kept in `~/.config/ground-control/settings.toml` (every
+//! project's) and `projects.d/<name>.toml` (each project's own); see
+//! `gc_backend::settings`. A value comes from a flag given for this run,
+//! else the project's file, else the global file, else the default.
+//! Flags that are settings too only count when given (on the command
+//! line or by their variable), and win for this run without being
+//! saved:
+//!
+//! - `--matrix-may` is `matrix.may`, for every project;
+//! - `--sources` is `sources`, and so moves every working copy left to
+//!   its default.
+//!
+//! `--project` doesn't layer: it lists the projects to show, as the
+//! `projects` file does when it isn't given; a project with a settings
+//! file of its own is listed too, then.
 
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
@@ -41,16 +59,17 @@ use gc_backend::claude::{Claude, ClaudeSessions, Held, Peers};
 use gc_backend::connector::{
     Outbox, Plugged, Stamper, Submission, spawn, spawn_agents, spawn_chat, spawn_chat_agents,
 };
-use gc_backend::domain::channel::{ActionClass, Channel, Policy};
 use gc_backend::domain::id::{HostId, ProjectId};
 use gc_backend::domain::message::About;
 use gc_backend::domain::project::Project;
+use gc_backend::domain::settings::{Edit, Key, Settings, Source, Value};
 use gc_backend::github::GhGithub;
 use gc_backend::hooks::{self, AgentHooks};
 use gc_backend::local::Local;
 use gc_backend::matrix::{Config as MatrixConfig, Matrix};
 use gc_backend::mock::{MockGithub, MockLinear, MockMesh, Responder, fixtures};
 use gc_backend::permissions::{self, AgentPermissions};
+use gc_backend::settings::{self, Loaded, Store};
 use gc_ui::Theme;
 use gc_ui::icons::Icons;
 use gc_ui::motion::Motion;
@@ -101,11 +120,12 @@ struct Args {
     demo: bool,
 
     /// The projects, comma-separated or repeated: each is the directory
-    /// of the same name under `--sources`, the GitHub repository of the
-    /// same name, and, with Matrix, the room `#gc-<project>`. Default:
-    /// the lines of `~/.config/ground-control/projects` (blank lines and
-    /// `#` comments left out), else none. Ignored by the demo, which has
-    /// its own.
+    /// of the same name under `--sources` (or its `working_copy`
+    /// setting), the GitHub repository of the same name, and, with
+    /// Matrix, the room `#gc-<project>` (or its `matrix.room` setting).
+    /// Default: the lines of `~/.config/ground-control/projects` (blank
+    /// lines and `#` comments left out) and the projects with settings
+    /// of their own. Ignored by the demo, which has its own.
     #[arg(
         long = "project",
         env = "GROUND_CONTROL_PROJECTS",
@@ -145,7 +165,9 @@ struct Args {
     claude_agent: String,
 
     /// Where the projects' working copies are: each project is the
-    /// directory of the same name. Default: `~/src/pplanel` if it exists,
+    /// directory of the same name, unless its settings say otherwise.
+    /// Given, it wins over the `sources` setting for this run. Default:
+    /// the `sources` setting, else `~/src/pplanel` if it exists,
     /// otherwise `~/src`.
     #[arg(long)]
     sources: Option<PathBuf>,
@@ -182,16 +204,18 @@ struct Args {
     /// there, heard by its agents) and `decide` (your ✅ or 👍, ❌ or 👎
     /// on a permission request shown there approves or denies it).
     /// Anything not listed is refused, whatever is asked on Matrix; it
-    /// is set here only, never from Matrix. Without `decide`, requests
-    /// are still shown there, saying to decide them in Ground Control.
-    /// The list replaces the default: `--matrix-may post,decide` for both.
+    /// is set here or in the Settings tab only, never from Matrix.
+    /// Without `decide`, requests are still shown there, saying to
+    /// decide them in Ground Control. Given, the list wins over the
+    /// `matrix.may` setting of every project for this run:
+    /// `--matrix-may post,decide` for both. Default: the settings, which
+    /// default to `post`.
     #[arg(
         long = "matrix-may",
         env = "GROUND_CONTROL_MATRIX_MAY",
         value_name = "WHAT",
         value_enum,
-        value_delimiter = ',',
-        default_value = "post"
+        value_delimiter = ','
     )]
     matrix_may: Vec<MatrixMay>,
 
@@ -300,14 +324,18 @@ fn agent_process() -> u32 {
 }
 
 /// The projects outside the demo: `--project`, else the lines of
-/// `~/.config/ground-control/projects`, else none.
-fn listed_projects(args: &Args) -> Vec<ProjectId> {
+/// `~/.config/ground-control/projects` and the projects with settings of
+/// their own, else none.
+fn listed_projects(args: &Args, settings: &Settings) -> Vec<ProjectId> {
     let names = if args.projects.is_empty() {
         std::env::var_os("HOME")
             .map(|home| PathBuf::from(home).join(".config/ground-control/projects"))
             .and_then(|file| std::fs::read_to_string(file).ok())
             .map(|text| project_lines(&text))
             .unwrap_or_default()
+            .into_iter()
+            .chain(settings.projects().map(ToString::to_string))
+            .collect()
     } else {
         args.projects.clone()
     };
@@ -353,6 +381,37 @@ fn default_sources() -> PathBuf {
     } else {
         home.join("src")
     }
+}
+
+/// `path` as settings show it: from `~` when under `home`.
+fn tilde(path: &Path, home: Option<&Path>) -> String {
+    match home.and_then(|home| path.strip_prefix(home).ok()) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".into(),
+        Some(rest) => format!("~/{}", rest.display()),
+        None => path.display().to_string(),
+    }
+}
+
+/// The settings in `store` (none without one), with this run's defaults
+/// and the flags given, which win for this run; what couldn't be read
+/// goes to the log, and comes back to be shown.
+fn settings(args: &Args, store: Option<&Store>) -> (Settings, Vec<String>) {
+    let Loaded { settings, problems } = store.map(Store::load).unwrap_or_default();
+    for problem in &problems {
+        tracing::warn!(%problem, "settings: left out");
+    }
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = home.as_deref();
+    let mut settings =
+        settings.with_default(Key::Sources, Value::Text(tilde(&default_sources(), home)));
+    if let Some(sources) = &args.sources {
+        settings = settings.with_flag(Key::Sources, Value::Text(tilde(sources, home)));
+    }
+    if !args.matrix_may.is_empty() {
+        let may = args.matrix_may.iter().map(|m| m.name().to_string());
+        settings = settings.with_flag(Key::MatrixMay, Value::List(may.collect()));
+    }
+    (settings, problems)
 }
 
 /// Claude Code's config directory, for the sessions Ground Control starts
@@ -527,21 +586,13 @@ enum MatrixMay {
 }
 
 impl MatrixMay {
-    /// The kind of command it allows.
-    fn class(self) -> ActionClass {
+    /// Its name in the `matrix.may` setting.
+    fn name(self) -> &'static str {
         match self {
-            Self::Post => ActionClass::Post,
-            Self::Decide => ActionClass::Decide,
+            Self::Post => "post",
+            Self::Decide => "decide",
         }
     }
-}
-
-/// What each channel may do on your behalf, from the flags: only those,
-/// so nothing said on a channel widens it.
-fn policy(args: &Args) -> Policy {
-    args.matrix_may.iter().fold(Policy::none(), |policy, may| {
-        policy.allow(Channel::Matrix, may.class())
-    })
 }
 
 /// The choice behind `--icons`.
@@ -748,6 +799,9 @@ async fn run(
     if let Some(home) = std::env::var_os("HOME") {
         model = model.with_home(home);
     }
+    let store = settings::default_dir().map(Store::new);
+    let (settings, problems) = settings(args, store.as_ref());
+    let home = std::env::var_os("HOME").map(PathBuf::from);
     // In the demo, pretend connectors stand in for real sources: the mesh
     // reports the fixture world first, and the chat's agents need its
     // members to reply. Outside it, the projects are the ones you list.
@@ -757,15 +811,16 @@ async fn run(
             .map(|p| p.id.clone())
             .collect()
     } else {
-        listed_projects(args)
+        listed_projects(args, &settings)
     };
-    let sources = args.sources.clone().unwrap_or_else(default_sources);
     tracing::info!(demo = args.demo, ?projects, "projects");
     let (out, mut emits) = Outbox::channel(BACKLOG);
     // What connectors hear you ask elsewhere (Matrix) comes back here, to
     // be carried out as far as its channel may.
     let (submitted, mut submissions) = mpsc::unbounded_channel();
-    let policy = policy(args);
+    // Enforced per project as commands arrive (`submit`); this one is
+    // what Matrix says it may do.
+    let policy = settings.policy(None);
     tracing::info!(?policy, "what other channels may do");
     let out = out.with_speed(args.speed).with_submissions(submitted);
     let github = args.github.unwrap_or(if args.demo {
@@ -783,7 +838,12 @@ async fn run(
     // Claude sessions held here; the chat stays out of their rooms.
     let paths: Vec<_> = projects
         .iter()
-        .map(|p| (p.clone(), sources.join(p.to_string())))
+        .map(|p| {
+            let path = settings
+                .working_copy(p, home.as_deref())
+                .unwrap_or_else(|| default_sources().join(p.to_string()));
+            (p.clone(), path)
+        })
         .collect();
     let config = claude_config(args);
     tracing::info!(config = ?config, "claude sessions use this config directory");
@@ -817,6 +877,9 @@ async fn run(
             .map(|(project, path)| Project {
                 branch: branch(path),
                 path: Some(path.clone()),
+                logo_file: settings
+                    .text(Some(project), Key::Logo)
+                    .map(|file| gc_backend::domain::settings::expand(&file, home.as_deref())),
                 ..Project::new(project.clone())
             })
             .collect();
@@ -833,7 +896,17 @@ async fn run(
     // event as it is stamped.
     let mut relay = None;
     if let Some(config) = matrix_config(args) {
-        let config = config.with_held(held.clone()).with_policy(policy.clone());
+        let rooms = projects.iter().filter_map(|project| {
+            let room = settings.get(Some(project), Key::MatrixRoom);
+            match (room.source, room.value) {
+                (Source::Project, Some(Value::Text(room))) => Some((project.clone(), room)),
+                _ => None,
+            }
+        });
+        let config = config
+            .with_held(held.clone())
+            .with_policy(policy)
+            .with_rooms(rooms.collect::<Vec<_>>());
         tracing::info!(?config, "matrix: on");
         let (matrix, tap) = Matrix::new(config, projects.clone(), fixtures::me());
         connectors.push(spawn(matrix, out.clone()));
@@ -862,6 +935,14 @@ async fn run(
             "plugged"
         );
         model.plug(plug.clone());
+    }
+    let mut model = model.with_settings(settings);
+    if let Some(first) = problems.first() {
+        let more = match problems.len() {
+            1 => String::new(),
+            n => format!(" (and {} more in the log)", n - 1),
+        };
+        update(&mut model, Msg::SettingsProblem(format!("{first}{more}")));
     }
     let mut stamper = Stamper::default();
     let size = terminal.size()?;
@@ -919,7 +1000,7 @@ async fn run(
                 msgs
             }
             Some(submission) = submissions.recv() => {
-                if submit(submission, &policy, &connectors).is_break() {
+                if submit(submission, &model, &connectors).is_break() {
                     return Ok(());
                 }
                 continue;
@@ -928,8 +1009,13 @@ async fn run(
             _ = frames.tick(), if motion.running() => vec![],
         };
         let screen = model.screen().clone();
-        for msg in msgs {
+        let mut msgs = std::collections::VecDeque::from(msgs);
+        while let Some(msg) = msgs.pop_front() {
             for effect in update(&mut model, msg) {
+                if let Effect::Save(edit) = &effect {
+                    msgs.extend(save(store.as_ref(), &model, edit));
+                    continue;
+                }
                 if carry_out(effect, &connectors).is_break() {
                     return Ok(());
                 }
@@ -943,7 +1029,8 @@ async fn run(
 
 /// Does what an effect asks, outside the model: a command goes to every
 /// plugged connector, each answering what is its own. Breaks on
-/// [`Effect::Quit`].
+/// [`Effect::Quit`]. Saving settings needs the model, so the loop does
+/// it ([`save`]).
 fn carry_out(effect: Effect, connectors: &[Plugged]) -> ControlFlow<()> {
     match effect {
         Effect::Quit => return ControlFlow::Break(()),
@@ -954,15 +1041,42 @@ fn carry_out(effect: Effect, connectors: &[Plugged]) -> ControlFlow<()> {
                 connector.send(command.clone());
             }
         }
+        Effect::Save(_) => {}
     }
     ControlFlow::Continue(())
 }
 
+/// Keeps `edit`, which `model` has made, in its file: the value as the
+/// model keeps it, or none for a reset. What goes wrong comes back as a
+/// message for the model.
+fn save(store: Option<&Store>, model: &Model, edit: &Edit) -> Option<Msg> {
+    let Some(store) = store else {
+        return Some(Msg::SettingsProblem(
+            "no home to keep them in: set HOME or XDG_CONFIG_HOME".into(),
+        ));
+    };
+    let scope = edit.scope();
+    let key = edit.key();
+    let layer = model.settings().layer(scope);
+    match store.save(scope, key, layer.get(key)) {
+        Ok(path) => {
+            tracing::info!(setting = key.name(), file = %path.display(), "settings: saved");
+            None
+        }
+        Err(why) => {
+            tracing::warn!(setting = key.name(), %why, "settings: not saved");
+            Some(Msg::SettingsProblem(format!("not saved: {why}")))
+        }
+    }
+}
+
 /// Carries out what a connector heard you ask on another channel, as the
-/// same command from the keyboard would be, if `policy` lets that channel
-/// ask it.
-fn submit(submission: Submission, policy: &Policy, connectors: &[Plugged]) -> ControlFlow<()> {
-    match submission.admitted(policy) {
+/// same command from the keyboard would be, if the settings of the
+/// project it is about let that channel ask it (see
+/// [`Model::policy_for`]).
+fn submit(submission: Submission, model: &Model, connectors: &[Plugged]) -> ControlFlow<()> {
+    let policy = model.policy_for(&submission.command);
+    match submission.admitted(&policy) {
         Some(command) => carry_out(Effect::Send(command), connectors),
         None => ControlFlow::Continue(()),
     }

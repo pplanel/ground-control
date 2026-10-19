@@ -1,7 +1,8 @@
 //! Matrix: project rooms that also live on a homeserver.
 //!
-//! Each project room has a Matrix room, `#gc-<project>:<server>`, which
-//! the connector finds or creates (as the appservice's own user,
+//! Each project room has a Matrix room, `#gc-<project>:<server>` unless
+//! its settings name another (`matrix.room`), which the connector finds
+//! or creates (as the appservice's own user,
 //! `@ground-control`) and invites you to. Then, both ways:
 //!
 //! - Out: what an agent says in a project room is said in the Matrix
@@ -25,7 +26,7 @@
 //!   answer: react ✅ (or 👍) to approve, ❌ (or 👎) to deny. Your
 //!   reaction, on that message while the request waits, is submitted as
 //!   your decision ([`Command::Resolve`]) if the [`Policy`] lets Matrix
-//!   decide (`--matrix-may decide`); otherwise the message says to
+//!   decide (its `matrix.may` setting); otherwise the message says to
 //!   decide it in Ground Control, and reactions change nothing. Once
 //!   it's decided (from anywhere), taken back or given up on, the
 //!   message is edited to say so.
@@ -42,7 +43,7 @@
 pub mod api;
 pub mod dm;
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -100,6 +101,8 @@ pub struct Config {
     /// What Matrix may do on your behalf: shown in what it asks, and
     /// enforced again by the app.
     policy: Policy,
+    /// Projects' rooms chosen in their settings, as written there.
+    rooms: BTreeMap<ProjectId, String>,
 }
 
 impl std::fmt::Debug for Config {
@@ -136,6 +139,7 @@ impl Config {
             claude: None,
             held: None,
             policy: Policy::default(),
+            rooms: BTreeMap::new(),
         })
     }
 
@@ -164,6 +168,23 @@ impl Config {
     pub fn with_policy(mut self, policy: Policy) -> Self {
         self.policy = policy;
         self
+    }
+
+    /// The same, with projects' rooms as their settings name them
+    /// (`#name`, `#name:server` or `name`) instead of `#gc-<project>`.
+    #[must_use]
+    pub fn with_rooms(mut self, rooms: impl IntoIterator<Item = (ProjectId, String)>) -> Self {
+        self.rooms = rooms.into_iter().collect();
+        self
+    }
+
+    /// `project`'s room alias and its local part: the one its settings
+    /// name, else `#gc-<project>`.
+    fn room_alias(&self, project: &ProjectId) -> (OwnedRoomAliasId, String) {
+        self.rooms
+            .get(project)
+            .and_then(|chosen| chosen_alias(chosen, &self.server))
+            .unwrap_or_else(|| (alias(project, &self.server), alias_name(project)))
     }
 
     /// Whether your reactions decide permission requests.
@@ -222,6 +243,35 @@ fn user(localpart: &str, server: &OwnedServerName) -> OwnedUserId {
 /// ```
 pub fn alias_name(project: &ProjectId) -> String {
     format!("gc-{}", localpart(&project.to_string()))
+}
+
+/// The room alias a setting names, and its local part: `#name:server`
+/// as it is, `#name` or `name` on `server`; `None` when that isn't an
+/// alias.
+///
+/// ```
+/// use gc_backend::matrix::chosen_alias;
+/// use ruma::OwnedServerName;
+///
+/// let server = OwnedServerName::try_from("pplanel.dev").unwrap();
+/// let (alias, local) = chosen_alias("#ops", &server).unwrap();
+/// assert_eq!((alias.as_str(), local.as_str()), ("#ops:pplanel.dev", "ops"));
+/// let (alias, _) = chosen_alias("dev:example.org", &server).unwrap();
+/// assert_eq!(alias.as_str(), "#dev:example.org");
+/// assert_eq!(chosen_alias("#", &server), None);
+/// ```
+pub fn chosen_alias(text: &str, server: &OwnedServerName) -> Option<(OwnedRoomAliasId, String)> {
+    let text = text.trim().trim_start_matches('#');
+    let (name, on) = match text.split_once(':') {
+        Some((name, on)) => (name, on.to_string()),
+        None => (text, server.to_string()),
+    };
+    if name.is_empty() {
+        return None;
+    }
+    let name = localpart(name);
+    let alias = OwnedRoomAliasId::try_from(format!("#{name}:{on}")).ok()?;
+    Some((alias, name))
 }
 
 /// A project room's alias, `#gc-<project>:<server>`.
@@ -674,7 +724,7 @@ impl Bridge {
         if let Some(room) = self.rooms.get(project) {
             return Ok(room.clone());
         }
-        let alias = alias(project, &self.config.server);
+        let (alias, local) = self.config.room_alias(project);
         let room = match self.api.resolve(alias.clone()).await? {
             Some(room) => {
                 self.api.join(room.clone(), None).await?;
@@ -683,11 +733,7 @@ impl Bridge {
             None => {
                 let created = self
                     .api
-                    .create_room(
-                        &alias_name(project),
-                        &project.to_string(),
-                        vec![self.config.you.clone()],
-                    )
+                    .create_room(&local, &project.to_string(), vec![self.config.you.clone()])
                     .await;
                 match created {
                     Ok(room) => {
@@ -1140,6 +1186,25 @@ mod tests {
             "#gc-airshell:pplanel.dev"
         );
         assert_eq!(alias_name(&ProjectId::new("My Proj")), "gc-my_proj");
+    }
+
+    #[test]
+    fn a_room_named_in_settings_takes_the_place_of_gc_and_the_project() {
+        let airshell = ProjectId::new("airshell");
+        let config = Config::new("https://m", "pplanel.dev", "t".into(), "@p:pplanel.dev")
+            .unwrap()
+            .with_rooms([(airshell.clone(), "#Ops Room".to_string())]);
+        let (alias, local) = config.room_alias(&airshell);
+        assert_eq!(
+            (alias.as_str(), local.as_str()),
+            ("#ops_room:pplanel.dev", "ops_room")
+        );
+        let (alias, _) = config.room_alias(&ProjectId::new("nix-darwin"));
+        assert_eq!(
+            alias.as_str(),
+            "#gc-nix-darwin:pplanel.dev",
+            "the others keep theirs"
+        );
     }
 
     #[test]

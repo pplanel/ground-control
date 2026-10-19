@@ -1201,6 +1201,7 @@ dependencies = [
  "strum",
  "textwrap",
  "tokio",
+ "toml_edit",
  "tracing",
  "wiremock",
 ]
@@ -4193,6 +4194,7 @@ dependencies = [
  "indexmap",
  "toml_datetime",
  "toml_parser",
+ "toml_writer",
  "winnow",
 ]
 

@@ -66,11 +66,29 @@ impl<'a> PageContext<'a> {
 }
 
 /// The overview's cards, in order: Ground Control's defaults, then those
-/// the `plugged` connectors suggest. What settings will replace.
+/// the `plugged` connectors suggest. Settings may pick among them
+/// ([`chosen`]).
 pub(crate) fn resolved(plugged: &[Plug]) -> Vec<CardSpec> {
     card::defaults()
         .into_iter()
         .chain(plugged.iter().flat_map(|plug| plug.cards.iter().cloned()))
+        .collect()
+}
+
+/// The cards of `all` the settings pick by title, in `picked`'s order,
+/// a title matching regardless of case; all of them when nothing is
+/// picked. A title no card has is left out.
+pub(crate) fn chosen(all: Vec<CardSpec>, picked: Option<&[String]>) -> Vec<CardSpec> {
+    let Some(picked) = picked else {
+        return all;
+    };
+    picked
+        .iter()
+        .filter_map(|title| {
+            all.iter()
+                .find(|card| card.title.eq_ignore_ascii_case(title.trim()))
+                .cloned()
+        })
         .collect()
 }
 
@@ -429,6 +447,15 @@ mod tests {
 
     fn me() -> MemberId {
         MemberId::new("pedro")
+    }
+
+    #[test]
+    fn settings_pick_cards_by_title_in_their_order() {
+        let titles = |cards: Vec<CardSpec>| cards.into_iter().map(|c| c.title).collect::<Vec<_>>();
+        let all = resolved(&[]);
+        assert_eq!(titles(chosen(all.clone(), None)), titles(all.clone()));
+        let picked = ["recent".to_string(), "Nope".into(), " Needs you ".into()];
+        assert_eq!(titles(chosen(all, Some(&picked))), ["Recent", "Needs you"]);
     }
 
     /// GitHub as it plugs: CI, which cards lead with, and an issues page

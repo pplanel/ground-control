@@ -5,12 +5,17 @@
 //! in its own popup, and Enter sends the action, or the answer, with
 //! them. Keys: Tab and the arrows move between fields; Left and Right
 //! pick a choice; Space flips a toggle; typing edits text; Esc cancels.
+//!
+//! A setting is edited in the same popup: its value, then where to save
+//! it (this project, every project) or where to reset it, so it is
+//! inherited again; Enter makes the edit.
 
 use gc_domain::Command;
 use gc_domain::action::Context;
 use gc_domain::form::{Answers, Field, FieldKind, FormSpec, Question};
 use gc_domain::id::{ActionId, MemberId, PermissionId, ProjectId, QuestionId};
 use gc_domain::message::{Decision, PermissionRequest};
+use gc_domain::settings::{Edit, Key, Kind, Scope, Settings, Value};
 use gc_ui::form::{FormRow, FormValue};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
@@ -45,7 +50,65 @@ enum Target {
     Question { id: QuestionId, connector: String },
     /// An agent's permission request: yes, always, no, or details first.
     Permission { id: PermissionId },
+    /// A setting, for `project` or every project: the form's last field
+    /// says which of `saves`.
+    Setting {
+        project: ProjectId,
+        key: Key,
+        saves: Vec<Save>,
+    },
 }
+
+/// Where a setting's form saves it, or resets it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Save {
+    /// Set it for this project.
+    Here,
+    /// Set it for every project.
+    Everywhere,
+    /// Take this project's own value out: it inherits.
+    ResetHere,
+    /// Take the global value out: the default again.
+    ResetEverywhere,
+}
+
+impl Save {
+    /// How the form offers it.
+    fn label(self) -> &'static str {
+        match self {
+            Self::Here => "for this project",
+            Self::Everywhere => "for every project",
+            Self::ResetHere => "reset here: inherit",
+            Self::ResetEverywhere => "reset for every project: default",
+        }
+    }
+
+    /// The edit it makes to `key` of `project`, with `value` when it
+    /// sets one.
+    fn edit(self, project: &ProjectId, key: Key, value: Value) -> Edit {
+        let here = Scope::Project(project.clone());
+        match self {
+            Self::Here => Edit::Set {
+                scope: here,
+                key,
+                value,
+            },
+            Self::Everywhere => Edit::Set {
+                scope: Scope::Global,
+                key,
+                value,
+            },
+            Self::ResetHere => Edit::Reset { scope: here, key },
+            Self::ResetEverywhere => Edit::Reset {
+                scope: Scope::Global,
+                key,
+            },
+        }
+    }
+}
+
+/// The name of a setting form's last field, where it saves.
+const SAVE: &str = "save";
 
 /// The answers a permission popup offers, in order.
 const PERMISSION: [&str; 4] = ["yes", "always", "no", "details"];
@@ -104,8 +167,110 @@ impl OpenForm {
             Target::Permission { .. } => {
                 "y yes · a always · n no · d details in the room · esc later"
             }
+            Target::Setting { .. } => "tab next · ←→ pick · space flip · enter save · esc cancel",
             _ => "tab next · ←→ pick · space flip · enter run · esc cancel",
         }
+    }
+
+    /// The popup editing `key` for `project` in `settings`: its value as
+    /// it resolves now, then where to save it, or to reset it, among the
+    /// places it may be set.
+    pub(crate) fn setting(project: &ProjectId, key: Key, settings: &Settings) -> Self {
+        let resolved = settings.get(Some(project), key);
+        let here = Scope::Project(project.clone());
+        let saves: Vec<Save> = [
+            (Save::Here, key.settable(&here)),
+            (Save::Everywhere, key.settable(&Scope::Global)),
+            (Save::ResetHere, key.settable(&here)),
+            (Save::ResetEverywhere, key.settable(&Scope::Global)),
+        ]
+        .into_iter()
+        .filter_map(|(save, offered)| offered.then_some(save))
+        .collect();
+        let current = match &resolved.value {
+            Some(Value::Text(text)) => text.clone(),
+            Some(Value::List(items)) => items.join(", "),
+            None => String::new(),
+        };
+        let mut fields = match key.kind() {
+            Kind::Choice(options) => vec![Field {
+                name: "value".into(),
+                label: key.label().into(),
+                kind: FieldKind::Choice {
+                    options: options.iter().map(ToString::to_string).collect(),
+                    default: options.iter().position(|o| *o == current).unwrap_or(0),
+                },
+            }],
+            Kind::Set(options) => {
+                let on = settings.list(Some(project), key);
+                options
+                    .iter()
+                    .map(|option| Field::toggle(option, option, on.iter().any(|o| o == option)))
+                    .collect()
+            }
+            Kind::Text | Kind::Path | Kind::List => {
+                vec![Field::text("value", key.label(), &current, false)]
+            }
+        };
+        let labels: Vec<&str> = saves.iter().map(|s| s.label()).collect();
+        fields.push(Field::choice(SAVE, "Save", &labels));
+        let shown = resolved
+            .value
+            .as_ref()
+            .map_or_else(|| key.unset().to_string(), ToString::to_string);
+        let target = Target::Setting {
+            project: project.clone(),
+            key,
+            saves,
+        };
+        let mut form = Self::open(
+            target,
+            format!("{} · {}", key.label(), key.name()),
+            FormSpec { fields },
+        );
+        form.details = vec![
+            key.help().to_string(),
+            format!("now {shown}, from {}", resolved.source),
+        ];
+        form
+    }
+
+    /// The edit a setting's form makes, or why it can't yet.
+    fn edit(&self) -> Option<Result<Edit, String>> {
+        let Target::Setting {
+            project,
+            key,
+            saves,
+        } = &self.target
+        else {
+            return None;
+        };
+        let answers = match self.answers() {
+            Ok(answers) => answers,
+            Err(why) => return Some(Err(why)),
+        };
+        let save = saves
+            .iter()
+            .copied()
+            .find(|s| answers.get(SAVE).map(String::as_str) == Some(s.label()))?;
+        let value = match key.kind() {
+            Kind::Set(options) => Ok(Value::List(
+                options
+                    .iter()
+                    .filter(|o| answers.get(**o).map(String::as_str) == Some("true"))
+                    .map(ToString::to_string)
+                    .collect(),
+            )),
+            _ => {
+                let text = answers.get("value").cloned().unwrap_or_default();
+                match save {
+                    // A reset takes no value: whatever is typed doesn't matter.
+                    Save::ResetHere | Save::ResetEverywhere => Ok(Value::Text(text)),
+                    _ => key.parse(&text),
+                }
+            }
+        };
+        Some(value.map(|value| save.edit(project, *key, value)))
     }
 
     /// `question`'s form, every field at its default.
@@ -171,6 +336,8 @@ pub(crate) enum Outcome {
     Send(Command),
     /// Go to this permission request in its room.
     Show(PermissionId),
+    /// Make this change to the settings.
+    Edit(Edit),
 }
 
 /// What a key does while a form is open: what comes of it when it
@@ -211,6 +378,13 @@ pub(crate) fn key(open: &mut Option<OpenForm>, key: KeyEvent) -> Option<Outcome>
     }
     match key.code {
         KeyCode::Esc => *open = None,
+        KeyCode::Enter if matches!(form.target, Target::Setting { .. }) => match form.edit()? {
+            Ok(edit) => {
+                *open = None;
+                return Some(Outcome::Edit(edit));
+            }
+            Err(why) => form.error = Some(why),
+        },
         KeyCode::Enter => match form.answers() {
             Ok(answers) => {
                 let form = open.take()?;
@@ -234,8 +408,8 @@ pub(crate) fn key(open: &mut Option<OpenForm>, key: KeyEvent) -> Option<Outcome>
                         connector,
                         answers,
                     },
-                    // Enter is handled above for permissions.
-                    Target::Permission { .. } => return None,
+                    // Enter is handled above for permissions and settings.
+                    Target::Permission { .. } | Target::Setting { .. } => return None,
                 }));
             }
             Err(why) => form.error = Some(why),

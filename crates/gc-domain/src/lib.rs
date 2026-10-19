@@ -67,7 +67,10 @@
 //!   come as new blocks.
 //! - A project's overview is a grid of [`card`]s, each a query over the
 //!   facts the world keeps: Ground Control's defaults, then those plugged
-//!   connectors suggest; settings will reorder them.
+//!   connectors suggest; settings may pick and reorder them.
+//! - [`settings`] resolve each value from a flag, the project's own
+//!   settings, the global ones, then the default, saying which; the
+//!   settings themselves are a closed set of keys.
 //! - [`message::Source`] is still a closed enum. It should come from the
 //!   adapters instead: each plugged adapter (git, GitHub, Linear…) brings
 //!   its events, pages, commands and key bindings, and an unplugged one
@@ -87,6 +90,7 @@ pub mod page;
 pub mod plug;
 pub mod project;
 pub mod room;
+pub mod settings;
 pub mod signal;
 pub mod world;
 

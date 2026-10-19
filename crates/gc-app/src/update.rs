@@ -8,6 +8,7 @@ use gc_domain::form::FormSpec;
 use gc_domain::id::{ActionId, MessageId, PageId, PermissionId};
 use gc_domain::message::{About, Content, Decision, Message, PermissionRequest, PermissionState};
 use gc_domain::room::Room;
+use gc_domain::settings::{self, Applies, Edit, Key, Source};
 use gc_domain::{Command, DomainEvent};
 use jiff::Timestamp;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -47,6 +48,10 @@ pub enum Msg {
     /// again: pictures it may have missed while out of sight are made
     /// again, to be sent again as the screen is drawn anew.
     FocusGained,
+    /// Something went wrong with the settings' files, as said here: one
+    /// couldn't be read, or an edit couldn't be saved (it still holds
+    /// until Ground Control quits).
+    SettingsProblem(String),
 }
 
 /// Work for the runtime, returned by [`update`] instead of done inside it.
@@ -60,6 +65,9 @@ pub enum Effect {
     /// Hand this to the backend. What comes of it arrives later as
     /// [`Msg::Domain`] events.
     Send(Command),
+    /// Keep this settings edit in its file; the model has it already.
+    /// What goes wrong comes back as [`Msg::SettingsProblem`].
+    Save(Edit),
 }
 
 /// Applies `msg` to `model` and returns what the runtime should do next.
@@ -96,6 +104,7 @@ fn step_model(model: &mut Model, msg: Msg) -> Vec<Effect> {
                 show_request(model, &permission);
                 vec![]
             }
+            Some(Outcome::Edit(edit)) => edit_settings(model, edit),
             None => vec![],
         },
         // Details whose selection has gone close.
@@ -127,6 +136,10 @@ fn step_model(model: &mut Model, msg: Msg) -> Vec<Effect> {
         }
         Msg::Drawn(took) => {
             model.metrics.frame(took);
+            vec![]
+        }
+        Msg::SettingsProblem(why) => {
+            model.status = Some(Status::Error(format!("settings: {why}")));
             vec![]
         }
         Msg::Domain(event) => {
@@ -267,6 +280,9 @@ fn invoke(
         return vec![];
     }
     if let Some(form) = form {
+        // Its fields start where the settings say, such as /claude new's
+        // model.
+        let form = model.settings.prefill(project.as_ref(), &action, form);
         // It asks first; Enter in the form sends it.
         let summary = model
             .registry
@@ -528,6 +544,9 @@ fn act(model: &mut Model, intent: Intent, origin: Origin) -> Vec<Effect> {
             }
             (Panel::Members, _) => inspector::open(model),
             (Panel::Feed, _) if model.page().is_some() => inspector::open(model),
+            (Panel::Feed, _) if model.project_tab() == Some(&ProjectTab::Settings) => {
+                edit_setting(model);
+            }
             (Panel::Feed, _) if model.shows_feed() => read_selected(model),
             (Panel::Buttons, _) => return press_button(model),
             _ => {}
@@ -562,6 +581,62 @@ fn press_button(model: &mut Model) -> Vec<Effect> {
         Some(action) => run(model, &action, String::new(), Origin::Key),
         None => vec![],
     }
+}
+
+/// Opens the form editing the setting selected in the open project's
+/// Settings tab; with none selected, says how to pick one.
+fn edit_setting(model: &mut Model) {
+    let (Some(project), Some(key)) = (
+        model.project_in_play(),
+        model
+            .selected_row
+            .and_then(|row| Key::ALL.get(row).copied()),
+    ) else {
+        model.status = Some(Status::Info("select a setting first: j and k move".into()));
+        return;
+    };
+    let form = OpenForm::setting(&project, key, &model.settings);
+    model.close_overlays();
+    model.form = Some(form);
+}
+
+/// Makes `edit` to the settings and asks the runtime to keep it, saying
+/// on the bottom line what came of it: when it is seen, and whether a
+/// flag still wins over it.
+fn edit_settings(model: &mut Model, edit: Edit) -> Vec<Effect> {
+    let key = edit.key();
+    let project = match edit.scope() {
+        settings::Scope::Project(project) => Some(project.clone()),
+        settings::Scope::Global => model.project_in_play(),
+    };
+    if let Err(why) = model.settings.apply(edit.clone()) {
+        model.status = Some(Status::Error(why));
+        return vec![];
+    }
+    let done = match &edit {
+        Edit::Set {
+            scope: settings::Scope::Global,
+            ..
+        } => "set for every project",
+        Edit::Set { .. } => "set for this project",
+        Edit::Reset {
+            scope: settings::Scope::Global,
+            ..
+        } => "reset for every project",
+        Edit::Reset { .. } => "reset here",
+    };
+    let resolved = model.settings.get(project.as_ref(), key);
+    let note = if resolved.source == Source::Flag {
+        " · a flag given at start wins until Ground Control restarts"
+    } else {
+        match key.applies() {
+            Applies::Now => "",
+            Applies::OnRestart => " · seen when Ground Control starts again",
+            Applies::NotYet => " · kept; nothing uses it yet",
+        }
+    };
+    model.status = Some(Status::Info(format!("{} {done}{note}", key.name())));
+    vec![Effect::Save(edit)]
 }
 
 /// Opens the message selected in the feed whole, over the screen, since
@@ -616,7 +691,11 @@ fn move_selection(model: &mut Model, intent: Intent) {
             let rows: Vec<usize> = (0..present::table_rows(model).len()).collect();
             model.selected_row = step(&rows, model.selected_row.as_ref(), intent);
         }
-        // The overview and settings have nothing to select yet.
+        Panel::Feed if model.project_tab() == Some(&ProjectTab::Settings) => {
+            let rows: Vec<usize> = (0..Key::ALL.len()).collect();
+            model.selected_row = step(&rows, model.selected_row.as_ref(), intent);
+        }
+        // The overview has nothing to select yet.
         Panel::Feed if !model.shows_feed() => {}
         Panel::Feed => {
             let messages = present::message_order(&model.world, room.as_ref());

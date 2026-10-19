@@ -51,14 +51,14 @@ static NEXT: AtomicU64 = AtomicU64::new(1 << 41);
 /// The permission modes a session can start in, the first by default.
 /// `bypassPermissions` is never one: anything that can write in a room
 /// could then turn approvals off.
-pub const MODES: &[&str] = &["manual", "acceptEdits", "plan", "dontAsk", "auto"];
+pub const MODES: &[&str] = gc_domain::settings::CLAUDE_MODES;
 
 /// The models to start a session with; `default` leaves it to the config.
-pub const MODELS: &[&str] = &["default", "opus", "sonnet", "fable", "haiku"];
+pub const MODELS: &[&str] = gc_domain::settings::CLAUDE_MODELS;
 
 /// The effort levels to start a session with; `default` leaves it to the
 /// config.
-pub const EFFORTS: &[&str] = &["default", "low", "medium", "high", "xhigh", "max"];
+pub const EFFORTS: &[&str] = gc_domain::settings::CLAUDE_EFFORTS;
 
 /// The name `answers` give a session (`/claude new`'s `name`), if it is
 /// one: lowercase letters, digits, `-` and `_`, at most 32. It is also its
