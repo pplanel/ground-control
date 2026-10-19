@@ -902,7 +902,7 @@ async fn run(
         out.clone(),
     ));
     if let Some(dir) = hooks::default_dir() {
-        let agents = AgentHooks::new(dir, this_host(), projects.clone());
+        let agents = AgentHooks::new(dir, this_host(), projects.clone()).with_roots(roots.clone());
         connectors.push(spawn(agents, out.clone()));
     }
     // Matrix hears what agents say through the relay, which sees every

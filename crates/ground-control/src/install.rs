@@ -21,6 +21,8 @@ const CLAUDE: &[(&str, Option<&str>)] = &[
     ("Stop", None),
     ("SessionEnd", None),
     ("PermissionRequest", None),
+    ("SubagentStart", None),
+    ("SubagentStop", None),
 ];
 
 /// Gemini CLI's steps, as workmux hooks them.

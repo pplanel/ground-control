@@ -20,6 +20,13 @@
 //! `SessionStart` (`session_start` for pi) only says the session is there.
 //! Antigravity's CLI (`agy`) sends its fields in camelCase and has no
 //! step for the end of a session; its process going away says it.
+//!
+//! Claude Code's `SubagentStart` and `SubagentStop` don't change what a
+//! session is doing; the session keeps its subagents, the last
+//! [`SUBAGENTS`] of them. With its folder, process and mode, that is the
+//! session's runtime as far as hooks tell ([`Known::Partial`]): no model,
+//! context, tokens or background work, and nothing of what its subagents
+//! do, which only a held session's stream says.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -28,15 +35,20 @@ use std::time::{Duration, SystemTime};
 
 use gc_domain::action::Context;
 use gc_domain::event::DomainEvent;
-use gc_domain::id::{HostId, MemberId, ProjectId};
+use gc_domain::id::{HostId, MemberId, ProjectId, ToolCallId};
 use gc_domain::member::{Agent, AgentRole, Member, MemberKind, Presence, Provider};
+use gc_domain::runtime::{Known, Runtime, Task, TaskKind, TaskState};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::connector::{Connector, Emit, NoActions, NoPages, NoSignals, Outbox};
+use crate::processes::Roots;
 
 /// How often the state files are looked at.
 const POLL: Duration = Duration::from_secs(2);
+/// How many subagents a session keeps, running or ended: the oldest
+/// ended ones go first.
+pub const SUBAGENTS: usize = 16;
 
 /// Where the hook keeps sessions: `$XDG_STATE_HOME/ground-control/agents`,
 /// or `~/.local/state/ground-control/agents`.
@@ -68,6 +80,28 @@ pub struct Session {
     pub pid: u32,
     /// When the status was set.
     pub at: Timestamp,
+    /// Its permission mode, when the agent says (Claude Code does).
+    #[serde(default)]
+    pub mode: Option<String>,
+    /// When the hook first heard of it; none in files from before.
+    #[serde(default)]
+    pub started: Option<Timestamp>,
+    /// Its subagents, as `SubagentStart` and `SubagentStop` tell them.
+    #[serde(default)]
+    pub subagents: Vec<Subagent>,
+}
+
+/// A subagent of a session, as hooks tell it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Subagent {
+    /// Claude Code's id for it (`agent_id`).
+    pub id: String,
+    /// Its type, such as `Explore`.
+    pub kind: Option<String>,
+    /// When it started.
+    pub started: Timestamp,
+    /// When it stopped, once it has.
+    pub ended: Option<Timestamp>,
 }
 
 /// What the hook reads on its standard input; agents send more, this is
@@ -87,6 +121,9 @@ struct Input {
     #[serde(rename = "toolCall")]
     tool_call: Option<ToolCall>,
     message: Option<String>,
+    permission_mode: Option<String>,
+    agent_id: Option<String>,
+    agent_type: Option<String>,
 }
 
 /// The tool call in an `agy` hook's input.
@@ -103,6 +140,10 @@ enum Step {
     Waiting,
     Done,
     Gone,
+    /// A subagent started; what the session does doesn't change.
+    SubagentStarted,
+    /// A subagent stopped.
+    SubagentStopped,
 }
 
 /// What `event` from `agent` means.
@@ -118,6 +159,8 @@ fn step(agent: &str, event: &str) -> Option<Step> {
             Step::Done
         }
         (_, "SessionEnd" | "session_shutdown") => Step::Gone,
+        ("claude", "SubagentStart") => Step::SubagentStarted,
+        ("claude", "SubagentStop") => Step::SubagentStopped,
         _ => return None,
     })
 }
@@ -165,6 +208,9 @@ pub fn record(
         tool: None,
         pid,
         at: now,
+        mode: None,
+        started: Some(now),
+        subagents: Vec::new(),
     });
     let workspace = input
         .workspace_paths
@@ -177,6 +223,22 @@ pub fn record(
     session.tool = input.tool_name.or(tool).or(session.tool);
     session.pid = pid;
     session.at = now;
+    session.mode = input.permission_mode.or(session.mode);
+    if let Some(agent) = input.agent_id {
+        match step {
+            Step::SubagentStarted => subagent_started(&mut session, agent, input.agent_type, now),
+            Step::SubagentStopped => {
+                let stopped = session.subagents.iter_mut().find(|s| s.id == agent);
+                if let Some(subagent) = stopped {
+                    subagent.ended = subagent.ended.or(Some(now));
+                }
+            }
+            _ => {}
+        }
+    }
+    if matches!(step, Step::SubagentStarted | Step::SubagentStopped) {
+        return Some((Some(session), file));
+    }
     session.waiting_for = None;
     session.status = match step {
         Step::Started => "idle".into(),
@@ -186,9 +248,71 @@ pub fn record(
             "waiting".into()
         }
         Step::Done => "done".into(),
-        Step::Gone => unreachable!("handled above"),
+        Step::Gone | Step::SubagentStarted | Step::SubagentStopped => {
+            unreachable!("handled above")
+        }
     };
     Some((Some(session), file))
+}
+
+/// Keeps subagent `id` of type `kind` started at `now` in `session`,
+/// once, leaving out the oldest ended ones past [`SUBAGENTS`].
+fn subagent_started(session: &mut Session, id: String, kind: Option<String>, now: Timestamp) {
+    if session.subagents.iter().any(|s| s.id == id) {
+        return;
+    }
+    session.subagents.push(Subagent {
+        id,
+        kind,
+        started: now,
+        ended: None,
+    });
+    while session.subagents.len() > SUBAGENTS {
+        let Some(oldest) = session.subagents.iter().position(|s| s.ended.is_some()) else {
+            break;
+        };
+        session.subagents.remove(oldest);
+    }
+}
+
+/// A session's runtime as its hooks tell it, as member `member`.
+pub fn runtime(session: &Session, member: MemberId) -> Runtime {
+    Runtime {
+        cwd: (!session.cwd.as_os_str().is_empty()).then(|| session.cwd.clone()),
+        mode: session.mode.clone(),
+        started: session.started,
+        pid: Some(session.pid),
+        ..Runtime::new(member, Known::Partial)
+    }
+}
+
+/// A session's subagents as its hooks tell them, as member `member`'s
+/// tasks; `gone` when the session ended, so those still running are lost.
+pub fn tasks(session: &Session, member: &MemberId, gone: bool) -> Vec<Task> {
+    session
+        .subagents
+        .iter()
+        .map(|subagent| Task {
+            id: ToolCallId::new(subagent.id.clone()),
+            session: member.clone(),
+            kind: TaskKind::Subagent {
+                kind: subagent.kind.clone(),
+            },
+            description: None,
+            background: false,
+            parent: None,
+            state: match (subagent.ended, gone) {
+                (Some(_), _) => TaskState::Done,
+                (None, true) => TaskState::Lost,
+                (None, false) => TaskState::Running,
+            },
+            started: Some(subagent.started),
+            ended: subagent.ended,
+            tools: None,
+            last_tool: None,
+            outcome: None,
+        })
+        .collect()
 }
 
 /// `id` safe as part of a file name.
@@ -327,6 +451,8 @@ pub struct AgentHooks {
     dir: PathBuf,
     host: HostId,
     projects: Vec<ProjectId>,
+    /// Where live sessions' processes are put, to be watched.
+    roots: Option<Roots>,
 }
 
 impl AgentHooks {
@@ -341,7 +467,15 @@ impl AgentHooks {
             dir: dir.into(),
             host,
             projects: projects.into_iter().collect(),
+            roots: None,
         }
+    }
+
+    /// The same, live sessions' processes put in `roots`, so the
+    /// processes under them are watched.
+    pub fn with_roots(mut self, roots: Roots) -> Self {
+        self.roots = Some(roots);
+        self
     }
 }
 
@@ -358,11 +492,13 @@ impl Connector for AgentHooks {
         match action {}
     }
 
-    /// Reports each live session's agent, then its presence as it changes.
+    /// Reports each live session's agent, then its presence as it
+    /// changes; and its runtime and subagents as far as hooks tell.
     fn watch(&mut self, out: Outbox) -> impl Future<Output = ()> + Send + 'static {
         let dir = self.dir.clone();
         let host = self.host.clone();
         let projects = self.projects.clone();
+        let roots = self.roots.clone();
         async move {
             // Each file's last change, and the agent introduced from it.
             let mut seen: HashMap<PathBuf, (SystemTime, Option<Live>)> = HashMap::new();
@@ -397,9 +533,23 @@ impl Connector for AgentHooks {
                     let now_live = Live {
                         member: id.clone(),
                         pid: session.pid,
+                        session: session.clone(),
                     };
                     seen.insert(file.clone(), (modified, Some(now_live)));
+                    let mut told = vec![DomainEvent::RuntimeChanged {
+                        runtime: Box::new(runtime(&session, id.clone())),
+                        at: session.at,
+                    }];
+                    told.extend(tasks(&session, &id, false).into_iter().map(|task| {
+                        DomainEvent::TaskChanged {
+                            task: Box::new(task),
+                            at: session.at,
+                        }
+                    }));
                     if live.is_none() {
+                        if let Some(roots) = &roots {
+                            roots.watch(id.clone(), session.pid);
+                        }
                         let project = repository(&session.cwd)
                             .map(ProjectId::new)
                             .filter(|p| projects.contains(p));
@@ -416,14 +566,17 @@ impl Connector for AgentHooks {
                             }))
                             .await;
                         }
-                        continue;
+                    } else {
+                        out.emit(Emit::Event(DomainEvent::PresenceChanged {
+                            member: id,
+                            presence: presence(&session.status),
+                            at: session.at,
+                        }))
+                        .await;
                     }
-                    out.emit(Emit::Event(DomainEvent::PresenceChanged {
-                        member: id,
-                        presence: presence(&session.status),
-                        at: session.at,
-                    }))
-                    .await;
+                    for event in told {
+                        out.emit(Emit::Event(event)).await;
+                    }
                 }
                 // Sessions that ended: their file is gone, or their agent's
                 // process. Said once, then forgotten.
@@ -437,10 +590,22 @@ impl Connector for AgentHooks {
                     .collect();
                 for file in ended {
                     if let Some((_, Some(live))) = seen.remove(&file) {
+                        let now = Timestamp::now();
+                        if let Some(roots) = &roots {
+                            roots.forget(&live.member);
+                        }
+                        let lost = tasks(&live.session, &live.member, true);
+                        for task in lost.into_iter().filter(|t| t.state == TaskState::Lost) {
+                            out.emit(Emit::Event(DomainEvent::TaskChanged {
+                                task: Box::new(task),
+                                at: now,
+                            }))
+                            .await;
+                        }
                         out.emit(Emit::Event(DomainEvent::PresenceChanged {
                             member: live.member,
                             presence: Presence::Gone,
-                            at: Timestamp::now(),
+                            at: now,
                         }))
                         .await;
                     }
@@ -460,6 +625,8 @@ impl Connector for AgentHooks {
 struct Live {
     member: MemberId,
     pid: u32,
+    /// The session as last read, for what to say when it ends.
+    session: Session,
 }
 
 #[cfg(test)]
@@ -491,6 +658,103 @@ mod tests {
         assert_eq!(done.status, "done");
         assert_eq!(done.transcript, Some(PathBuf::from("/t.jsonl")));
         assert!(claude("SessionEnd", Some(done)).is_none(), "gone");
+    }
+
+    fn told(event: &str, extra: &str, previous: Option<Session>, minute: i64) -> Session {
+        let input = format!(
+            r#"{{"session_id":"s1","hook_event_name":"{event}","cwd":"/src/gc","permission_mode":"acceptEdits"{extra}}}"#
+        );
+        let now = at() + jiff::SignedDuration::from_mins(minute);
+        record("claude", None, &input, previous, 7, now)
+            .unwrap()
+            .0
+            .unwrap()
+    }
+
+    #[test]
+    fn subagents_start_and_stop_without_changing_what_the_session_does() {
+        let working = told("UserPromptSubmit", "", None, 0);
+        let started = told(
+            "SubagentStart",
+            r#","agent_id":"a81e1d68c437c656f","agent_type":"Explore""#,
+            Some(working),
+            1,
+        );
+        assert_eq!(started.status, "working");
+        assert_eq!(started.mode.as_deref(), Some("acceptEdits"));
+        let member = MemberId::new("claude-s1");
+        let running = tasks(&started, &member, false);
+        assert_eq!(running.len(), 1);
+        assert_eq!(running[0].id, ToolCallId::new("a81e1d68c437c656f"));
+        assert_eq!(
+            running[0].kind,
+            TaskKind::Subagent {
+                kind: Some("Explore".into())
+            }
+        );
+        assert_eq!(running[0].state, TaskState::Running);
+        assert_eq!(running[0].tools, None, "hooks don't say what it does");
+        assert_eq!(
+            tasks(&started, &member, true)[0].state,
+            TaskState::Lost,
+            "its session ended first"
+        );
+        let again = told(
+            "SubagentStart",
+            r#","agent_id":"a81e1d68c437c656f","agent_type":"Explore""#,
+            Some(started),
+            2,
+        );
+        assert_eq!(again.subagents.len(), 1, "told twice, kept once");
+        let stopped = told(
+            "SubagentStop",
+            r#","agent_id":"a81e1d68c437c656f""#,
+            Some(again),
+            3,
+        );
+        let ended = &tasks(&stopped, &member, true)[0];
+        assert_eq!(ended.state, TaskState::Done);
+        assert_eq!(
+            ended.started,
+            Some(at() + jiff::SignedDuration::from_mins(1))
+        );
+        assert_eq!(ended.ended, Some(at() + jiff::SignedDuration::from_mins(3)));
+    }
+
+    #[test]
+    fn a_session_keeps_its_latest_subagents_dropping_ended_ones_first() {
+        let mut session = told("UserPromptSubmit", "", None, 0);
+        for n in 0..=SUBAGENTS {
+            let id = format!(r#","agent_id":"a{n}""#);
+            session = told("SubagentStart", &id, Some(session), 1);
+            if n == 0 {
+                session = told("SubagentStop", &id, Some(session), 1);
+            }
+        }
+        assert_eq!(session.subagents.len(), SUBAGENTS);
+        assert!(session.subagents.iter().all(|s| s.id != "a0"));
+    }
+
+    #[test]
+    fn a_sessions_runtime_is_what_hooks_tell_and_no_more() {
+        let session = told("UserPromptSubmit", "", None, 0);
+        let runtime = runtime(&session, MemberId::new("claude-s1"));
+        assert_eq!(runtime.known, Known::Partial);
+        assert_eq!(runtime.cwd, Some(PathBuf::from("/src/gc")));
+        assert_eq!(runtime.pid, Some(7));
+        assert_eq!(runtime.started, Some(at()));
+        assert_eq!(
+            (runtime.model, runtime.context, runtime.tokens),
+            (None, None, None)
+        );
+    }
+
+    #[test]
+    fn a_session_file_from_before_still_reads() {
+        let old = r#"{"id":"s1","agent":"claude","cwd":"/src/gc","transcript":null,"status":"idle","waiting_for":null,"tool":null,"pid":7,"at":"2026-10-16T12:00:00Z"}"#;
+        let session: Session = serde_json::from_str(old).unwrap();
+        assert!(session.subagents.is_empty());
+        assert_eq!(session.started, None);
     }
 
     #[test]

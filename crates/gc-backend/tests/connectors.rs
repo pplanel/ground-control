@@ -823,6 +823,9 @@ async fn hook_sessions_appear_while_alive_and_leave_when_they_end() {
             tool: None,
             pid,
             at: now(),
+            mode: None,
+            started: None,
+            subagents: Vec::new(),
         };
         let path = dir.join(format!("agy-{name}.json"));
         std::fs::write(&path, serde_json::to_string(&session).unwrap()).unwrap();
@@ -838,9 +841,11 @@ async fn hook_sessions_appear_while_alive_and_leave_when_they_end() {
     let (out, mut seen) = Outbox::channel(64);
     let _agents = spawn(hooks, out);
     let first = record_for(&mut seen, Instant::now(), Duration::from_secs(1)).await;
-    assert_eq!(first.len(), 1, "only the live session: {first:?}");
+    assert_eq!(first.len(), 2, "only the live session: {first:?}");
     // The hooks know a session's agent and folder, not its name: a guess.
     assert!(first[0].contains("MemberInferred") && first[0].contains("agy-live"));
+    // And its runtime, as far as hooks tell.
+    assert!(first[1].contains("RuntimeChanged") && first[1].contains("Partial"));
 
     std::fs::remove_file(&live).unwrap();
     let after = record_for(&mut seen, Instant::now(), Duration::from_secs(6)).await;
