@@ -10,7 +10,8 @@
 //!
 //! Its actions change things on GitHub: re-running CI runs `gh run
 //! rerun`, and running a workflow runs `gh workflow run` (a dry run only
-//! says what it would do).
+//! says what it would do). Opening the repository in the browser runs
+//! `gh browse`, on the machine Ground Control runs on.
 
 use std::future::Future;
 use std::time::Duration;
@@ -316,6 +317,9 @@ impl Connector for GhGithub {
         let said = match action {
             Github::RerunCi => rerun(&repo).await,
             Github::RunWorkflow => run_workflow(&repo, &context).await,
+            Github::Browse => gh(&["browse", "-R", &repo])
+                .await
+                .map(|_| format!("{repo} opened in the browser")),
         };
         let (text, level) = match said {
             Ok(text) => (text, Level::Info),

@@ -465,6 +465,8 @@ fn act(model: &mut Model, intent: Intent, origin: Origin) -> Vec<Effect> {
         Intent::PreviousTab => step_tab(model, false),
         Intent::NextTable => step_table(model, true),
         Intent::PreviousTable => step_table(model, false),
+        Intent::NextButton => return step_button(model, true),
+        Intent::PreviousButton => return step_button(model, false),
         Intent::NextPending => jump_to_pending(model, true),
         Intent::PreviousPending => jump_to_pending(model, false),
         Intent::Write => start_writing(model, ""),
@@ -496,10 +498,39 @@ fn act(model: &mut Model, intent: Intent, origin: Origin) -> Vec<Effect> {
                 open_room(model, room);
             }
             (Panel::Feed, _) if model.shows_feed() => read_selected(model),
+            (Panel::Buttons, _) => return press_button(model),
             _ => {}
         },
     }
     vec![]
+}
+
+/// Moves focus to the next (or previous) button, wrapping around, while
+/// the buttons have focus; elsewhere Tab does nothing.
+fn step_button(model: &mut Model, forward: bool) -> Vec<Effect> {
+    if model.focus() != Panel::Buttons {
+        return vec![];
+    }
+    let buttons = present::pages::buttons(model);
+    let Some(here) = present::pages::focused_button(model) else {
+        return vec![];
+    };
+    let at = buttons.iter().position(|b| *b == here).unwrap_or(0);
+    let next = if forward {
+        (at + 1) % buttons.len()
+    } else {
+        (at + buttons.len() - 1) % buttons.len()
+    };
+    model.selected_button = Some(buttons[next].clone());
+    vec![]
+}
+
+/// Runs the action of the button with focus, as its key would.
+fn press_button(model: &mut Model) -> Vec<Effect> {
+    match present::pages::focused_button(model) {
+        Some(action) => run(model, &action, String::new(), Origin::Key),
+        None => vec![],
+    }
 }
 
 /// Opens the message selected in the feed whole, over the screen, since
@@ -543,6 +574,11 @@ fn move_selection(model: &mut Model, intent: Intent) {
                 model.selected_member = step(&members, model.selected_member.as_ref(), intent);
             }
         }
+        Panel::Buttons => {
+            let buttons = present::pages::buttons(model);
+            let here = present::pages::focused_button(model);
+            model.selected_button = step(&buttons, here.as_ref(), intent);
+        }
         Panel::Feed if model.page().is_some() => {
             let rows: Vec<usize> = (0..present::table_rows(model).len()).collect();
             model.selected_row = step(&rows, model.selected_row.as_ref(), intent);
@@ -575,6 +611,7 @@ fn open_room(model: &mut Model, room: Room) {
     model.selected_member = None;
     model.project_tab = ProjectTab::Overview;
     model.selected_row = None;
+    model.selected_button = None;
 }
 
 /// Shows the open project's next (or previous) tab, wrapping around.
@@ -628,6 +665,7 @@ fn step_table(model: &mut Model, forward: bool) {
 fn show_tab(model: &mut Model, tab: ProjectTab) {
     model.project_tab = tab;
     model.selected_row = None;
+    model.selected_button = None;
     model.focus = Panel::Feed;
 }
 

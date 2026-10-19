@@ -15,6 +15,9 @@
 //!   the focused one fills the screen, as on a phone, and moving focus
 //!   left or right swaps them: the left sidebar never becomes
 //!   unreachable;
+//! - a right sidebar that takes focus, such as a connector's buttons,
+//!   fills the screen the same way while it has focus and doesn't fit
+//!   beside the main region;
 //! - regions sit two columns apart.
 //!
 //! Within a region, blocks stack from the top, a blank line between
@@ -31,6 +34,7 @@
 
 use gc_domain::page::Row;
 use gc_ui::Theme;
+use gc_ui::buttons::{Button, Buttons};
 use gc_ui::cards::{Card, CardGrid};
 use gc_ui::feed::{Feed, FeedRow};
 use gc_ui::intro::Intro;
@@ -66,7 +70,9 @@ pub(crate) const RIGHT: Side = Side {
 /// The columns between two regions.
 const SPACING: u16 = 2;
 
-/// A region of a page that takes focus; a right sidebar only shows.
+/// A region of a page that takes focus. A right sidebar takes it only
+/// when it has something to focus, such as buttons; otherwise it only
+/// shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum Region {
     /// The sidebar on the left.
@@ -74,6 +80,8 @@ pub(crate) enum Region {
     /// The page's content.
     #[default]
     Main,
+    /// The sidebar on the right.
+    Right,
 }
 
 /// How wide a sidebar is, and from what screen width it fits.
@@ -101,6 +109,12 @@ pub(crate) struct Placed {
 /// shows when only one fits.
 pub(crate) fn place(area: Rect, left: Option<Side>, right: Option<Side>, focus: Region) -> Placed {
     let fits = |side: Option<Side>| side.is_some_and(|s| area.width >= s.from);
+    if focus == Region::Right && right.is_some() && !fits(right) {
+        return Placed {
+            right: Some(area),
+            ..Placed::default()
+        };
+    }
     if left.is_some() && !fits(left) {
         // One region at a time, the whole width.
         return if focus == Region::Left {
@@ -188,6 +202,8 @@ pub(crate) enum Body {
     State(Vec<StateRow>),
     /// Pairs of a strong key and a quiet value, such as actions.
     Pairs(Vec<Pair>),
+    /// Actions as buttons, one per line, a blank line between them.
+    Buttons(Vec<Button>),
     /// A text in markdown, wrapped to its region.
     Text(String),
     /// Items one per line, each marked by its level.
@@ -242,7 +258,8 @@ pub(crate) enum Body {
 
 impl Block {
     /// A block showing `body`, untitled, as tall as what it holds: a line
-    /// for a note or tabs, a row per value, pair or item, two per member,
+    /// for a note or tabs, a row per value, pair or item, two per member
+    /// or button (bar the last one's blank line),
     /// a text or an intro as it wraps; a feed, cards or a table fill their
     /// region.
     pub(crate) fn new(body: Body) -> Self {
@@ -251,6 +268,7 @@ impl Block {
             Body::Note { .. } | Body::Tabs { .. } => rows(1),
             Body::State(state) => rows(state.len()),
             Body::Pairs(pairs) => rows(pairs.len()),
+            Body::Buttons(buttons) => Height::Rows(Buttons::height(buttons.len())),
             Body::List(items) => rows(items.len()),
             Body::Text(_) | Body::Intro { .. } => Height::Fit,
             Body::Members { rows: members, .. } => rows(members.len() * 2),
@@ -344,6 +362,7 @@ fn draw(body: &Body, theme: &Theme, frame: &mut Frame, area: Rect) {
         }
         Body::State(rows) => frame.render_widget(StatePanel::new(rows, theme), area),
         Body::Pairs(pairs) => frame.render_widget(Pairs::new(pairs, theme), area),
+        Body::Buttons(buttons) => frame.render_widget(Buttons::new(buttons, theme), area),
         Body::Text(text) => frame.render_widget(Prose::new(text, theme), area),
         Body::List(items) => frame.render_widget(ItemList::new(items, theme), area),
         Body::Members {
@@ -438,6 +457,21 @@ mod tests {
     fn below_a_left_sidebars_width_the_focused_region_fills_the_screen() {
         assert_eq!(widths(at(50, Region::Left)), [Some(50), None, None]);
         assert_eq!(widths(at(50, Region::Main)), [None, Some(50), None]);
+    }
+
+    #[test]
+    fn a_right_sidebar_with_focus_fills_a_narrow_screen() {
+        let narrow = Rect::new(0, 0, 80, 10);
+        let placed = place(narrow, None, Some(RIGHT), Region::Right);
+        assert_eq!(widths(placed), [None, None, Some(80)]);
+        let wide = place(Rect::new(0, 0, 120, 10), None, Some(RIGHT), Region::Right);
+        assert_eq!(
+            widths(wide),
+            [None, Some(90), Some(28)],
+            "beside the main region where it fits"
+        );
+        let placed = place(narrow, None, Some(RIGHT), Region::Main);
+        assert_eq!(widths(placed), [None, Some(80), None], "gone without focus");
     }
 
     #[test]

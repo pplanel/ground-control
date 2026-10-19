@@ -6,7 +6,7 @@
 //! the help overlay all read this registry, so what they show is what
 //! exists, and a connector that isn't plugged leaves no trace.
 
-use gc_domain::action::{ActionSpec, Scope};
+use gc_domain::action::{ActionSpec, Icon, Scope};
 use gc_domain::form::FormSpec;
 use gc_domain::id::{ActionId, PageId};
 use gc_domain::page::PageSpec;
@@ -39,6 +39,10 @@ pub struct Entry {
     /// The `/commands` that run it, without the slash; the first is the
     /// one help shows.
     pub commands: Vec<String>,
+    /// Whether it is its connector's main action.
+    pub primary: bool,
+    /// What its button shows beside its label, if anything.
+    pub icon: Option<Icon>,
 }
 
 /// What a core action without keys does, for help.
@@ -62,7 +66,7 @@ pub enum CommandError {
 /// ```
 /// use gc_app::{Registry, Run};
 /// use gc_app::nav::Intent;
-/// use gc_domain::action::{ActionSpec, Scope};
+/// use gc_domain::action::{ActionSpec, Icon, Scope};
 /// use gc_domain::id::ActionId;
 ///
 /// let mut registry = Registry::core();
@@ -76,6 +80,8 @@ pub enum CommandError {
 ///     command: Some("gh rerun".into()),
 ///     keys: Some("g a r".into()),
 ///     form: None,
+///     primary: true,
+///     icon: None,
 /// }]);
 /// assert!(problems.is_empty());
 /// let (rerun, args) = registry.command("gh rerun --failed").unwrap();
@@ -116,6 +122,8 @@ impl Registry {
                     summary,
                     run: Run::Core(intent),
                     commands: commands.iter().map(ToString::to_string).collect(),
+                    primary: false,
+                    icon: None,
                 }
             })
             .collect();
@@ -153,6 +161,8 @@ impl Registry {
                 summary: spec.summary,
                 run: Run::Connector(spec.scope, spec.form),
                 commands,
+                primary: spec.primary,
+                icon: spec.icon,
             });
         }
         problems
@@ -176,6 +186,8 @@ impl Registry {
                 summary,
                 run: Run::Tab(page.id.clone()),
                 commands: Vec::new(),
+                primary: false,
+                icon: None,
             });
         }
         problems
@@ -227,6 +239,8 @@ mod tests {
             command: Some(command.into()),
             keys: Some(keys.into()),
             form: None,
+            primary: false,
+            icon: None,
         }
     }
 

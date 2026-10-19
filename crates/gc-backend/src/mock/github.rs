@@ -211,6 +211,20 @@ impl Connector for MockGithub {
                     out.play(self.run_workflow(project, &context));
                 }
             }
+            // A pretend browser: it only says so.
+            Github::Browse => {
+                if let Some(project) = &context.project {
+                    out.emit(Emit::Post {
+                        about: About::Project(project.clone()),
+                        content: Content::Event(Event {
+                            source: Source::Ci,
+                            text: format!("{project} opened in the browser"),
+                            level: Level::Info,
+                        }),
+                    })
+                    .await;
+                }
+            }
         }
     }
 }

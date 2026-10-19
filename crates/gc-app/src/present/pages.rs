@@ -2,12 +2,16 @@
 //! a view or a direct room, as blocks in regions for [`crate::page`] to
 //! lay out and draw. A connector's pages come as data
 //! ([`gc_domain::page`]): what it declared, and what it last reported
-//! about the project, turned here into blocks the app draws.
+//! about the project, turned here into blocks the app draws. Its actions
+//! become buttons, built from the registry: their keys as bound, their
+//! icons from the theme's set, and on the right of its tab, the focused
+//! one when they have focus.
 
-use gc_domain::id::ProjectId;
+use gc_domain::id::{ActionId, ProjectId};
 use gc_domain::page;
 use gc_domain::room::Room;
 use gc_domain::signal::Subject;
+use gc_ui::buttons::Button;
 use gc_ui::items::ItemRow;
 use gc_ui::state::{StateRow, StateValue};
 
@@ -77,11 +81,7 @@ fn connector(model: &Model, project: &ProjectId) -> Page {
     let Some(spec) = pages.get(current) else {
         return Page::default();
     };
-    let reported = model
-        .world
-        .page(&Subject::Project(project.clone()), &spec.id)
-        .cloned()
-        .unwrap_or_default();
+    let reported = reported(model, project, spec);
     let mut main = Vec::new();
     if pages.len() > 1 {
         main.push(Block::new(Body::Tabs {
@@ -94,7 +94,7 @@ fn connector(model: &Model, project: &ProjectId) -> Page {
         .main
         .iter()
         .filter_map(|block| {
-            let block = block_of(model, block, selecting)?;
+            let block = block_of(model, block, selecting, None)?;
             selecting &= !matches!(block.body, Body::Table { .. });
             Some(block)
         })
@@ -106,35 +106,146 @@ fn connector(model: &Model, project: &ProjectId) -> Page {
         }));
     }
     main.extend(shown);
+    let focused = focused_button(model);
     Page {
         main,
-        left: sidebar(model, spec.left.as_ref(), &reported.left, LEFT),
-        right: sidebar(model, spec.right.as_ref(), &reported.right, RIGHT),
+        left: sidebar(model, spec.left.as_ref(), &reported.left, LEFT, None),
+        right: sidebar(
+            model,
+            spec.right.as_ref(),
+            &reported.right,
+            RIGHT,
+            focused.as_ref(),
+        ),
     }
 }
 
+/// What the connector last reported about `project` on its page `spec`;
+/// nothing yet, an empty page.
+fn reported(model: &Model, project: &ProjectId, spec: &page::PageSpec) -> page::PageContent {
+    model
+        .world
+        .page(&Subject::Project(project.clone()), &spec.id)
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// The buttons on the right of the connector's tab that is up, by
+/// action, in order: those its page always shows, then those reported,
+/// leaving out actions not plugged. They take focus when there are any.
+pub(crate) fn buttons(model: &Model) -> Vec<ActionId> {
+    let Some(project) = model.project_in_play() else {
+        return Vec::new();
+    };
+    let Some((pages, current)) = super::pages(model) else {
+        return Vec::new();
+    };
+    let Some(spec) = pages.get(current) else {
+        return Vec::new();
+    };
+    let Some(declared) = &spec.right else {
+        return Vec::new();
+    };
+    let reported = reported(model, &project, spec);
+    declared
+        .blocks
+        .iter()
+        .chain(&reported.right)
+        .filter_map(|block| match block {
+            page::Block::Actions { actions, .. } => Some(actions),
+            _ => None,
+        })
+        .flatten()
+        .filter(|id| !super::actions_named(&model.registry, std::slice::from_ref(id)).is_empty())
+        .cloned()
+        .collect()
+}
+
+/// The button with focus, while the buttons have it: the one selected,
+/// or else the primary one, or else the first.
+pub(crate) fn focused_button(model: &Model) -> Option<ActionId> {
+    if model.focus() != Panel::Buttons {
+        return None;
+    }
+    let shown = buttons(model);
+    let primary = || {
+        shown
+            .iter()
+            .find(|id| model.registry.entry(id).is_some_and(|e| e.primary))
+    };
+    model
+        .selected_button
+        .as_ref()
+        .filter(|id| shown.contains(id))
+        .or_else(primary)
+        .or(shown.first())
+        .cloned()
+}
+
 /// A connector's sidebar, if its page declares one: what it always
-/// shows, then what was `reported` for it; `None` when that comes to
-/// nothing.
+/// shows, then what was `reported` for it, with the button `focused`
+/// marked; `None` when that comes to nothing.
 fn sidebar(
     model: &Model,
     declared: Option<&page::Sidebar>,
     reported: &[page::Block],
     side: Side,
+    focused: Option<&ActionId>,
 ) -> Option<Sidebar> {
     let blocks: Vec<Block> = declared?
         .blocks
         .iter()
         .chain(reported)
-        .filter_map(|block| block_of(model, block, false))
+        .filter_map(|block| block_of(model, block, false, focused))
         .collect();
     (!blocks.is_empty()).then_some(Sidebar { side, blocks })
 }
 
+/// The actions named `ids` as buttons, the one `focused` marked; those
+/// not plugged are left out. The first primary one is the only one
+/// drawn as primary.
+fn buttons_of(model: &Model, ids: &[ActionId], focused: Option<&ActionId>) -> Vec<Button> {
+    let registry = &model.registry;
+    let mut primary_taken = false;
+    ids.iter()
+        .filter_map(|id| {
+            let entry = registry.entry(id)?;
+            let key = super::actions_named(registry, std::slice::from_ref(id))
+                .pop()?
+                .key;
+            let primary = entry.primary && !primary_taken;
+            primary_taken |= primary;
+            Some(Button {
+                label: capitalized(&entry.summary),
+                key: Some(key),
+                icon: entry.icon.map(|icon| model.theme.icons.action(icon)),
+                primary,
+                focused: focused == Some(id),
+            })
+        })
+        .collect()
+}
+
+/// `text` with a capital first letter, as a button's label: `re-run CI`
+/// reads `Re-run CI`.
+fn capitalized(text: &str) -> String {
+    let mut chars = text.chars();
+    chars
+        .next()
+        .map(|first| first.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
+}
+
 /// A connector's `block` as the page draws it; `None` when it has
 /// nothing to show, such as actions none of which are plugged. A table
-/// shows the selection when `selecting`.
-fn block_of(model: &Model, block: &page::Block, selecting: bool) -> Option<Block> {
+/// shows the selection when `selecting`; actions are buttons, the one
+/// `focused` marked.
+fn block_of(
+    model: &Model,
+    block: &page::Block,
+    selecting: bool,
+    focused: Option<&ActionId>,
+) -> Option<Block> {
     let titled = |shown: Block, title: &Option<String>| match title {
         Some(title) => shown.titled(title.clone()),
         None => shown,
@@ -170,11 +281,11 @@ fn block_of(model: &Model, block: &page::Block, selecting: bool) -> Option<Block
             titled(Block::new(Body::State(rows)), title)
         }
         page::Block::Actions { title, actions } => {
-            let pairs = super::actions_named(&model.registry, actions);
-            if pairs.is_empty() {
+            let buttons = buttons_of(model, actions, focused);
+            if buttons.is_empty() {
                 return None;
             }
-            titled(Block::new(Body::Pairs(pairs)), title)
+            titled(Block::new(Body::Buttons(buttons)), title)
         }
         page::Block::List { .. } | page::Block::Pairs { .. } => return None,
     };

@@ -11,6 +11,7 @@
 //! wordmark in the half-block letterforms Crush uses.
 
 mod badges;
+pub mod buttons;
 pub mod cards;
 pub mod command_bar;
 pub mod feed;

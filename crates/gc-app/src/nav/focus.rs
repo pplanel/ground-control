@@ -12,6 +12,8 @@ pub enum Panel {
     Members,
     /// The feed of messages, in the lobby or a room.
     Feed,
+    /// A connector's buttons, in the sidebar on the right of its tab.
+    Buttons,
 }
 
 /// The panels on screen, left to right. Panels hidden on a narrow screen

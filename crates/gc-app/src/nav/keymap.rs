@@ -46,8 +46,12 @@ impl Binding {
 
 /// How a key is written: `ctrl-h`, `G`, `enter`, `esc`. Named keys and
 /// modifiers are lowercase; a single character is the key itself, so a
-/// capital stays capital.
+/// capital stays capital. Back-tab is written as it is typed,
+/// `shift-tab`.
 pub fn key_label(key: KeyCombination) -> String {
+    if key == KeyCombination::new(KeyCode::BackTab, KeyModifiers::SHIFT) {
+        return "shift-tab".into();
+    }
     let format = KeyCombinationFormat::default()
         .with_lowercase_modifiers()
         .with_implicit_shift();
@@ -265,6 +269,18 @@ impl Keymap {
                     "answer a connector's question",
                     None,
                 ),
+                bind(
+                    vec![vec![key!(tab)]],
+                    Intent::NextButton,
+                    "next button, where buttons have focus",
+                    None,
+                ),
+                bind(
+                    vec![vec![key!(backtab)]],
+                    Intent::PreviousButton,
+                    "previous button",
+                    None,
+                ),
                 bind(vec![vec![key!('?')]], Intent::Help, "keys", Some("keys")),
             ],
         }
@@ -368,6 +384,16 @@ mod tests {
 
     fn from_terminal(code: KeyCode, modifiers: KeyModifiers) -> KeyCombination {
         KeyCombination::from(KeyEvent::new(code, modifiers))
+    }
+
+    #[test]
+    fn shift_tab_from_the_terminal_matches_the_table() {
+        let keymap = Keymap::vim();
+        let back = from_terminal(KeyCode::BackTab, KeyModifiers::SHIFT);
+        assert_eq!(
+            keymap.resolve(&[back]),
+            Resolution::Action(Intent::PreviousButton.action())
+        );
     }
 
     #[test]

@@ -13,7 +13,7 @@ use gc_backend::connector::{
     Change, Emit, Outbox, Plugged, Stamper, Timed, describe, describe_chat, spawn, spawn_agents,
     spawn_chat,
 };
-use gc_backend::domain::action::Context;
+use gc_backend::domain::action::{Context, Icon};
 use gc_backend::domain::card::{CardSpec, Source as CardSource, View};
 use gc_backend::domain::command::Command;
 use gc_backend::domain::event::DomainEvent;
@@ -343,8 +343,23 @@ async fn the_mesh_reports_the_world_then_agents_come_and_go_on_their_own() {
 fn a_plug_describes_actions_signals_and_capabilities() {
     let github = describe(&MockGithub::default());
     let ids: Vec<String> = github.actions.iter().map(|s| s.id.to_string()).collect();
-    assert_eq!(ids, ["github.ci.rerun", "github.workflow.run"]);
+    assert_eq!(
+        ids,
+        [
+            "github.ci.rerun",
+            "github.workflow.run",
+            "github.repo.browse"
+        ]
+    );
     assert_eq!(github.actions[0].command.as_deref(), Some("gh rerun"));
+    let primary: Vec<&str> = github
+        .actions
+        .iter()
+        .filter(|a| a.primary)
+        .map(|a| a.summary.as_str())
+        .collect();
+    assert_eq!(primary, ["re-run CI"], "one main action");
+    assert_eq!(github.actions[0].icon, Some(Icon::Rerun));
     assert_eq!(github.actions[0].keys.as_deref(), Some("g a r"));
     let form = github.actions[1].form.as_ref().expect("run asks first");
     let fields: Vec<&str> = form.fields.iter().map(|f| f.name.as_str()).collect();
@@ -572,7 +587,8 @@ fn githubs_pages_declare_its_actions_beside_them() {
             title: Some("Actions".into()),
             actions: vec![
                 ActionId::new("github.ci.rerun"),
-                ActionId::new("github.workflow.run")
+                ActionId::new("github.workflow.run"),
+                ActionId::new("github.repo.browse"),
             ],
         }]
     );

@@ -4,7 +4,7 @@
 
 mod gh;
 
-use gc_domain::action::Scope;
+use gc_domain::action::{Icon, Scope};
 use gc_domain::card::View;
 use gc_domain::form::Field;
 use gc_domain::signal::{SubjectKind, Tone, Value};
@@ -23,6 +23,9 @@ pub enum Github {
     /// Run a workflow, asking which, on what branch, and whether for real.
     #[strum(serialize = "workflow.run")]
     RunWorkflow,
+    /// Open the project's repository in the browser.
+    #[strum(serialize = "repo.browse")]
+    Browse,
 }
 
 /// What GitHub keeps about projects.
@@ -125,10 +128,17 @@ impl Actions for Github {
         match self {
             Github::RerunCi => Spec::new("re-run CI", Scope::Project)
                 .command("gh rerun")
-                .keys("g a r"),
+                .keys("g a r")
+                .primary()
+                .icon(Icon::Rerun),
+            Github::Browse => Spec::new("open in browser", Scope::Project)
+                .command("gh browse")
+                .keys("g a o")
+                .icon(Icon::Browser),
             Github::RunWorkflow => Spec::new("run a workflow", Scope::Project)
                 .command("gh run")
                 .keys("g a shift-r")
+                .icon(Icon::Run)
                 .form(vec![
                     Field::choice(
                         "workflow",

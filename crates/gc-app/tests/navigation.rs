@@ -1134,6 +1134,140 @@ fn a_tabs_go_to_key_and_a_waiting_request_bring_their_tab_up() {
     assert!(m.selected_message().is_some());
 }
 
+/// Ground-control's room on GitHub's Workflows, its buttons on the
+/// right.
+fn on_workflows() -> Model {
+    let mut m = in_ground_control();
+    press(&mut m, "gaw");
+    assert_eq!(tab_name(&m).as_deref(), Some("github.workflows"));
+    m
+}
+
+/// The button with focus, by the rows of the screen: the one marked.
+fn focused_button(m: &Model) -> Option<String> {
+    let screen = render(m, 120, 36);
+    let buffer = screen.buffer();
+    (0..36).find_map(|y| {
+        let row: String = (0..120).map(|x| buffer[(x, y)].symbol()).collect();
+        let (_, pill) = row.split_once("▸ ▐ ")?;
+        let label = pill.split("  ").next()?;
+        Some(label.trim().to_string())
+    })
+}
+
+#[test]
+fn ctrl_l_focuses_a_connectors_buttons_and_ctrl_h_comes_back() {
+    let mut m = on_workflows();
+    assert_eq!(focused_button(&m), None, "nothing marked without focus");
+    ctrl(&mut m, 'l');
+    assert_eq!(m.focus(), Panel::Buttons);
+    assert_eq!(
+        focused_button(&m).as_deref(),
+        Some("↻ Re-run CI"),
+        "focus starts on the primary one"
+    );
+    assert_eq!(
+        ctrl(&mut m, 'l'),
+        vec![Effect::FocusPane(Direction::Right)],
+        "past them, focus leaves the app"
+    );
+    ctrl(&mut m, 'h');
+    assert_eq!(m.focus(), Panel::Feed);
+}
+
+#[test]
+fn tab_walks_the_buttons_around_and_shift_tab_goes_back() {
+    let mut m = on_workflows();
+    tab(&mut m);
+    assert_eq!(
+        focused_button(&m),
+        None,
+        "Tab does nothing until they have focus"
+    );
+    ctrl(&mut m, 'l');
+    tab(&mut m);
+    assert_eq!(focused_button(&m).as_deref(), Some("▶ Run a workflow"));
+    tab(&mut m);
+    assert_eq!(focused_button(&m).as_deref(), Some("↗ Open in browser"));
+    tab(&mut m);
+    assert_eq!(focused_button(&m).as_deref(), Some("↻ Re-run CI"), "around");
+    shift_tab(&mut m);
+    assert_eq!(
+        focused_button(&m).as_deref(),
+        Some("↗ Open in browser"),
+        "and back"
+    );
+    press(&mut m, "k");
+    assert_eq!(
+        focused_button(&m).as_deref(),
+        Some("▶ Run a workflow"),
+        "j and k move too"
+    );
+}
+
+#[test]
+fn enter_runs_the_focused_button() {
+    let mut m = on_workflows();
+    ctrl(&mut m, 'l');
+    assert_eq!(enter(&mut m), rerun_on("ground-control"));
+    tab(&mut m);
+    assert_eq!(enter(&mut m), vec![], "running a workflow asks first");
+    assert!(m.form_open());
+}
+
+#[test]
+fn a_buttons_own_key_runs_it_without_focus() {
+    let mut m = on_workflows();
+    assert_eq!(m.focus(), Panel::Feed);
+    assert_eq!(press(&mut m, "gar"), rerun_on("ground-control"));
+}
+
+#[test]
+fn a_tab_without_buttons_keeps_focus_in_its_middle() {
+    let mut m = in_ground_control();
+    press(&mut m, "gl");
+    assert_eq!(tab_name(&m).as_deref(), Some("linear.issues"));
+    assert_eq!(
+        ctrl(&mut m, 'l'),
+        vec![Effect::FocusPane(Direction::Right)],
+        "Linear declares no actions, so it has no buttons"
+    );
+    assert_eq!(m.focus(), Panel::Feed);
+}
+
+#[test]
+fn on_a_narrow_screen_focused_buttons_fill_it() {
+    let mut m = on_workflows();
+    update(
+        &mut m,
+        Msg::Resize {
+            width: 80,
+            height: 24,
+        },
+    );
+    let shown = |m: &Model| format!("{:?}", render(m, 80, 24).buffer());
+    assert!(!shown(&m).contains("Re-run CI"), "no room beside the table");
+    ctrl(&mut m, 'l');
+    assert_eq!(m.focus(), Panel::Buttons);
+    let screen = shown(&m);
+    assert!(screen.contains("Re-run CI") && !screen.contains("nothing here"));
+    ctrl(&mut m, 'h');
+    assert!(
+        shown(&m).contains("nothing here"),
+        "the main region is back"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn github_tab_with_its_buttons_120x36() {
+    let mut m = on_workflows();
+    with_tables(&mut m).await;
+    insta::assert_snapshot!("github_buttons_120x36", render(&m, 120, 36));
+    ctrl(&mut m, 'l');
+    tab(&mut m);
+    insta::assert_snapshot!("github_buttons_focused_120x36", render(&m, 120, 36));
+}
+
 #[test]
 fn rooms_without_a_project_have_no_tabs() {
     let mut m = lobby(120, 36);

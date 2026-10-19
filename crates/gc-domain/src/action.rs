@@ -30,6 +30,24 @@ pub struct ActionSpec {
     /// What it asks before it runs, if anything; the app shows the form
     /// and sends the answers in the [`Context`].
     pub form: Option<FormSpec>,
+    /// Whether it is the connector's main action, the one its buttons
+    /// put first in line. A connector has one at most.
+    pub primary: bool,
+    /// What its button shows beside its label, if anything.
+    pub icon: Option<Icon>,
+}
+
+/// What an action's button shows beside its label: a meaning, not a
+/// glyph. The app draws each in the icon set the terminal can show, so
+/// a connector never picks a character.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Icon {
+    /// Doing something again, such as re-running CI.
+    Rerun,
+    /// Starting something, such as a workflow.
+    Run,
+    /// Opening a page in the browser.
+    Browser,
 }
 
 /// What an action needs before it can run.

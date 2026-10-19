@@ -93,7 +93,7 @@ use std::future::Future;
 use std::str::FromStr;
 use std::time::Duration;
 
-use gc_domain::action::{ActionSpec, Capabilities, Context, Scope};
+use gc_domain::action::{ActionSpec, Capabilities, Context, Icon, Scope};
 use gc_domain::card::{CardSpec, Source as CardSource, View};
 use gc_domain::channel::{Channel, Policy};
 use gc_domain::command::Command;
@@ -284,6 +284,8 @@ pub struct Spec {
     command: Option<String>,
     keys: Option<String>,
     form: Option<FormSpec>,
+    primary: bool,
+    icon: Option<Icon>,
 }
 
 impl Spec {
@@ -295,7 +297,23 @@ impl Spec {
             command: None,
             keys: None,
             form: None,
+            primary: false,
+            icon: None,
         }
+    }
+
+    /// The connector's main action, first in line among its buttons.
+    /// Mark one at most.
+    pub fn primary(mut self) -> Self {
+        self.primary = true;
+        self
+    }
+
+    /// Its button shows `icon` beside its label, drawn in the terminal's
+    /// icon set.
+    pub fn icon(mut self, icon: Icon) -> Self {
+        self.icon = Some(icon);
+        self
     }
 
     /// Asks `fields` first, in the app's form; the answers come in the
@@ -545,6 +563,8 @@ pub fn describe<C: Connector>(connector: &C) -> Plug {
                 command,
                 keys,
                 form,
+                primary,
+                icon,
             } = action.spec();
             ActionSpec {
                 id: ActionId::new(format!("{name}.{action}")),
@@ -553,6 +573,8 @@ pub fn describe<C: Connector>(connector: &C) -> Plug {
                 command,
                 keys,
                 form,
+                primary,
+                icon,
             }
         })
         .collect();

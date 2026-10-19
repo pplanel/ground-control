@@ -65,11 +65,15 @@ pub enum Intent {
     Metrics,
     /// Answer the oldest question a connector asked.
     Answer,
+    /// Focus the next button, when buttons have focus.
+    NextButton,
+    /// Focus the previous button, when buttons have focus.
+    PreviousButton,
 }
 
 impl Intent {
     /// Every intent, in the order help lists them.
-    pub const ALL: [Self; 25] = [
+    pub const ALL: [Self; 27] = [
         Self::Down,
         Self::Up,
         Self::Top,
@@ -95,6 +99,8 @@ impl Intent {
         Self::Switch,
         Self::Metrics,
         Self::Answer,
+        Self::NextButton,
+        Self::PreviousButton,
     ];
 
     /// Its action's name, `core.` and what it does.
@@ -132,6 +138,8 @@ impl Intent {
             Self::Switch => "switch",
             Self::Metrics => "metrics",
             Self::Answer => "answer",
+            Self::NextButton => "button.next",
+            Self::PreviousButton => "button.previous",
         };
         ActionId::new(format!("core.{name}"))
     }

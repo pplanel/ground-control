@@ -63,6 +63,12 @@ pub struct Icons {
     pub pi: &'static str,
     /// Any other agent.
     pub agent: &'static str,
+    /// An action that does something again, such as re-running CI.
+    pub rerun: &'static str,
+    /// An action that starts something, such as a workflow.
+    pub run: &'static str,
+    /// An action that opens a page in the browser.
+    pub browser: &'static str,
 }
 
 impl Icons {
@@ -97,6 +103,9 @@ impl Icons {
             gemini: nerd!("md-star_four_points"),
             pi: nerd!("md-pi"),
             agent: nerd!("md-robot"),
+            rerun: nerd!("md-replay"),
+            run: nerd!("oct-play"),
+            browser: nerd!("oct-link_external"),
         }
     }
 
@@ -129,6 +138,9 @@ impl Icons {
             gemini: "✦",
             pi: "π",
             agent: "◆",
+            rerun: "↻",
+            run: "▶",
+            browser: "↗",
         }
     }
 }
@@ -142,6 +154,16 @@ impl Icons {
             Some(Provider::Gemini) => self.gemini,
             Some(Provider::Pi) => self.pi,
             Some(Provider::Agy) | None => self.agent,
+        }
+    }
+
+    /// The glyph for an action's `icon`.
+    pub fn action(&self, icon: gc_domain::action::Icon) -> &'static str {
+        use gc_domain::action::Icon;
+        match icon {
+            Icon::Rerun => self.rerun,
+            Icon::Run => self.run,
+            Icon::Browser => self.browser,
         }
     }
 }

@@ -52,10 +52,11 @@ fn render_project(model: &Model, project: &ProjectId, frame: &mut Frame, area: R
 }
 
 /// The region of a room's page that has focus: its members are on the
-/// left.
+/// left, a connector's buttons on the right.
 fn focus(model: &Model) -> Region {
     match model.focus() {
         Panel::Navigator | Panel::Members => Region::Left,
         Panel::Feed => Region::Main,
+        Panel::Buttons => Region::Right,
     }
 }

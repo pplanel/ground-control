@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use crokey::KeyCombination;
 use gc_domain::World;
 use gc_domain::action::Capabilities;
-use gc_domain::id::{MemberId, MessageId, PageId, PermissionId, ProjectId};
+use gc_domain::id::{ActionId, MemberId, MessageId, PageId, PermissionId, ProjectId};
 use gc_domain::page::PageSpec;
 use gc_domain::plug::Plug;
 use gc_domain::room::Room;
@@ -93,6 +93,9 @@ pub struct Model {
     pub(crate) project_tab: ProjectTab,
     /// The selected row of the open page's first table.
     pub(crate) selected_row: Option<usize>,
+    /// The button with focus among the open page's, when they have
+    /// focus; `None` puts it on the primary one.
+    pub(crate) selected_button: Option<ActionId>,
     /// The command bar's input.
     pub(crate) bar: TextArea<'static>,
     /// A round of Tab completion under way in the bar.
@@ -144,6 +147,7 @@ impl Model {
             plugged: Vec::new(),
             project_tab: ProjectTab::default(),
             selected_row: None,
+            selected_button: None,
             bar: TextArea::default(),
             completion: None,
             pending: Vec::new(),
@@ -359,6 +363,12 @@ impl Model {
             // Members show on a project's Agents tab only.
             (Screen::Room(_), None | Some(ProjectTab::Agents)) => {
                 nav::Layout::new([Panel::Members, Panel::Feed])
+            }
+            // A connector's buttons take focus on the right of its tab.
+            (Screen::Room(_), Some(ProjectTab::Connector(_)))
+                if !crate::present::pages::buttons(self).is_empty() =>
+            {
+                nav::Layout::new([Panel::Feed, Panel::Buttons])
             }
             (Screen::Room(_), Some(_)) => nav::Layout::new([Panel::Feed]),
         }

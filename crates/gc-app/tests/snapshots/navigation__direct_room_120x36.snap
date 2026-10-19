@@ -1,6 +1,5 @@
 ---
 source: crates/gc-app/tests/navigation.rs
-assertion_line: 377
 expression: "render(&m, 120, 36)"
 ---
 "                                                                                                                        "
@@ -11,7 +10,7 @@ expression: "render(&m, 120, 36)"
 "    @pplanel                                                                               Actions ──────────────────── "
 "                                                                                           gar  re-run CI               "
 "                                                                                           gaR  run a workflow          "
-"                                                                                                                        "
+"                                                                                           gao  open in browser         "
 "                                                                                                                        "
 "                                                                                                                        "
 "                                                                                                                        "
