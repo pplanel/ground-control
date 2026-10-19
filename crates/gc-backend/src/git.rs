@@ -53,9 +53,12 @@ pub async fn read(path: &Path) -> Option<Reading> {
 }
 
 /// Runs `git` in `path` with `args`, returning what it prints when it
-/// succeeds.
+/// succeeds. Without optional locks: a `status` that refreshed the index
+/// would hold `index.lock`, and an agent committing at that moment would
+/// fail.
 async fn git(path: &Path, args: &[&str]) -> Option<String> {
     let output = tokio::process::Command::new("git")
+        .arg("--no-optional-locks")
         .arg("-C")
         .arg(path)
         .args(args)
