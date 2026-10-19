@@ -66,6 +66,13 @@ unicode-segmentation = "1"
 unicode-width = "0.2"
 # The version ratatui itself uses, so there is only one copy.
 unicode-truncate = "2"
+# Pictures in the terminal: kitty graphics, iTerm2 or sixel, else coloured
+# half-blocks. Without its defaults, which would link chafa, a C library.
+ratatui-image = { version = "11.1", default-features = false }
+# The decoders ratatui-image's own `image` has (PNG), and JPEG.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+# SVG logos, rasterized.
+resvg = "0.48"
 
 insta = "1.49"
 proptest = "1.12"

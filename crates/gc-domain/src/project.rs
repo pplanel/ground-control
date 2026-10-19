@@ -1,6 +1,7 @@
 //! Projects: the subjects of rooms.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use jiff::Timestamp;
 
@@ -27,6 +28,12 @@ pub struct Project {
     pub description: Option<String>,
     /// The last commits on its branch, newest first.
     pub commits: Vec<Commit>,
+    /// Its logo, if it has one, such as `logo.svg` in its working copy.
+    pub logo: Option<Logo>,
+    /// The logo file chosen for it, such as in its settings: it wins
+    /// over those found in its working copy. A relative path is from
+    /// the working copy. `None` to look for one.
+    pub logo_file: Option<PathBuf>,
 }
 
 impl Project {
@@ -49,7 +56,67 @@ impl Project {
             git: None,
             description: None,
             commits: Vec::new(),
+            logo: None,
+            logo_file: None,
         }
+    }
+}
+
+/// A picture, decoded: its size in pixels and its pixels, RGBA, row by
+/// row. Shared, so passing a project around doesn't copy it.
+///
+/// ```
+/// use gc_domain::project::Logo;
+///
+/// let red = Logo::new(1, 1, vec![255, 0, 0, 255]).expect("one pixel");
+/// assert_eq!((red.width(), red.height()), (1, 1));
+/// assert!(Logo::new(2, 2, vec![0; 4]).is_none(), "too few pixels");
+/// ```
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Logo(Arc<Pixels>);
+
+/// A logo's size and pixels, behind one pointer so a project stays small.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct Pixels {
+    width: u32,
+    height: u32,
+    rgba: Vec<u8>,
+}
+
+impl Logo {
+    /// A `width` by `height` picture of the pixels `rgba`, four bytes
+    /// each; `None` unless there are exactly that many.
+    pub fn new(width: u32, height: u32, rgba: Vec<u8>) -> Option<Self> {
+        let expected = u64::from(width) * u64::from(height) * 4;
+        (u64::try_from(rgba.len()).ok() == Some(expected) && expected > 0).then(|| {
+            Self(Arc::new(Pixels {
+                width,
+                height,
+                rgba,
+            }))
+        })
+    }
+
+    /// Its width in pixels.
+    pub fn width(&self) -> u32 {
+        self.0.width
+    }
+
+    /// Its height in pixels.
+    pub fn height(&self) -> u32 {
+        self.0.height
+    }
+
+    /// Its pixels, RGBA, row by row.
+    pub fn rgba(&self) -> &[u8] {
+        &self.0.rgba
+    }
+}
+
+/// Its size, not its pixels.
+impl std::fmt::Debug for Logo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Logo({}x{})", self.width(), self.height())
     }
 }
 

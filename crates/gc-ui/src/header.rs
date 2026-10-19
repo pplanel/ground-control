@@ -7,6 +7,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Widget;
 use unicode_width::UnicodeWidthStr;
 
+use crate::picture::Picture;
 use crate::theme::Theme;
 
 /// Between the header's parts.
@@ -17,6 +18,9 @@ const GAP: &str = "   ";
 pub struct ProjectHeader {
     /// The project's name.
     pub name: String,
+    /// Its logo, made to fit the header's row; without one, the
+    /// project's glyph stands in.
+    pub icon: Option<Picture>,
     /// Where its working copy is, as shown: `~/src/ground-control`.
     pub path: Option<String>,
     /// Its repository, `owner/name`.
@@ -35,7 +39,7 @@ pub struct ProjectHeader {
     pub needs_you: usize,
 }
 
-/// One line: a slot for the project's icon, its name, path, repository,
+/// One line: the project's logo (or glyph), its name, path, repository,
 /// branch with how it stands, its worktrees, and on the right what needs
 /// you. Where the line is short, the worktrees, the path and then the
 /// repository give way, in that order.
@@ -102,8 +106,24 @@ impl Widget for Header<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
         let theme = self.theme;
         let h = self.header;
+        // The logo is drawn over blanks kept for it.
+        let icon = h.icon.as_ref().map(|icon| {
+            let width = icon.size().width.min(area.width);
+            (
+                icon,
+                Rect {
+                    width,
+                    height: 1,
+                    ..area
+                },
+            )
+        });
+        let slot = match icon {
+            Some((_, at)) => Span::raw(" ".repeat(usize::from(at.width) + 1)),
+            None => Span::styled(format!("{} ", theme.icons.project), theme.primary),
+        };
         let mut left = vec![
-            Span::styled(format!("{} ", theme.icons.project), theme.primary),
+            slot,
             Span::styled(
                 h.name.clone(),
                 Style::new()
@@ -153,6 +173,9 @@ impl Widget for Header<'_> {
             left.extend(spans);
         }
         Line::from(left).render(area, buf);
+        if let Some((icon, at)) = icon {
+            icon.render(at, buf);
+        }
         let right_width = u16::try_from(width(&right)).unwrap_or(u16::MAX);
         if !right.is_empty() && right_width < area.width {
             let at = Rect {
@@ -183,6 +206,7 @@ mod tests {
     fn mesh() -> ProjectHeader {
         ProjectHeader {
             name: "claude-mesh".into(),
+            icon: None,
             path: Some("~/src/claude-mesh".into()),
             repository: Some("pplanel/claude-mesh".into()),
             branch: Some("main".into()),
@@ -221,5 +245,26 @@ mod tests {
             ..ProjectHeader::default()
         };
         assert_eq!(line(&header, 40), "◈ airshell");
+    }
+
+    #[test]
+    fn a_logo_takes_the_glyphs_place() {
+        let red = gc_domain::project::Logo::new(1, 1, vec![255, 0, 0, 255]).expect("a pixel");
+        let icon = crate::picture::Graphics::default()
+            .picture(&red, ratatui::layout::Size::new(2, 1))
+            .expect("a picture");
+        let header = ProjectHeader {
+            name: "airshell".into(),
+            icon: Some(icon),
+            ..ProjectHeader::default()
+        };
+        let theme = Theme::default();
+        let mut buf = Buffer::empty(Rect::new(0, 0, 20, 1));
+        Header::new(&header, &theme).render(buf.area, &mut buf);
+        assert_eq!(buf[(0, 0)].fg, ratatui::style::Color::Rgb(255, 0, 0));
+        assert_eq!(buf[(1, 0)].fg, ratatui::style::Color::Rgb(255, 0, 0));
+        let text = line(&header, 20);
+        assert!(!text.contains('◈'), "{text}");
+        assert_eq!(text.chars().skip(2).collect::<String>(), " airshell");
     }
 }

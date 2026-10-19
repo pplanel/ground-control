@@ -54,9 +54,15 @@ use gc_backend::permissions::{self, AgentPermissions};
 use gc_ui::Theme;
 use gc_ui::icons::Icons;
 use gc_ui::motion::Motion;
+use gc_ui::picture::Graphics;
 use jiff::Timestamp;
 use ratatui::DefaultTerminal;
-use ratatui::crossterm::event::{Event, EventStream, KeyEventKind};
+use ratatui::crossterm::event::{
+    DisableFocusChange, EnableFocusChange, Event, EventStream, KeyEventKind,
+};
+use ratatui::crossterm::execute;
+use ratatui_image::FontSize;
+use ratatui_image::picker::{Picker, ProtocolType};
 use tokio::sync::mpsc;
 use tokio::time::{Instant, MissedTickBehavior};
 use tracing_subscriber::EnvFilter;
@@ -472,6 +478,10 @@ enum Sub {
     },
     /// List the held programs.
     Terms,
+    /// Ask the terminal how it draws pictures and say so on standard
+    /// error, for the app to run while it starts.
+    #[command(hide = true)]
+    Graphics,
     /// End a held program.
     Kill {
         /// The holder's name.
@@ -612,6 +622,10 @@ async fn main() -> Result<()> {
         }
         Some(Sub::Attach { name }) => return term::attach(name).await,
         Some(Sub::Terms) => return term::list().await,
+        Some(Sub::Graphics) => {
+            ask_graphics();
+            return Ok(());
+        }
         Some(Sub::Kill { name }) => return term::kill(name).await,
         None => {}
     }
@@ -622,11 +636,89 @@ async fn main() -> Result<()> {
         ..Theme::default()
     };
     let mut terminal = ratatui::init();
+    let graphics = graphics(&theme);
+    // Focus coming back says when a tmux pane shows again, and pictures
+    // it missed while out of sight must be sent again.
+    let _ = execute!(std::io::stdout(), EnableFocusChange);
     let motion = Motion::new(!args.reduced_motion);
-    let result = run(&mut terminal, theme, &args, motion).await;
+    let result = run(&mut terminal, theme, graphics, &args, motion).await;
     tracing::info!(ok = result.is_ok(), "leaving");
+    let _ = execute!(std::io::stdout(), DisableFocusChange);
     ratatui::restore();
     result
+}
+
+/// How this terminal draws pictures, asked of it: kitty's graphics,
+/// iTerm2's or sixel, through tmux too, else half blocks.
+///
+/// The answer arrives on the terminal's input, so it is asked before the
+/// event loop reads it, and by a process of its own: a terminal that never
+/// answers leaves the asker reading its input, and that reader would take
+/// keys from the app if it were a thread of it. The process takes it away
+/// as it ends.
+fn graphics(theme: &Theme) -> Graphics {
+    let asked = std::env::current_exe().and_then(|binary| {
+        std::process::Command::new(binary)
+            .arg("graphics")
+            .stderr(std::process::Stdio::piped())
+            .output()
+    });
+    let answer = asked
+        .ok()
+        .and_then(|out| String::from_utf8(out.stderr).ok())
+        .and_then(|text| picker(&text));
+    match answer {
+        Some(picker) => {
+            tracing::info!(
+                protocol = ?picker.protocol_type(),
+                cell = ?picker.font_size(),
+                tmux = picker.tmux_detected(),
+                "graphics"
+            );
+            Graphics::new(picker, theme.background)
+        }
+        None => {
+            tracing::warn!("graphics: no answer, half blocks");
+            Graphics::default().on(theme.background)
+        }
+    }
+}
+
+/// `ground-control graphics`: asks the terminal, and says what it
+/// answered on standard error as the protocol and a cell's size in
+/// pixels, such as `kitty 10 21`.
+fn ask_graphics() {
+    let Ok(picker) = Picker::from_query_stdio() else {
+        return;
+    };
+    let protocol = match picker.protocol_type() {
+        ProtocolType::Halfblocks => "halfblocks",
+        ProtocolType::Sixel => "sixel",
+        ProtocolType::Kitty => "kitty",
+        ProtocolType::Iterm2 => "iterm2",
+    };
+    let FontSize { width, height } = picker.font_size();
+    eprintln!("{protocol} {width} {height}");
+}
+
+/// The picker for what `ground-control graphics` said, `kitty 10 21`.
+fn picker(said: &str) -> Option<Picker> {
+    let mut words = said.split_whitespace();
+    let protocol = match words.next()? {
+        "halfblocks" => ProtocolType::Halfblocks,
+        "sixel" => ProtocolType::Sixel,
+        "kitty" => ProtocolType::Kitty,
+        "iterm2" => ProtocolType::Iterm2,
+        _ => return None,
+    };
+    let width = words.next()?.parse().ok()?;
+    let height = words.next()?.parse().ok()?;
+    // The one way to make a picker from what another process found; it
+    // also finds whether this is tmux, as the asker did.
+    #[allow(deprecated)]
+    let mut picker = Picker::from_fontsize(FontSize::new(width, height));
+    picker.set_protocol_type(protocol);
+    Some(picker)
 }
 
 /// Draws, waits for the next key, backend event or clock tick, updates,
@@ -638,16 +730,21 @@ async fn main() -> Result<()> {
 async fn run(
     terminal: &mut DefaultTerminal,
     theme: Theme,
+    graphics: Graphics,
     args: &Args,
     mut motion: Motion,
 ) -> Result<()> {
     let now = Timestamp::now();
+    // Pictures sent once are sent again when focus comes back, on a
+    // screen drawn anew.
+    let resend = graphics.sends_once();
     let mut model = Model::new(
         theme.clone(),
         env!("CARGO_PKG_VERSION"),
         fixtures::me(),
         now,
-    );
+    )
+    .with_graphics(graphics);
     if let Some(home) = std::env::var_os("HOME") {
         model = model.with_home(home);
     }
@@ -798,6 +895,10 @@ async fn run(
                 match event? {
                     Event::Key(key) if key.kind == KeyEventKind::Press => vec![Msg::Key(key)],
                     Event::Resize(width, height) => vec![Msg::Resize { width, height }],
+                    Event::FocusGained if resend => {
+                        terminal.clear()?;
+                        vec![Msg::FocusGained]
+                    }
                     _ => continue,
                 }
             }
@@ -906,7 +1007,20 @@ fn tmux_window_zoomed(pane: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::project_lines;
+    use super::{picker, project_lines};
+    use ratatui_image::picker::ProtocolType;
+
+    #[test]
+    fn what_the_terminal_answered_makes_a_picker() {
+        let kitty = picker("kitty 10 21\n").expect("a picker");
+        assert_eq!(kitty.protocol_type(), ProtocolType::Kitty);
+        assert_eq!(
+            (kitty.font_size().width, kitty.font_size().height),
+            (10, 21)
+        );
+        assert!(picker("").is_none(), "no answer");
+        assert!(picker("vt100 1 2").is_none());
+    }
 
     #[test]
     fn a_projects_file_is_a_name_a_line() {

@@ -24,9 +24,14 @@ const NAMES: &[&str] = &["README.md", "readme.md", "Readme.md", "README"];
 /// The first paragraph of the README in the directory `dir`, if it has
 /// one that says something.
 pub async fn read(dir: &Path) -> Option<String> {
+    excerpt(&text(dir).await?)
+}
+
+/// The whole README in the directory `dir`, if it has one.
+pub(crate) async fn text(dir: &Path) -> Option<String> {
     for name in NAMES {
         if let Ok(text) = tokio::fs::read_to_string(dir.join(name)).await {
-            return excerpt(&text);
+            return Some(text);
         }
     }
     None

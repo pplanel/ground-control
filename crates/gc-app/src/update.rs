@@ -43,6 +43,10 @@ pub enum Msg {
     Now(Timestamp),
     /// The last frame took this long to draw, for `/metrics`.
     Drawn(std::time::Duration),
+    /// The terminal has focus again, such as when its tmux pane shows
+    /// again: pictures it may have missed while out of sight are made
+    /// again, to be sent again as the screen is drawn anew.
+    FocusGained,
 }
 
 /// Work for the runtime, returned by [`update`] instead of done inside it.
@@ -153,7 +157,14 @@ fn step_model(model: &mut Model, msg: Msg) -> Vec<Effect> {
                 model.asking = None;
                 model.status = None;
             }
+            let projects = matches!(
+                event,
+                DomainEvent::ProjectUpserted { .. } | DomainEvent::Snapshot(_)
+            );
             model.world.apply(event);
+            if projects {
+                model.pictures.sync(&model.world);
+            }
             // What arrives in the open room is seen as it arrives.
             if let (Some(message), Screen::Room(room)) = (arrived, &model.screen)
                 && room.matches(&message)
@@ -182,6 +193,10 @@ fn step_model(model: &mut Model, msg: Msg) -> Vec<Effect> {
         }
         Msg::Now(now) => {
             model.now = now;
+            vec![]
+        }
+        Msg::FocusGained => {
+            model.pictures.remake();
             vec![]
         }
     }

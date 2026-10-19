@@ -1,20 +1,22 @@
-//! The GROUND/CONTROL wordmark.
+//! Wordmarks: GROUND/CONTROL, and a project's name when it has no logo.
 //!
 //! [`Logo`] draws the compact form: two rows of diagonals, the version, the
 //! word GROUND in half-block letters on a pink-to-purple gradient, CONTROL
 //! letter-spaced under it on the same gradient (so each letter takes its
 //! column's color), and a closing row of diagonals. [`small`] is the
-//! one-line form for tight spaces.
+//! one-line form for tight spaces. [`Wordmark`] draws any name in the same
+//! letters, on a gradient of its own.
 //!
 //! Letters follow the grammar of Crush's letterforms: three rows built as a
 //! left column, a middle column repeated `m` times and a right column. With
 //! `m = 2` each letter is four columns wide and GROUND fills 29 columns.
+//! Each is drawn as five rows of pixels, two to a row of half blocks.
 
-use std::iter::{once, repeat_n};
+use std::iter::repeat_n;
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Rect, Size};
-use ratatui::style::Style;
+use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Widget};
 use unicode_width::UnicodeWidthStr;
@@ -65,52 +67,122 @@ impl Widget for &Logo {
     }
 }
 
-/// One column of a letter: top, middle and bottom cells.
-type Column = [char; 3];
-
-/// The three rows of `letter`, `m + 2` columns wide.
-fn glyph(letter: char, m: usize) -> [String; 3] {
-    let mid = |c: Column, n: usize| repeat_n(c, n);
-    let columns: Vec<Column> = match letter {
-        'D' => once(['█', '█', '▀'])
-            .chain(mid(['▀', ' ', '▀'], m))
-            .chain(once(['▄', '█', ' ']))
-            .collect(),
-        'G' => once(['▄', '█', ' '])
-            .chain(mid(['▀', ' ', '▀'], m.saturating_sub(1)))
-            .chain([['▀', '▀', '▀'], ['▀', '█', '▀']])
-            .collect(),
-        'N' => once(['█', '█', '▀'])
-            .chain(mid(['▀', ' ', ' '], m))
-            .chain(once(['▄', '█', '▀']))
-            .collect(),
-        'O' => once(['▄', '█', ' '])
-            .chain(mid(['▀', ' ', '▀'], m))
-            .chain(once(['▄', '█', ' ']))
-            .collect(),
-        'R' => once(['█', '█', '▀'])
-            .chain(mid(['▀', '▀', ' '], m))
-            .chain(once(['▄', '▄', '▀']))
-            .collect(),
-        'U' => once(['█', '█', ' '])
-            .chain(mid([' ', ' ', '▀'], m))
-            .chain(once(['█', '█', ' ']))
-            .collect(),
-        other => panic!("no letterform for {other:?}"),
-    };
-    [0, 1, 2].map(|row| columns.iter().map(|c| c[row]).collect())
+/// A letterform: five rows of pixels (`#` lit), and the column that is
+/// repeated to widen it, if it widens. Letters are written four columns
+/// wide, as they are at `m = 2`, or three when their middle is one
+/// column repeated.
+struct Form {
+    rows: [&'static str; 5],
+    stretch: Option<usize>,
 }
 
-/// `word` in half-block letters, one space apart.
-fn word_rows(word: &str) -> [String; 3] {
-    let glyphs: Vec<[String; 3]> = word.chars().map(|c| glyph(c, M)).collect();
-    [0, 1, 2].map(|row| {
+/// A letterform that widens with `m`, repeating its second column.
+const fn wide(rows: [&'static str; 5]) -> Form {
+    Form {
+        rows,
+        stretch: Some(1),
+    }
+}
+
+/// A letterform as wide as it is drawn, whatever `m`.
+const fn fixed(rows: [&'static str; 5]) -> Form {
+    Form {
+        rows,
+        stretch: None,
+    }
+}
+
+/// The letterform of `c`, upper case for a letter: letters, digits,
+/// space, `-`, `_` and `.` have one.
+fn form(c: char) -> Option<Form> {
+    let form = match c.to_ascii_uppercase() {
+        'A' => wide([".##.", "#..#", "####", "#..#", "#..#"]),
+        'B' => wide(["###.", "#..#", "###.", "#..#", "###."]),
+        'C' => wide([".###", "#...", "#...", "#...", ".###"]),
+        'D' => wide(["###.", "#..#", "#..#", "#..#", "###."]),
+        'E' => wide(["####", "#...", "###.", "#...", "####"]),
+        'F' => wide(["####", "#...", "###.", "#...", "#..."]),
+        'G' => wide([".###", "#...", "#.##", "#..#", ".###"]),
+        'H' => wide(["#..#", "#..#", "####", "#..#", "#..#"]),
+        'I' => wide(["###", ".#.", ".#.", ".#.", "###"]),
+        'J' => wide(["...#", "...#", "...#", "#..#", ".##."]),
+        'K' => wide(["#..#", "#.#.", "##..", "#.#.", "#..#"]),
+        'L' => wide(["#...", "#...", "#...", "#...", "####"]),
+        'M' => fixed(["#...#", "##.##", "#.#.#", "#...#", "#...#"]),
+        'N' => wide(["###.", "#..#", "#..#", "#..#", "#..#"]),
+        'O' => wide([".##.", "#..#", "#..#", "#..#", ".##."]),
+        'P' => wide(["###.", "#..#", "###.", "#...", "#..."]),
+        'Q' => wide([".##.", "#..#", "#..#", "#.#.", ".#.#"]),
+        'R' => wide(["###.", "#..#", "###.", "#..#", "#..#"]),
+        'S' => wide([".###", "#...", ".##.", "...#", "###."]),
+        'T' => wide(["###", ".#.", ".#.", ".#.", ".#."]),
+        'U' => wide(["#..#", "#..#", "#..#", "#..#", ".##."]),
+        'V' => wide(["#.#", "#.#", "#.#", ".#.", ".#."]),
+        'W' => fixed(["#...#", "#...#", "#.#.#", "##.##", "#...#"]),
+        'X' => wide(["#..#", "#..#", ".##.", "#..#", "#..#"]),
+        'Y' => wide(["#.#", "#.#", ".#.", ".#.", ".#."]),
+        'Z' => wide(["####", "...#", ".##.", "#...", "####"]),
+        '0' => wide(["####", "#..#", "#..#", "#..#", "####"]),
+        '1' => wide(["##.", ".#.", ".#.", ".#.", "###"]),
+        '2' => wide(["###.", "...#", ".##.", "#...", "####"]),
+        '3' => wide(["###.", "...#", ".##.", "...#", "###."]),
+        '4' => wide(["#..#", "#..#", "####", "...#", "...#"]),
+        '5' => wide(["####", "#...", "###.", "...#", "###."]),
+        '6' => wide([".##.", "#...", "###.", "#..#", ".##."]),
+        '7' => wide(["####", "...#", "..#.", ".#..", ".#.."]),
+        '8' => wide([".##.", "#..#", ".##.", "#..#", ".##."]),
+        '9' => wide([".##.", "#..#", ".###", "...#", ".##."]),
+        '-' => fixed(["...", "...", "###", "...", "..."]),
+        '_' => fixed(["...", "...", "...", "...", "###"]),
+        '.' => fixed([".", ".", ".", ".", "#"]),
+        ' ' => fixed(["..", "..", "..", "..", ".."]),
+        _ => return None,
+    };
+    Some(form)
+}
+
+/// The three rows of `letter` in half blocks, `m + 2` columns wide for
+/// a letter that widens; `None` without a letterform.
+fn glyph(letter: char, m: usize) -> Option<[String; 3]> {
+    let form = form(letter)?;
+    let pixels: Vec<Vec<bool>> = form
+        .rows
+        .iter()
+        .map(|row| row.chars().map(|c| c == '#').collect())
+        .collect();
+    let width = pixels[0].len();
+    let columns: Vec<usize> = match form.stretch {
+        Some(at) => (0..at)
+            .chain(repeat_n(at, (m + 2).saturating_sub(width - 1)))
+            .chain(at + 1..width)
+            .collect(),
+        None => (0..width).collect(),
+    };
+    let lit = |y: usize, x: usize| pixels.get(y).is_some_and(|row| row[x]);
+    Some([0, 1, 2].map(|row| {
+        columns
+            .iter()
+            .map(|&x| match (lit(2 * row, x), lit(2 * row + 1, x)) {
+                (true, true) => '█',
+                (true, false) => '▀',
+                (false, true) => '▄',
+                (false, false) => ' ',
+            })
+            .collect()
+    }))
+}
+
+/// `word` in half-block letters, one space apart; `None` if a character
+/// has no letterform.
+fn word_rows(word: &str) -> Option<[String; 3]> {
+    let glyphs: Vec<[String; 3]> = word.chars().map(|c| glyph(c, M)).collect::<Option<_>>()?;
+    Some([0, 1, 2].map(|row| {
         glyphs
             .iter()
             .map(|g| g[row].as_str())
             .collect::<Vec<_>>()
             .join(" ")
-    })
+    }))
 }
 
 /// `text` letter-spaced as widely as fits in `width`, centered.
@@ -124,7 +196,7 @@ fn letter_spaced(text: &str, width: usize) -> String {
 }
 
 fn compact(theme: &Theme, version: &str) -> Vec<Line<'static>> {
-    let mut rows: Vec<String> = word_rows(WORD).into();
+    let mut rows: Vec<String> = word_rows(WORD).expect("GROUND has letterforms").into();
     let width = rows[0].width();
     rows.push(letter_spaced(SUBTITLE, width));
 
@@ -147,6 +219,56 @@ fn compact(theme: &Theme, version: &str) -> Vec<Line<'static>> {
     );
     lines.push(field());
     lines
+}
+
+/// A name in half-block letters on a gradient, three rows tall: a
+/// project's wordmark when it has no logo.
+///
+/// ```
+/// use gc_ui::logo::Wordmark;
+/// use ratatui::style::Color;
+///
+/// let colors = (Color::Rgb(0xFF, 0x60, 0xFF), Color::Rgb(0x6B, 0x50, 0xFF));
+/// let mark = Wordmark::new("gc", colors).expect("letters");
+/// assert_eq!((mark.size().width, mark.size().height), (9, 3));
+/// assert!(Wordmark::new("café", colors).is_none(), "no letterform for é");
+/// ```
+#[derive(Debug, Clone, PartialEq)]
+pub struct Wordmark {
+    lines: Vec<Line<'static>>,
+}
+
+impl Wordmark {
+    /// `name` in capitals, colored from `from` to `to` across; `None`
+    /// when a character of it has no letterform (letters, digits, space,
+    /// `-`, `_` and `.` have one) or it is empty.
+    pub fn new(name: &str, (from, to): (Color, Color)) -> Option<Self> {
+        if name.is_empty() {
+            return None;
+        }
+        let rows = word_rows(name)?;
+        Some(Self {
+            lines: rows
+                .iter()
+                .map(|r| Line::from(gradient::spans(r, from, to)))
+                .collect(),
+        })
+    }
+
+    /// The area it needs.
+    pub fn size(&self) -> Size {
+        let width = self.lines.iter().map(Line::width).max().unwrap_or(0);
+        Size::new(
+            u16::try_from(width).unwrap_or(u16::MAX),
+            u16::try_from(self.lines.len()).unwrap_or(u16::MAX),
+        )
+    }
+}
+
+impl Widget for &Wordmark {
+    fn render(self, area: Rect, buf: &mut Buffer) {
+        Paragraph::new(self.lines.clone()).render(area, buf);
+    }
 }
 
 /// The one-line wordmark, "Ground Control" then diagonals to `width`.
@@ -200,6 +322,24 @@ mod tests {
                 "╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱",
             ]
         );
+    }
+
+    fn rows(word: &str) -> Vec<String> {
+        word_rows(word).expect("letters").into()
+    }
+
+    #[test]
+    fn any_name_is_spelled_in_the_same_letters() {
+        assert_eq!(
+            rows("air-shell 2"),
+            [
+                "▄▀▀▄ ▀██▀ █▀▀▄     ▄▀▀▀ █  █ █▀▀▀ █    █       ▀▀▀▄",
+                "█▀▀█  ██  █▀▀▄ ▀▀▀  ▀▀▄ █▀▀█ █▀▀  █    █       ▄▀▀ ",
+                "▀  ▀ ▀▀▀▀ ▀  ▀     ▀▀▀  ▀  ▀ ▀▀▀▀ ▀▀▀▀ ▀▀▀▀    ▀▀▀▀",
+            ]
+        );
+        assert_eq!(rows("mw"), ["█▄ ▄█ █   █", "█ ▀ █ █▄▀▄█", "▀   ▀ ▀   ▀"]);
+        assert!(word_rows("née").is_none());
     }
 
     #[test]

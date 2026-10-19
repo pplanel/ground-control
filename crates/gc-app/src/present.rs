@@ -630,15 +630,17 @@ pub(crate) fn table(model: &Model) -> Option<(&[String], &[Row])> {
         })
 }
 
-/// `project`'s header: its name, working copy, repository and branch,
-/// and how many of its requests wait for you. Paths under `home` show
-/// from `~`.
-pub(crate) fn header(world: &World, project: &ProjectId, home: Option<&Path>) -> ProjectHeader {
+/// `project`'s header: its logo, name, working copy, repository and
+/// branch, and how many of its requests wait for you. Paths under your
+/// home show from `~`.
+pub(crate) fn header(model: &Model, project: &ProjectId) -> ProjectHeader {
+    let (world, home) = (&model.world, model.home.as_deref());
     let known = world.project(project);
     let git = known.and_then(|p| p.git).unwrap_or_default();
     let upstream = git.upstream.unwrap_or_default();
     ProjectHeader {
         name: project.to_string(),
+        icon: model.pictures.icon(project).cloned(),
         path: known
             .and_then(|p| p.path.as_deref())
             .map(|p| shown_path(p, home)),

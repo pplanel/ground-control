@@ -1,7 +1,7 @@
 //! What Ground Control knows by itself, outside the demo: this machine,
 //! you, and the projects you listed, with their working copies as git
-//! sees them and what their READMEs say they are, read again every so
-//! often; and what you write, posted as
+//! sees them, what their READMEs say they are and their logos, read
+//! again every so often; and what you write, posted as
 //! you wrote it, with nobody pretending to answer.
 //!
 //! ```
@@ -47,6 +47,7 @@ use gc_domain::world::World;
 use jiff::Timestamp;
 
 use crate::connector::{Chat, Connector, Emit, NoActions, NoPages, NoSignals, Outbox};
+use crate::logo::Logos;
 use crate::{git, readme};
 
 /// Tells where something real carries the chat, and the echo stays out.
@@ -121,8 +122,8 @@ impl Local {
         }
     }
 
-    /// The same, reading each project's working copy (at its path) and
-    /// README when plugged and again `every` so often, reporting the
+    /// The same, reading each project's working copy (at its path),
+    /// README and logo when plugged and again `every` so often, reporting the
     /// project when what they say changes.
     pub fn watching_git(mut self, every: Duration) -> Self {
         self.git_every = Some(every);
@@ -173,9 +174,11 @@ impl Connector for Local {
     }
 }
 
-/// Reads each of `projects`' working copies and READMEs now and `every`
-/// so often after, reporting a project whenever what they say changes.
+/// Reads each of `projects`' working copies, READMEs and logos now and
+/// `every` so often after, reporting a project whenever what they say
+/// changes.
 async fn watch_git(mut projects: Vec<Project>, every: Duration, out: Outbox) {
+    let mut logos = Logos::default();
     let mut ticks = tokio::time::interval(every);
     ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
@@ -193,6 +196,7 @@ async fn watch_git(mut projects: Vec<Project>, every: Duration, out: Outbox) {
                 repository: reading.repository.or_else(|| project.repository.clone()),
                 commits: reading.commits,
                 description: readme::read(&path).await,
+                logo: logos.read(&path, project.logo_file.as_deref()).await,
                 ..project.clone()
             };
             if read != *project {

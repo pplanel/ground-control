@@ -43,7 +43,7 @@ fn render_project(model: &Model, project: &ProjectId, frame: &mut Frame, area: R
         Constraint::Fill(1),
     ])
     .areas(inner);
-    let shown = present::header(&model.world, project, model.home.as_deref());
+    let shown = present::header(model, project);
     frame.render_widget(Header::new(&shown, theme), header);
     let (labels, current) = present::project_tabs(model);
     frame.render_widget(TabBar::new(&labels, current, theme), bar);

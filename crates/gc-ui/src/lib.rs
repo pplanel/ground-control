@@ -8,7 +8,9 @@
 //!
 //! The look follows Crush's charmtone theme. [`gradient`] blends colors in
 //! CIELAB the way lipgloss does, and [`logo`] draws the GROUND/CONTROL
-//! wordmark in the half-block letterforms Crush uses.
+//! wordmark, and any project's, in the half-block letterforms Crush uses.
+//! [`picture`] draws pictures, such as projects' logos, in the terminal's
+//! graphics or in half blocks.
 
 mod badges;
 pub mod buttons;
@@ -34,6 +36,7 @@ pub mod navigator;
 pub mod needs;
 pub mod overlay;
 pub mod pairs;
+pub mod picture;
 pub mod projects;
 pub mod prose;
 pub mod reader;

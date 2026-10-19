@@ -42,6 +42,7 @@ use gc_ui::intro::Intro;
 use gc_ui::items::{ItemList, ItemRow};
 use gc_ui::members::{MemberList, MemberRow};
 use gc_ui::pairs::{Pair, Pairs};
+use gc_ui::picture::Picture;
 use gc_ui::prose::{self, Prose};
 use gc_ui::section::Section;
 use gc_ui::state::{StatePanel, StateRow};
@@ -50,7 +51,7 @@ use gc_ui::tabs::TabBar;
 use gc_ui::verbatim::{self, Verbatim};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::Style;
+use ratatui::style::{Color, Style};
 use ratatui::text::Line;
 
 /// Below this width a left sidebar and the main region don't fit side by
@@ -244,13 +245,17 @@ pub(crate) enum Body {
         /// Whether the list has focus.
         focused: bool,
     },
-    /// A project in a few lines: its name, and what it says it is, in
-    /// markdown.
+    /// A project in a few lines: its logo or its name, and what it says
+    /// it is, in markdown.
     Intro {
         /// The project's name.
         name: String,
-        /// What it says it is.
+        /// What it says it is; empty when it doesn't say.
         text: String,
+        /// Its logo, if it has one.
+        logo: Option<Picture>,
+        /// The gradient its name is drawn on, from and to.
+        colors: (Color, Color),
     },
     /// Cards in a grid, such as a project's overview.
     Cards(Vec<Card>),
@@ -390,11 +395,29 @@ fn fit(body: &Body, width: u16, theme: &Theme) -> u16 {
     let rows = |n: usize| u16::try_from(n).unwrap_or(u16::MAX);
     match body {
         Body::Text(text) => rows(prose::lines(text, width, theme).len()),
-        Body::Intro { name, text } => Intro::new(name, text, theme).height(width),
+        Body::Intro { .. } => intro(body, theme).map_or(1, |i| i.height(width)),
         Body::Fields(values) => fields::height(values, width),
         Body::Verbatim { text, .. } => rows(verbatim::lines(text, width).len()),
         _ => 1,
     }
+}
+
+/// The widget an intro `body` is drawn with.
+fn intro<'a>(body: &'a Body, theme: &'a Theme) -> Option<Intro<'a>> {
+    let Body::Intro {
+        name,
+        text,
+        logo,
+        colors,
+    } = body
+    else {
+        return None;
+    };
+    Some(
+        Intro::new(name, text, theme)
+            .logo(logo.as_ref())
+            .colors(*colors),
+    )
 }
 
 /// Draws `body` into `area`.
@@ -427,7 +450,11 @@ fn draw(body: &Body, theme: &Theme, frame: &mut Frame, area: Rect) {
                 .focused(*focused),
             area,
         ),
-        Body::Intro { name, text } => frame.render_widget(Intro::new(name, text, theme), area),
+        Body::Intro { .. } => {
+            if let Some(intro) = intro(body, theme) {
+                frame.render_widget(intro, area);
+            }
+        }
         Body::Cards(cards) => frame.render_widget(CardGrid::new(cards, theme), area),
         Body::Feed {
             rows,

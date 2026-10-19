@@ -13,7 +13,8 @@
 //! own. [`mock`] provides the pretend connectors of the demo, one of
 //! which reports the fixtures it starts from; outside the demo, [`local`]
 //! reports this machine, you and your projects instead, with what their
-//! working copies ([`git`]) and READMEs ([`readme`]) say.
+//! working copies ([`git`]) and READMEs ([`readme`]) say, and their
+//! logos ([`logo`]).
 
 pub use gc_domain as domain;
 
@@ -23,6 +24,7 @@ pub mod git;
 pub mod github;
 pub mod hooks;
 pub mod local;
+pub mod logo;
 pub mod matrix;
 pub mod mock;
 pub mod permissions;

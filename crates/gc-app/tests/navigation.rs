@@ -1288,6 +1288,45 @@ async fn j_and_k_walk_a_tabs_rows() {
     assert!(screen.contains("tabs as connector tables"));
 }
 
+#[test]
+fn a_projects_logo_shows_in_its_header_and_beside_its_readme() {
+    use gc_backend::domain::project::Logo;
+    use ratatui::style::Color;
+
+    let mut m = in_ground_control();
+    let wordmark = "▄▀▀▀ █▀▀▄ ▄▀▀▄";
+    assert!(
+        screen(&m).contains(wordmark),
+        "no logo: the name's wordmark"
+    );
+    let id = ProjectId::new("ground-control");
+    let red = Logo::new(1, 1, vec![255, 0, 0, 255]).expect("a pixel");
+    let project = gc_backend::domain::project::Project {
+        logo: Some(red),
+        ..m.world().project(&id).cloned().expect("the project")
+    };
+    update(
+        &mut m,
+        Msg::Domain(DomainEvent::ProjectUpserted { project, at: now() }),
+    );
+    let backend = render(&m, 120, 36);
+    let buffer = backend.buffer();
+    let red = Some(Color::Rgb(255, 0, 0));
+    let fg = |x: u16, y: u16| Some(buffer[(x, y)].fg);
+    // The header's first two cells, inside the room's margin.
+    assert_eq!((fg(1, 1), fg(2, 1)), (red, red), "the header's icon");
+    assert_ne!(fg(3, 1), red);
+    // The overview, under the header and the tabs: 16 by 8 for a square.
+    assert_eq!((fg(1, 5), fg(16, 12)), (red, red), "the overview's logo");
+    assert_ne!(fg(17, 5), red);
+    let shown = screen(&m);
+    assert!(!shown.contains(wordmark), "the logo stands in for the name");
+    assert!(
+        shown.contains("A terminal command center"),
+        "beside the README"
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn each_tab_120x36() {
     let mut m = in_ground_control();

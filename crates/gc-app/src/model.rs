@@ -12,6 +12,7 @@ use gc_domain::room::Room;
 use gc_domain::signal::{SignalSpec, SubjectKind};
 use gc_ui::Theme;
 use gc_ui::logo::Logo;
+use gc_ui::picture::Graphics;
 use jiff::Timestamp;
 use ratatui::layout::Rect;
 use ratatui_textarea::TextArea;
@@ -21,6 +22,7 @@ use crate::form::OpenForm;
 use crate::inspector::Inspector;
 use crate::metrics::Metrics;
 use crate::nav::{self, Panel};
+use crate::pictures::Pictures;
 use crate::reader::Reading;
 use crate::registry::Registry;
 use crate::switcher::Switcher;
@@ -129,6 +131,8 @@ pub struct Model {
     pub(crate) started: Timestamp,
     /// Your home directory, which paths under it are shown from (`~`).
     pub(crate) home: Option<PathBuf>,
+    /// Projects' logos, made for the terminal.
+    pub(crate) pictures: Pictures,
 }
 
 impl Model {
@@ -170,7 +174,16 @@ impl Model {
             inspector: Inspector::default(),
             started: now,
             home: None,
+            pictures: Pictures::default(),
         }
+    }
+
+    /// The same, drawing pictures (projects' logos) with `graphics`, as
+    /// the terminal can; half blocks until then.
+    pub fn with_graphics(mut self, graphics: Graphics) -> Self {
+        self.pictures = Pictures::new(graphics);
+        self.pictures.sync(&self.world);
+        self
     }
 
     /// The same, showing paths under `home` from `~`.

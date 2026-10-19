@@ -12,6 +12,7 @@ use gc_domain::page;
 use gc_domain::room::Room;
 use gc_domain::signal::Subject;
 use gc_ui::buttons::Button;
+use gc_ui::gradient;
 use gc_ui::items::ItemRow;
 use gc_ui::state::{StateRow, StateValue};
 
@@ -55,21 +56,23 @@ fn inspected(model: &Model, mut page: Page) -> Page {
 }
 
 /// The project at a glance, the full width: what it is, in a few lines
-/// of its README beside its name, then its cards in a grid, those
-/// Ground Control and the plugged connectors suggest.
+/// of its README beside its logo (or its name, in its own colors), then
+/// its cards in a grid, those Ground Control and the plugged connectors
+/// suggest.
 fn overview(model: &Model, project: &ProjectId) -> Page {
     let context = PageContext::of(model, project);
-    let mut main = Vec::new();
-    if let Some(text) = model
+    let name = project.to_string();
+    let text = model
         .world
         .project(project)
         .and_then(|p| p.description.clone())
-    {
-        main.push(Block::new(Body::Intro {
-            name: project.to_string(),
-            text,
-        }));
-    }
+        .unwrap_or_default();
+    let mut main = vec![Block::new(Body::Intro {
+        colors: gradient::pair(&name),
+        logo: model.pictures.banner(project).cloned(),
+        name,
+        text,
+    })];
     let shown = cards::resolved(&model.plugged)
         .iter()
         .filter_map(|spec| cards::card(&context, spec))

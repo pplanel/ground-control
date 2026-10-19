@@ -2,7 +2,7 @@
 //! grapheme, blended in CIELAB.
 
 use palette::white_point::D65;
-use palette::{Clamp, IntoColor, Lab, Mix, Srgb};
+use palette::{Clamp, IntoColor, Lab, Mix, Okhsl, Srgb};
 use ratatui::style::{Color, Style};
 use ratatui::text::Span;
 use unicode_segmentation::UnicodeSegmentation;
@@ -46,6 +46,30 @@ pub fn spans(text: &str, from: Color, to: Color) -> Vec<Span<'static>> {
         .zip(blend(graphemes.len(), from, to))
         .map(|(g, c)| Span::styled(g.to_string(), Style::new().fg(c)))
         .collect()
+}
+
+/// Two colors to blend from and to, the same every time for `name` and
+/// most likely different for another: a project's own, for its
+/// wordmark. Bright and saturated, like the theme's pair, a sixth of the
+/// way round the hue circle apart.
+///
+/// ```
+/// use gc_ui::gradient::pair;
+///
+/// assert_eq!(pair("airshell"), pair("airshell"));
+/// assert_ne!(pair("airshell"), pair("claude-mesh"));
+/// ```
+pub fn pair(name: &str) -> (Color, Color) {
+    // FNV-1a: stable across runs and builds, unlike std's hasher.
+    let hash = name.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    });
+    let hue = (hash % 360) as f64;
+    let color = |hue: f64| {
+        let rgb: Srgb<f64> = Okhsl::new(hue, 0.95, 0.68).into_color();
+        to_color(rgb.clamp())
+    };
+    (color(hue), color(hue - 60.0))
 }
 
 /// CIELAB with the D65 white point in f64, as go-colorful computes it.
