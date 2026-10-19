@@ -14,6 +14,10 @@
 //! take (counts, names, relative times are decided here), and screens lay
 //! those widgets out in named regions. Nothing in `gc_ui` needs to know
 //! what a room or an agent is.
+//!
+//! [`runtime`] gathers what a project's agents are running (sessions,
+//! subagents, background work, processes, worktrees) from the model's
+//! world ([`Model::world`]), for a screen to come.
 
 mod complete;
 mod form;
@@ -29,6 +33,7 @@ mod present;
 mod reader;
 mod registry;
 mod room;
+pub mod runtime;
 mod switcher;
 mod update;
 mod view;
