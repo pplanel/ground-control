@@ -8,6 +8,7 @@ use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{List, ListDirection, ListItem, ListState, StatefulWidget, Widget};
 use unicode_width::UnicodeWidthStr;
 
+use crate::markdown::{self, Format};
 use crate::marker::Marker;
 use crate::text::{truncate, wrap_after};
 use crate::theme::Theme;
@@ -33,7 +34,8 @@ pub enum FeedLine {
     Chat {
         /// Who.
         author: Author,
-        /// What.
+        /// What, in markdown: drawn with its emphasis, code, lists and
+        /// tables rather than their marks.
         text: String,
     },
     /// Something happened around the project.
@@ -155,19 +157,26 @@ impl<'a> Feed<'a> {
             prefix.push(Span::styled(format!("{room:<room_column$} "), theme.text));
         }
         let indent = Line::from(prefix.clone()).width();
-        let (head, body, body_style) = self.parts(&row.line);
-        let lines = wrap_after(
-            Line::from(head.clone()).width(),
-            &body,
-            width.saturating_sub(indent),
-        );
+        let (head, body, body_style, format) = self.parts(&row.line);
+        let head_width = Line::from(head.clone()).width();
+        let room = width.saturating_sub(indent);
+        let lines: Vec<Line<'static>> = match format {
+            Format::Markdown => markdown::lines(&body, head_width, room, theme, body_style),
+            Format::Plain => None,
+        }
+        .unwrap_or_else(|| {
+            wrap_after(head_width, &body, room)
+                .into_iter()
+                .map(|line| Line::from(Span::styled(line, body_style)))
+                .collect()
+        });
 
         let mut first = prefix;
         first.extend(head);
-        first.push(Span::styled(
-            lines.first().cloned().unwrap_or_default(),
-            body_style,
-        ));
+        match lines.first() {
+            Some(line) => first.extend(line.spans.iter().cloned()),
+            None => first.push(Span::styled(String::new(), body_style)),
+        }
         // A row taller than the feed can't be drawn at all, and would blank
         // the feed when it scrolls into view: it shows what fits, and says
         // how much more there is.
@@ -182,10 +191,10 @@ impl<'a> Feed<'a> {
                 usize::MAX
             })
             .map(|line| {
-                Line::from(vec![
-                    Span::raw(" ".repeat(indent)),
-                    Span::styled(line.clone(), body_style),
-                ])
+                Line::from_iter(
+                    std::iter::once(Span::raw(" ".repeat(indent)))
+                        .chain(line.spans.iter().cloned()),
+                )
             })
             .chain(cut.then(|| {
                 Line::from(vec![
@@ -219,14 +228,16 @@ impl<'a> Feed<'a> {
         ))
     }
 
-    /// The styled lead of a row (author, marker) and its wrappable text.
-    fn parts(&self, line: &FeedLine) -> (Vec<Span<'static>>, String, Style) {
+    /// The styled lead of a row (author, marker), its wrappable text, the
+    /// text's style, and how the text reads: a chat message as markdown.
+    fn parts(&self, line: &FeedLine) -> (Vec<Span<'static>>, String, Style, Format) {
         let theme = self.theme;
         match line {
             FeedLine::Chat { author, text } => (
                 vec![author.span(theme), Span::raw(" ")],
                 text.clone(),
                 Style::new().fg(theme.text),
+                Format::Markdown,
             ),
             FeedLine::Typing { author, text } => (
                 vec![author.span(theme), Span::raw(" ")],
@@ -234,11 +245,13 @@ impl<'a> Feed<'a> {
                 Style::new()
                     .fg(theme.text_subtle)
                     .add_modifier(Modifier::ITALIC),
+                Format::Plain,
             ),
             FeedLine::Event { source, text } => (
                 vec![source.span(theme), Span::raw(" ")],
                 text.clone(),
                 Style::new().fg(theme.text_subtle),
+                Format::Plain,
             ),
             FeedLine::Permission {
                 author,
@@ -256,6 +269,7 @@ impl<'a> Feed<'a> {
                 ],
                 summary.clone(),
                 Style::new().fg(theme.text),
+                Format::Plain,
             ),
         }
     }
@@ -363,6 +377,27 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn a_chat_messages_markdown_is_drawn_under_itself() {
+        let screen = shown(
+            &[chat("**Done**: `cargo test` passes\n- one\n- two")],
+            None,
+            30,
+            30,
+        );
+        let lines: Vec<&str> = screen.lines().map(str::trim_end).collect();
+        assert_eq!(
+            lines[25..],
+            [
+                "now claude Done: cargo test",
+                "    passes",
+                "",
+                "    • one",
+                "    • two",
+            ]
+        );
+    }
+
     #[test]
     fn older_rows_fill_the_feed_above_a_selected_row_near_the_end() {
         let mut rows: Vec<FeedRow> = (0..30)

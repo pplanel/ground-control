@@ -4,6 +4,7 @@
 //! The reader holds plain text and a title, not a message, so anything
 //! too long for where it is shown can open in it.
 
+use gc_ui::markdown::Format;
 use gc_ui::reader::{max_scroll, page};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
@@ -16,16 +17,19 @@ pub(crate) struct Reading {
     pub(crate) title: String,
     /// All of it.
     pub(crate) text: String,
+    /// How it reads: a chat message as markdown.
+    pub(crate) format: Format,
     /// The first wrapped line on screen.
     pub(crate) scroll: usize,
 }
 
 impl Reading {
-    /// `text` under `title`, from the top.
-    pub(crate) fn new(title: String, text: String) -> Self {
+    /// `text`, read as `format`, under `title`, from the top.
+    pub(crate) fn new(title: String, text: String, format: Format) -> Self {
         Self {
             title,
             text,
+            format,
             scroll: 0,
         }
     }
@@ -40,7 +44,7 @@ pub(crate) fn key(model: &mut Model, key: KeyEvent) {
     };
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
     let half = (page(model.terminal) / 2).max(1);
-    let last = max_scroll(&reading.text, model.terminal);
+    let last = max_scroll(&reading.text, reading.format, model.terminal);
     let scroll = reading.scroll;
     reading.scroll = match key.code {
         KeyCode::Esc | KeyCode::Char('q') => {

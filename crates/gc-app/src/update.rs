@@ -498,7 +498,7 @@ fn act(model: &mut Model, intent: Intent, origin: Origin) -> Vec<Effect> {
 /// Opens the message selected in the feed whole, over the screen, since
 /// the feed cuts what is taller than itself.
 fn read_selected(model: &mut Model) {
-    let Some((title, text)) = model
+    let Some((title, text, format)) = model
         .selected_message
         .as_ref()
         .and_then(|id| present::reading(&model.world, model.now, id))
@@ -506,7 +506,7 @@ fn read_selected(model: &mut Model) {
         return;
     };
     model.close_overlays();
-    model.reader = Some(Reading::new(title, text));
+    model.reader = Some(Reading::new(title, text, format));
 }
 
 /// Moves the keyboard to the bar, starting an empty draft with `start`.

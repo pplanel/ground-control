@@ -20,6 +20,7 @@ pub mod hints;
 pub mod hosts;
 pub mod icons;
 pub mod logo;
+pub mod markdown;
 pub mod marker;
 pub mod members;
 pub mod motion;

@@ -50,6 +50,13 @@ pub struct Theme {
     pub hint: Color,
     /// Information (charmtone Malibu).
     pub info: Color,
+    /// Inline code in a message, on the separator color (charmtone Coral,
+    /// as code reads in Crush's markdown).
+    pub code: Color,
+    /// Headings in a message (charmtone Malibu).
+    pub heading: Color,
+    /// Links in a message, underlined (charmtone Malibu).
+    pub link: Color,
     /// The glyph for each role; plain Unicode unless the terminal is known
     /// to render Nerd Font glyphs.
     pub icons: Icons,
@@ -77,6 +84,9 @@ impl Default for Theme {
             warning: c("#E8FE96"),
             hint: c("#BFBCC8"),
             info: c("#00A4FF"),
+            code: c("#FF577D"),
+            heading: c("#00A4FF"),
+            link: c("#00A4FF"),
             icons: Icons::default(),
         }
     }

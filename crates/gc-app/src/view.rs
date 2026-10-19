@@ -64,7 +64,9 @@ pub fn view(model: &Model, frame: &mut Frame) {
     }
     if let Some(reading) = &model.reader {
         frame.render_widget(
-            Reader::new(&reading.title, &reading.text, theme).scroll(reading.scroll),
+            Reader::new(&reading.title, &reading.text, theme)
+                .format(reading.format)
+                .scroll(reading.scroll),
             frame.area(),
         );
     }

@@ -13,6 +13,7 @@ textwrap.workspace = true
 gc-domain.workspace = true
 ratatui.workspace = true
 palette.workspace = true
+pulldown-cmark.workspace = true
 tachyonfx.workspace = true
 unicode-segmentation.workspace = true
 unicode-width.workspace = true

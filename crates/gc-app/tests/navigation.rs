@@ -1418,6 +1418,57 @@ fn the_reader_scrolls_with_j_k_and_ctrl_d_and_q_closes_it() {
     assert_eq!(m.screen(), &Screen::Room(project("ground-control")));
 }
 
+/// Liet's report in markdown, as agents write: a heading, emphasis, code,
+/// a list, a table, a code block and a quote.
+fn markdown_message() -> DomainEvent {
+    use gc_backend::domain::message::{Chat, Content, Message};
+    let text = [
+        "## Room screen",
+        "The feed is **done**; `cargo test` passes on *every* machine.",
+        "",
+        "- presenters build the rows",
+        "- the widget only draws them, wrapping each to the column it has",
+        "",
+        "| host | tests |",
+        "|---|--:|",
+        "| arrakis | 412 |",
+        "| caladan | 409 |",
+        "",
+        "```sh",
+        "cargo test --workspace",
+        "```",
+        "> Ship it.",
+    ]
+    .join("\n");
+    DomainEvent::Posted(Message {
+        id: MessageId::new(20_001u64),
+        at: now(),
+        about: About::Project(ProjectId::new("ground-control")),
+        content: Content::Chat(Chat {
+            from: MemberId::new("liet"),
+            text,
+            mentions: Vec::new(),
+        }),
+    })
+}
+
+#[test]
+fn an_agents_markdown_renders_in_the_feed_and_the_reader() {
+    let mut m = in_ground_control();
+    update(&mut m, Msg::Domain(markdown_message()));
+    let feed = screen(&m);
+    assert!(
+        feed.contains("The feed is done; cargo test passes"),
+        "{feed}"
+    );
+    assert!(!feed.contains("**"), "no marks left: {feed}");
+    insta::assert_snapshot!("markdown_in_the_feed_120x36", render(&m, 120, 36));
+
+    press(&mut m, "G");
+    enter(&mut m);
+    insta::assert_snapshot!("markdown_in_the_reader_120x36", render(&m, 120, 36));
+}
+
 #[test]
 fn ending_a_session_needs_the_agent_selected_in_the_members_bar() {
     use gc_backend::claude::{Claude, Held};

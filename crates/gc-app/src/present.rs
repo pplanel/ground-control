@@ -17,6 +17,7 @@ use gc_ui::feed::{Author, AuthorKind, FeedLine, FeedRow};
 use gc_ui::help::HelpRow;
 use gc_ui::hints::Hint;
 use gc_ui::hosts::HostRow;
+use gc_ui::markdown::Format;
 use gc_ui::members::MemberRow;
 use gc_ui::navigator::{NavEntry, NavSection};
 use gc_ui::pairs::Pair;
@@ -485,10 +486,18 @@ fn feed_line(world: &World, content: &Content) -> FeedLine {
 }
 
 /// Message `id` whole, for the reader: a title saying who (or what) and
-/// when, and all its text.
-pub(crate) fn reading(world: &World, now: Timestamp, id: &MessageId) -> Option<(String, String)> {
+/// when, all its text, and how that reads: a chat message as markdown.
+pub(crate) fn reading(
+    world: &World,
+    now: Timestamp,
+    id: &MessageId,
+) -> Option<(String, String, Format)> {
     let message = world.all_messages().find(|m| m.id == *id)?;
     let when = ago(now, message.at);
+    let format = match message.content {
+        Content::Chat(_) => Format::Markdown,
+        Content::Event(_) | Content::Permission(_) => Format::Plain,
+    };
     let (who, text) = match &message.content {
         Content::Chat(chat) => (author(world, &chat.from).name, chat.text.clone()),
         Content::Event(event) => {
@@ -511,7 +520,7 @@ pub(crate) fn reading(world: &World, now: Timestamp, id: &MessageId) -> Option<(
             request.summary.clone(),
         ),
     };
-    Some((format!("{who} · {when}"), text))
+    Some((format!("{who} · {when}"), text, format))
 }
 
 /// A member as the feed shows them; an unknown id shows as itself.

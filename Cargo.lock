@@ -1130,6 +1130,7 @@ dependencies = [
  "nerdle",
  "palette",
  "pretty_assertions",
+ "pulldown-cmark",
  "ratatui",
  "ratatui-textarea",
  "tachyonfx",
