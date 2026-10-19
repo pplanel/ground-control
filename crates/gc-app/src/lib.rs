@@ -15,7 +15,6 @@
 //! those widgets out in named regions. Nothing in `gc_ui` needs to know
 //! what a room or an agent is.
 
-mod columns;
 mod complete;
 mod form;
 mod fuzzy;
@@ -23,6 +22,7 @@ mod lobby;
 mod metrics;
 mod model;
 pub mod nav;
+mod page;
 mod present;
 mod reader;
 mod registry;

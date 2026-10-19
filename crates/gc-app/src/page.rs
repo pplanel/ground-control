@@ -1,0 +1,462 @@
+//! Pages: what a tab's body is, and the one place it is laid out.
+//!
+//! Every tab of a room gives a [`Page`]: blocks in its main region, and
+//! optionally a sidebar on either side. Presenters build pages from the
+//! world; this module lays them out and draws them, the same way for
+//! every tab, so "content with a bar beside it" is said once. The room's
+//! shell (its header, its tab bar, the command bar) stays fixed around
+//! the page.
+//!
+//! How regions give way as the screen narrows ([`place`]):
+//!
+//! - a sidebar shows beside the main region from its [`Side::from`]
+//!   width on; below it, a right sidebar goes;
+//! - below a left sidebar's width there is room for one region only, so
+//!   the focused one fills the screen, as on a phone, and moving focus
+//!   left or right swaps them: the left sidebar never becomes
+//!   unreachable;
+//! - regions sit two columns apart.
+//!
+//! Within a region, blocks stack from the top, a blank line between
+//! them. A block is as tall as what it holds, or fills what is left; a
+//! block that doesn't fit is left out, and the first one is cut instead.
+//!
+//! The lobby isn't a tab, but its columns give way by the same rules, so
+//! it is placed here too.
+
+use gc_domain::tab::Row;
+use gc_ui::Theme;
+use gc_ui::feed::{Feed, FeedRow};
+use gc_ui::members::{MemberList, MemberRow};
+use gc_ui::needs::{NeedsList, NeedsRow};
+use gc_ui::pairs::{Pair, Pairs};
+use gc_ui::section::Section;
+use gc_ui::state::{StatePanel, StateRow};
+use gc_ui::table::DataTable;
+use gc_ui::tabs::TabBar;
+use ratatui::Frame;
+use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::style::Style;
+use ratatui::text::Line;
+
+/// Below this width a left sidebar and the main region don't fit side by
+/// side, and one region shows at a time.
+pub(crate) const SINGLE_BELOW: u16 = 60;
+
+/// A room's left sidebar, such as its members.
+pub(crate) const LEFT: Side = Side {
+    width: 24,
+    from: SINGLE_BELOW,
+};
+
+/// A room's right sidebar, such as its state or a connector's actions.
+pub(crate) const RIGHT: Side = Side {
+    width: 28,
+    from: 100,
+};
+
+/// The columns between two regions.
+const SPACING: u16 = 2;
+
+/// A region of a page that takes focus; a right sidebar only shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum Region {
+    /// The sidebar on the left.
+    Left,
+    /// The page's content.
+    #[default]
+    Main,
+}
+
+/// How wide a sidebar is, and from what screen width it fits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Side {
+    /// Its width, in columns.
+    pub(crate) width: u16,
+    /// Below this width it doesn't fit beside the main region.
+    pub(crate) from: u16,
+}
+
+/// Where a page's regions go; those not on screen are `None`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct Placed {
+    /// The left sidebar.
+    pub(crate) left: Option<Rect>,
+    /// The main region.
+    pub(crate) main: Option<Rect>,
+    /// The right sidebar.
+    pub(crate) right: Option<Rect>,
+}
+
+/// Lays out a main region with a `left` and a `right` sidebar, if any, in
+/// `area`, by the rules in the module docs; `focus` picks the region that
+/// shows when only one fits.
+pub(crate) fn place(area: Rect, left: Option<Side>, right: Option<Side>, focus: Region) -> Placed {
+    let fits = |side: Option<Side>| side.is_some_and(|s| area.width >= s.from);
+    if left.is_some() && !fits(left) {
+        // One region at a time, the whole width.
+        return if focus == Region::Left {
+            Placed {
+                left: Some(area),
+                ..Placed::default()
+            }
+        } else {
+            Placed {
+                main: Some(area),
+                ..Placed::default()
+            }
+        };
+    }
+    let right = right.filter(|_| fits(right));
+    let columns = [
+        left.map(|s| Constraint::Length(s.width)),
+        Some(Constraint::Fill(1)),
+        right.map(|s| Constraint::Length(s.width)),
+    ];
+    let rects = Layout::horizontal(columns.into_iter().flatten())
+        .spacing(SPACING)
+        .split(area);
+    let mut rects = rects.iter().copied();
+    Placed {
+        left: left.and_then(|_| rects.next()),
+        main: rects.next(),
+        right: right.and_then(|_| rects.next()),
+    }
+}
+
+/// A tab's body: blocks in regions.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub(crate) struct Page {
+    /// The main region's blocks, top to bottom.
+    pub(crate) main: Vec<Block>,
+    /// The sidebar on the left, if the page has one.
+    pub(crate) left: Option<Sidebar>,
+    /// The sidebar on the right, if the page has one.
+    pub(crate) right: Option<Sidebar>,
+}
+
+/// A sidebar: its blocks, and how wide it is.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Sidebar {
+    /// Its width, and from when it fits.
+    pub(crate) side: Side,
+    /// Its blocks, top to bottom.
+    pub(crate) blocks: Vec<Block>,
+}
+
+/// Something a page shows, under a title or not.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Block {
+    /// The section heading above it, if any.
+    pub(crate) title: Option<String>,
+    /// What it shows.
+    pub(crate) body: Body,
+    /// How tall it is.
+    pub(crate) height: Height,
+}
+
+/// How tall a block is, under its title.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Height {
+    /// This many rows.
+    Rows(u16),
+    /// What is left of its region.
+    Fill,
+}
+
+/// What a block shows: the view models of the widgets pages are made of.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Body {
+    /// One line of text.
+    Note {
+        /// What it says.
+        text: String,
+        /// How it looks.
+        style: Style,
+    },
+    /// Labelled values, as a room's state.
+    State(Vec<StateRow>),
+    /// Pairs of a strong key and a quiet value, such as actions.
+    Pairs(Vec<Pair>),
+    /// Members, two lines each.
+    Members {
+        /// The members.
+        rows: Vec<MemberRow>,
+        /// Which one is selected.
+        selected: Option<usize>,
+        /// Whether the list has focus.
+        focused: bool,
+    },
+    /// Requests waiting for you, as cards.
+    Needs(Vec<NeedsRow>),
+    /// A feed of messages.
+    Feed {
+        /// The messages, oldest first.
+        rows: Vec<FeedRow>,
+        /// Which one is selected.
+        selected: Option<usize>,
+        /// Whether the feed has focus.
+        focused: bool,
+    },
+    /// Tabs to choose from, such as a connector's pages.
+    Tabs {
+        /// Their labels.
+        labels: Vec<String>,
+        /// Which one is up.
+        current: usize,
+    },
+    /// A table of values under headings.
+    Table {
+        /// Its headings.
+        columns: Vec<String>,
+        /// Its rows.
+        rows: Vec<Row>,
+        /// Which row is selected.
+        selected: Option<usize>,
+        /// Whether the table has focus.
+        focused: bool,
+    },
+}
+
+impl Block {
+    /// A block showing `body`, untitled, as tall as what it holds: a line
+    /// for a note or tabs, a row per value or pair, two per member; a feed,
+    /// requests or a table fill their region.
+    pub(crate) fn new(body: Body) -> Self {
+        let rows = |n: usize| Height::Rows(u16::try_from(n).unwrap_or(u16::MAX));
+        let height = match &body {
+            Body::Note { .. } | Body::Tabs { .. } => rows(1),
+            Body::State(state) => rows(state.len()),
+            Body::Pairs(pairs) => rows(pairs.len()),
+            Body::Members { rows: members, .. } => rows(members.len() * 2),
+            Body::Needs(_) | Body::Feed { .. } | Body::Table { .. } => Height::Fill,
+        };
+        Self {
+            title: None,
+            body,
+            height,
+        }
+    }
+
+    /// The same, under the heading `title`.
+    pub(crate) fn titled(mut self, title: impl Into<String>) -> Self {
+        self.title = Some(title.into());
+        self
+    }
+
+    /// The same, filling what is left of its region.
+    pub(crate) fn fill(mut self) -> Self {
+        self.height = Height::Fill;
+        self
+    }
+}
+
+/// Draws `page` into `area`, `focus` picking the region that shows when
+/// only one fits.
+pub(crate) fn render(page: &Page, focus: Region, theme: &Theme, frame: &mut Frame, area: Rect) {
+    let side = |sidebar: &Option<Sidebar>| sidebar.as_ref().map(|s| s.side);
+    let placed = place(area, side(&page.left), side(&page.right), focus);
+    let regions = [
+        (placed.left, page.left.as_ref().map(|s| s.blocks.as_slice())),
+        (placed.main, Some(page.main.as_slice())),
+        (
+            placed.right,
+            page.right.as_ref().map(|s| s.blocks.as_slice()),
+        ),
+    ];
+    for (area, blocks) in regions {
+        if let (Some(area), Some(blocks)) = (area, blocks) {
+            stack(blocks, theme, frame, area);
+        }
+    }
+}
+
+/// Draws `blocks` top to bottom in `area`, a blank line between them;
+/// those that don't fit are left out, and the first is cut instead.
+fn stack(blocks: &[Block], theme: &Theme, frame: &mut Frame, area: Rect) {
+    let mut rest = area;
+    for (i, block) in blocks.iter().enumerate() {
+        let first = i == 0;
+        let gap = u16::from(!first);
+        let title = u16::from(block.title.is_some());
+        let left = rest.height.saturating_sub(gap + title);
+        let rows = match block.height {
+            Height::Rows(n) if first => n.min(left),
+            Height::Rows(n) if n <= left && rest.height >= gap + title => n,
+            Height::Fill if left > 0 || (first && rest.height >= title) => left,
+            Height::Rows(_) | Height::Fill => continue,
+        };
+        let [_, heading, body, below] = Layout::vertical([
+            Constraint::Length(gap),
+            Constraint::Length(title),
+            Constraint::Length(rows),
+            Constraint::Fill(1),
+        ])
+        .areas(rest);
+        if let Some(title) = &block.title {
+            frame.render_widget(Section::new(title, theme), heading);
+        }
+        draw(&block.body, theme, frame, body);
+        rest = below;
+    }
+}
+
+/// Draws `body` into `area`.
+fn draw(body: &Body, theme: &Theme, frame: &mut Frame, area: Rect) {
+    match body {
+        Body::Note { text, style } => {
+            frame.render_widget(Line::styled(text.as_str(), *style), area);
+        }
+        Body::State(rows) => frame.render_widget(StatePanel::new(rows, theme), area),
+        Body::Pairs(pairs) => frame.render_widget(Pairs::new(pairs, theme), area),
+        Body::Members {
+            rows,
+            selected,
+            focused,
+        } => frame.render_widget(
+            MemberList::new(rows, theme)
+                .selected(*selected)
+                .focused(*focused),
+            area,
+        ),
+        Body::Needs(rows) => frame.render_widget(NeedsList::new(rows, theme), area),
+        Body::Feed {
+            rows,
+            selected,
+            focused,
+        } => frame.render_widget(
+            Feed::new(rows, theme).selected(*selected).focused(*focused),
+            area,
+        ),
+        Body::Tabs { labels, current } => {
+            frame.render_widget(TabBar::new(labels, *current, theme), area);
+        }
+        Body::Table {
+            columns,
+            rows,
+            selected,
+            focused,
+        } => frame.render_widget(
+            DataTable::new(columns, rows, theme)
+                .selected(*selected)
+                .focused(*focused),
+            area,
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The lobby's sidebars: the navigator, and the wordmark with the
+    /// hosts.
+    const NAVIGATOR: Side = Side {
+        width: 26,
+        from: SINGLE_BELOW,
+    };
+    const WORDMARK: Side = Side {
+        width: 31,
+        from: 100,
+    };
+
+    fn at(width: u16, focus: Region) -> Placed {
+        place(
+            Rect::new(0, 0, width, 30),
+            Some(NAVIGATOR),
+            Some(WORDMARK),
+            focus,
+        )
+    }
+
+    fn widths(placed: Placed) -> [Option<u16>; 3] {
+        [placed.left, placed.main, placed.right].map(|r| r.map(|r| r.width))
+    }
+
+    #[test]
+    fn sidebars_take_their_width_and_the_main_region_the_rest() {
+        assert_eq!(
+            widths(at(160, Region::Main)),
+            [Some(26), Some(160 - 26 - 31 - 4), Some(31)]
+        );
+    }
+
+    #[test]
+    fn a_right_sidebar_goes_below_its_width() {
+        assert_eq!(widths(at(100, Region::Main))[2], Some(31));
+        assert_eq!(
+            widths(at(99, Region::Main)),
+            [Some(26), Some(71), None],
+            "the main region takes its place"
+        );
+        assert_eq!(
+            widths(at(77, Region::Main)),
+            [Some(26), Some(49), None],
+            "a 77-column pane keeps the left sidebar"
+        );
+    }
+
+    #[test]
+    fn below_a_left_sidebars_width_the_focused_region_fills_the_screen() {
+        assert_eq!(widths(at(50, Region::Left)), [Some(50), None, None]);
+        assert_eq!(widths(at(50, Region::Main)), [None, Some(50), None]);
+    }
+
+    #[test]
+    fn without_a_left_sidebar_the_main_region_always_shows() {
+        let area = Rect::new(0, 0, 40, 10);
+        let placed = place(area, None, Some(RIGHT), Region::Left);
+        assert_eq!(widths(placed), [None, Some(40), None]);
+        let wide = place(Rect::new(0, 0, 120, 10), None, Some(RIGHT), Region::Main);
+        assert_eq!(widths(wide), [None, Some(90), Some(28)]);
+    }
+
+    /// The rows `blocks` stack into in a region `height` rows tall, as
+    /// text.
+    fn stacked(blocks: &[Block], height: u16) -> Vec<String> {
+        let theme = Theme::default();
+        let backend = ratatui::backend::TestBackend::new(12, height);
+        let mut terminal = ratatui::Terminal::new(backend).expect("a test terminal");
+        terminal
+            .draw(|frame| stack(blocks, &theme, frame, frame.area()))
+            .expect("drawn");
+        let buffer = terminal.backend().buffer();
+        (0..height)
+            .map(|y| {
+                (0..12)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+                    .trim_end()
+                    .to_string()
+            })
+            .collect()
+    }
+
+    fn note(text: &str) -> Block {
+        Block::new(Body::Note {
+            text: text.into(),
+            style: Style::new(),
+        })
+    }
+
+    #[test]
+    fn blocks_stack_a_blank_line_apart_and_those_that_dont_fit_are_left_out() {
+        let blocks = [
+            note("one").titled("A"),
+            Block::new(Body::Pairs(vec![
+                Pair {
+                    key: "k".into(),
+                    value: "v".into(),
+                };
+                3
+            ]))
+            .titled("Long"),
+            note("two"),
+        ];
+        assert_eq!(
+            stacked(&blocks, 5),
+            ["A ──────────", "one", "", "two", ""],
+            "the pairs need five rows and are left out; the note after them fits"
+        );
+    }
+}

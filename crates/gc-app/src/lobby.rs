@@ -7,31 +7,43 @@ use gc_ui::navigator::Navigator;
 use gc_ui::pairs::Pairs;
 use gc_ui::section::Section;
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::layout::{Constraint, Layout, Margin, Rect};
 
-use crate::columns::Columns;
 use crate::model::Model;
 use crate::nav::Panel;
+use crate::page::{self, Region, SINGLE_BELOW, Side};
 use crate::present;
 
-/// The navigator, the feed, and the wordmark with the hosts; the wordmark
-/// is 29 columns, plus margin.
-const COLUMNS: Columns = Columns {
-    side: 26,
-    extra: 31,
-    extra_from: 100,
+/// The navigator, on the left.
+const NAVIGATOR: Side = Side {
+    width: 26,
+    from: SINGLE_BELOW,
 };
 
-/// Draws the lobby into `area`.
+/// The wordmark with the hosts, on the right: the wordmark is 29
+/// columns, plus margin.
+const WORDMARK: Side = Side {
+    width: 31,
+    from: 100,
+};
+
+/// Draws the lobby into `area`: the navigator, the feed, and the
+/// wordmark with the hosts, placed as pages are.
 pub(crate) fn render(model: &Model, frame: &mut Frame, area: Rect) {
-    let placed = COLUMNS.place(area, model.focus() == Panel::Navigator);
-    if let Some(rooms) = placed.side {
+    let focus = if model.focus() == Panel::Navigator {
+        Region::Left
+    } else {
+        Region::Main
+    };
+    let inner = area.inner(Margin::new(1, 1));
+    let placed = page::place(inner, Some(NAVIGATOR), Some(WORDMARK), focus);
+    if let Some(rooms) = placed.left {
         render_rooms(model, frame, rooms);
     }
     if let Some(feed) = placed.main {
         render_feed(model, frame, feed);
     }
-    if let Some(sidebar) = placed.extra {
+    if let Some(sidebar) = placed.right {
         render_sidebar(model, frame, sidebar);
     }
 }
@@ -109,7 +121,7 @@ fn render_sidebar(model: &Model, frame: &mut Frame, area: Rect) {
 
 /// Takes a titled section of `rows` lines off the top of `area`, after a
 /// blank line, and returns where its body goes; `None` if it doesn't fit.
-pub(crate) fn section(
+fn section(
     frame: &mut Frame,
     area: &mut Rect,
     title: &str,

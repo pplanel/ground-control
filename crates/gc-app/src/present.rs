@@ -33,6 +33,8 @@ use jiff::Timestamp;
 use crate::model::{Mode, Model, ProjectTab, Screen};
 use crate::registry::{Entry, Registry, Run};
 
+pub(crate) mod pages;
+
 /// Every room in navigator order: projects, then views, then direct
 /// conversations.
 pub(crate) fn room_order(world: &World, me: &MemberId) -> Vec<Room> {
