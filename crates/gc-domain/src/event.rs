@@ -61,9 +61,20 @@ pub enum DomainEvent {
         /// When this was true.
         at: Timestamp,
     },
-    /// A member appeared or changed.
+    /// A member appeared or changed, as a source that knows it says: its
+    /// name and role are the member's own.
     MemberUpserted {
         /// The member.
+        member: Member,
+        /// When this was true.
+        at: Timestamp,
+    },
+    /// A member as a source guesses it, without knowing its name: an agent
+    /// session by its agent and folder, say. It shows only until a source
+    /// that knows the member upserts it, whichever arrives first; its
+    /// presence counts like any other.
+    MemberInferred {
+        /// The member, as guessed.
         member: Member,
         /// When this was true.
         at: Timestamp,

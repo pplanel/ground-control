@@ -58,6 +58,7 @@ fn kind(event: &DomainEvent) -> &'static str {
         DomainEvent::Signal { .. } => "signal",
         DomainEvent::Table { .. } => "table",
         DomainEvent::MemberUpserted { .. } => "member",
+        DomainEvent::MemberInferred { .. } => "inferred",
         DomainEvent::Typing { .. } => "typing",
         DomainEvent::Joined { .. } => "joined",
         DomainEvent::PresenceChanged { .. } => "presence",

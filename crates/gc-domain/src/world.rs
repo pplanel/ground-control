@@ -9,6 +9,8 @@
 //! - state (a machine, a project, a member, a presence, a signal, a
 //!   table) keeps the fact that was true latest; at the same moment, the
 //!   greater value, so a tie is settled the same way everywhere;
+//! - a member a source only infers gives way to the member a source that
+//!   knows it upserts, whichever arrived first;
 //! - presence is kept apart from the member it belongs to, and signals
 //!   apart from their subjects, so a change that arrives before what it
 //!   changes isn't lost;
@@ -73,6 +75,9 @@ pub struct World {
     signals: BTreeMap<(Subject, SignalId), Latest<Value>>,
     tables: BTreeMap<(Subject, TabId), Latest<Vec<Row>>>,
     members: BTreeMap<MemberId, Latest<Member>>,
+    /// Members as sources that don't know them guess them: shown only
+    /// while no source that knows them has upserted them.
+    inferred: BTreeMap<MemberId, Latest<Member>>,
     presence: BTreeMap<MemberId, Latest<Presence>>,
     joined: BTreeMap<ProjectId, BTreeSet<MemberId>>,
     /// What members are writing, and where.
@@ -142,6 +147,14 @@ impl World {
                 keep_latest(&mut self.members, id.clone(), at, member);
                 self.show_member(&id);
             }
+            DomainEvent::MemberInferred { member, at } => {
+                let id = member.id.clone();
+                if let Some(agent) = member.agent() {
+                    keep_latest(&mut self.presence, id.clone(), at, agent.presence.clone());
+                }
+                keep_latest(&mut self.inferred, id.clone(), at, member);
+                self.show_member(&id);
+            }
             DomainEvent::PresenceChanged {
                 member,
                 presence,
@@ -204,6 +217,9 @@ impl World {
         for (id, Latest { at, value }) in other.members {
             keep_latest(&mut self.members, id, at, value);
         }
+        for (id, Latest { at, value }) in other.inferred {
+            keep_latest(&mut self.inferred, id, at, value);
+        }
         for (id, Latest { at, value }) in other.drafts {
             keep_latest(&mut self.drafts, id, at, value);
         }
@@ -230,7 +246,12 @@ impl World {
         for ((member, room), up_to) in other.read {
             self.read(room, member, up_to);
         }
-        let members: Vec<_> = self.members.keys().cloned().collect();
+        let members: Vec<_> = self
+            .members
+            .keys()
+            .chain(self.inferred.keys())
+            .cloned()
+            .collect();
         members.iter().for_each(|id| self.show_member(id));
     }
 
@@ -295,11 +316,12 @@ impl World {
         }
     }
 
-    /// Recomputes how member `id` shows: the latest member, and if it is
-    /// an agent, its latest presence. A presence for a member not known
-    /// yet waits for it; a person's presence is kept but never shown.
+    /// Recomputes how member `id` shows: the latest member upserted, else
+    /// the latest inferred, and if it is an agent, its latest presence. A
+    /// presence for a member not known yet waits for it; a person's
+    /// presence is kept but never shown.
     fn show_member(&mut self, id: &MemberId) {
-        let Some(member) = self.members.get(id) else {
+        let Some(member) = self.members.get(id).or_else(|| self.inferred.get(id)) else {
             return;
         };
         let mut shown = member.value.clone();
@@ -354,6 +376,15 @@ impl World {
     /// One member.
     pub fn member(&self, id: &MemberId) -> Option<&Member> {
         self.shown_members.get(id)
+    }
+
+    /// Member `id`'s name, if a source that knows the member gave it: not
+    /// while it is only inferred ([`DomainEvent::MemberInferred`]). What
+    /// sources route a mention by.
+    pub fn known_name(&self, id: &MemberId) -> Option<&str> {
+        self.members
+            .get(id)
+            .map(|latest| latest.value.name.as_str())
     }
 
     /// The members who joined `project`, known ones only. An agent known

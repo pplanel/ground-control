@@ -53,7 +53,7 @@ use gc_domain::channel::{ActionClass, Channel, Policy};
 use gc_domain::command::Command;
 use gc_domain::event::DomainEvent;
 use gc_domain::id::{MemberId, PermissionId, ProjectId};
-use gc_domain::member::{MemberKind, Presence};
+use gc_domain::member::{Member, MemberKind, Presence};
 use gc_domain::message::{About, Content, Decision, PermissionRequest, PermissionState};
 use jiff::Timestamp;
 use ruma::api::client::sync::sync_events::v3 as sync_events;
@@ -69,7 +69,7 @@ use crate::connector::{Connector, NoActions, NoSignals, NoTabs, Outbox};
 pub use api::Api;
 
 /// The machines' own agents, whose Matrix users are their plain names.
-pub const HOST_AGENTS: [&str; 3] = ["liet", "duncan", "thufir"];
+pub use gc_domain::member::HOST_AGENTS;
 
 /// The appservice's own user, as in its registration.
 pub const SENDER: &str = "ground-control";
@@ -241,6 +241,7 @@ pub fn alias(project: &ProjectId, server: &OwnedServerName) -> OwnedRoomAliasId 
 ///
 /// assert_eq!(agent_localpart(&MemberId::new("liet"), "Liet"), "liet");
 /// assert_eq!(agent_localpart(&MemberId::new("claude-b11425fd"), "liet"), "liet");
+/// assert_eq!(agent_localpart(&MemberId::new("claude:liet"), "liet"), "liet");
 /// assert_eq!(agent_localpart(&MemberId::new("claude-1"), "Claude"), "gc_claude-1");
 /// ```
 pub fn agent_localpart(member: &MemberId, name: &str) -> String {
@@ -331,6 +332,9 @@ pub struct Relay {
     tx: mpsc::UnboundedSender<Relayed>,
     /// The agents, with their shown names.
     agents: HashMap<MemberId, String>,
+    /// The agents whose name a source that knows them gave: a guess
+    /// ([`DomainEvent::MemberInferred`]) doesn't rename them.
+    named: HashSet<MemberId>,
     /// The project rooms each agent is in or has spoken in.
     rooms: HashMap<MemberId, BTreeSet<ProjectId>>,
     /// The agents busy now.
@@ -339,20 +343,36 @@ pub struct Relay {
 }
 
 impl Relay {
+    /// Takes `member` as it is, true at `at`: an agent by its name and
+    /// presence; a person is no agent.
+    fn member(&mut self, member: &Member, at: Timestamp) {
+        match &member.kind {
+            MemberKind::Agent(agent) => {
+                self.agents.insert(member.id.clone(), member.name.clone());
+                self.presence(&member.id, &agent.presence, at);
+            }
+            MemberKind::Human { .. } => {
+                self.agents.remove(&member.id);
+            }
+        }
+    }
+
     /// Passes on `event` if it is an agent's line in a project room, an
     /// agent starting or stopping being busy, a permission request
     /// waiting in a project room, or one decided or taken back.
     pub fn observe(&mut self, event: &DomainEvent) {
         match event {
-            DomainEvent::MemberUpserted { member, at } => match &member.kind {
-                MemberKind::Agent(agent) => {
-                    self.agents.insert(member.id.clone(), member.name.clone());
+            DomainEvent::MemberUpserted { member, at } => {
+                self.named.insert(member.id.clone());
+                self.member(member, *at);
+            }
+            DomainEvent::MemberInferred { member, at } => {
+                if !self.named.contains(&member.id) {
+                    self.member(member, *at);
+                } else if let Some(agent) = member.agent() {
                     self.presence(&member.id, &agent.presence, *at);
                 }
-                MemberKind::Human { .. } => {
-                    self.agents.remove(&member.id);
-                }
-            },
+            }
             DomainEvent::PresenceChanged {
                 member,
                 presence,
@@ -492,6 +512,7 @@ impl Matrix {
         let relay = Relay {
             tx,
             agents: HashMap::new(),
+            named: HashSet::new(),
             rooms: HashMap::new(),
             busy: HashSet::new(),
             since: Timestamp::now(),

@@ -225,6 +225,44 @@ fn presence_changes_only_touch_agents() {
 }
 
 #[test]
+fn a_guessed_member_gives_way_to_a_known_one_whichever_comes_first() {
+    let guessed = Member {
+        name: "claude · ground-control".into(),
+        ..agent(Presence::Idle)
+    };
+    let inferred = |presence: Presence, minute: u32| DomainEvent::MemberInferred {
+        member: Member {
+            kind: agent(presence).kind,
+            ..guessed.clone()
+        },
+        at: at(minute),
+    };
+    let events = [
+        upsert(agent(Presence::Idle), 1),
+        inferred(Presence::Working, 5),
+    ];
+    let forward = world(events.clone());
+    let backward = world(events.into_iter().rev());
+    assert_eq!(forward, backward);
+    let shown = forward.member(&liet()).unwrap();
+    assert_eq!(shown.name, "Liet", "the known name, though guessed later");
+    assert_eq!(
+        presence_of(&forward, &liet()),
+        Some(Presence::Working),
+        "a guess's presence still counts"
+    );
+    assert_eq!(forward.known_name(&liet()), Some("Liet"));
+
+    let only_guessed = world([inferred(Presence::Idle, 0)]);
+    assert_eq!(
+        only_guessed.member(&liet()).map(|m| m.name.as_str()),
+        Some("claude · ground-control"),
+        "shown while nothing knows better"
+    );
+    assert_eq!(only_guessed.known_name(&liet()), None);
+}
+
+#[test]
 fn the_fact_true_latest_wins_whatever_arrives_last() {
     let events = [
         presence(liet(), Presence::Working, 5),

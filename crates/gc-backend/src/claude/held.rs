@@ -219,6 +219,34 @@ pub fn session_id(command: &[String]) -> Option<String> {
         .map(|pair| pair[1].clone())
 }
 
+/// The held session `name` on `host` as a member, `claude:<name>`: a
+/// machine's own agent when it has one of their names (`liet`), else a
+/// worker.
+///
+/// ```
+/// use gc_backend::claude::held::held_member;
+/// use gc_domain::id::HostId;
+/// use gc_domain::member::AgentRole;
+///
+/// let liet = held_member("liet", &HostId::new("arrakis"));
+/// assert_eq!(liet.id.to_string(), "claude:liet");
+/// assert_eq!(liet.agent().map(|a| a.role), Some(AgentRole::HostAgent));
+/// let fix = held_member("tail-fix", &HostId::new("arrakis"));
+/// assert_eq!(fix.agent().map(|a| a.role), Some(AgentRole::Worker));
+/// ```
+pub fn held_member(name: &str, host: &HostId) -> Member {
+    Member {
+        id: MemberId::new(format!("claude:{name}")),
+        name: name.into(),
+        kind: MemberKind::Agent(Agent {
+            host: host.clone(),
+            role: AgentRole::named(name, AgentRole::Worker),
+            presence: Presence::Idle,
+            provider: Some(Provider::Claude),
+        }),
+    }
+}
+
 /// Whether a holder holds a Claude Code session of ours: `claude`, or a
 /// wrapper named after it (`claude-personal`), run in stream-json.
 fn is_session(info: &gc_term::protocol::Info) -> bool {
@@ -1137,16 +1165,7 @@ impl Held {
             },
         );
         out.emit(Emit::Event(DomainEvent::MemberUpserted {
-            member: Member {
-                id: member.clone(),
-                name: info.name.clone(),
-                kind: MemberKind::Agent(Agent {
-                    host: self.host.clone(),
-                    role: AgentRole::Worker,
-                    presence: Presence::Idle,
-                    provider: Some(Provider::Claude),
-                }),
-            },
+            member: held_member(&info.name, &self.host),
             at: jiff::Timestamp::now(),
         }))
         .await;

@@ -696,7 +696,64 @@ fn mentions_match_the_shown_name_too() {
     let mut m = in_ground_control();
     press(&mut m, "ihey @Coo");
     tab(&mut m);
-    assert_eq!(m.draft(), "hey @coord-ground-control ");
+    assert_eq!(m.draft(), "hey @coordinator ");
+}
+
+#[test]
+fn a_session_is_mentioned_by_its_known_name_and_a_guessed_one_by_its_id() {
+    use gc_backend::domain::id::HostId;
+    use gc_backend::domain::member::{Agent, AgentRole, Member, MemberKind, Presence};
+
+    let session = |id: &str, name: &str| Member {
+        id: MemberId::new(id),
+        name: name.into(),
+        kind: MemberKind::Agent(Agent {
+            host: HostId::new("arrakis"),
+            role: AgentRole::HostAgent,
+            presence: Presence::Idle,
+            provider: None,
+        }),
+    };
+    let with_sessions = || {
+        let mut m = in_ground_control();
+        let at = now();
+        update(
+            &mut m,
+            Msg::Domain(DomainEvent::MemberUpserted {
+                member: session("claude-70dce873", "chani"),
+                at,
+            }),
+        );
+        update(
+            &mut m,
+            Msg::Domain(DomainEvent::MemberInferred {
+                member: session("claude-1b2c3d4e", "Stilgar"),
+                at,
+            }),
+        );
+        for id in ["claude-70dce873", "claude-1b2c3d4e"] {
+            update(
+                &mut m,
+                Msg::Domain(DomainEvent::Joined {
+                    project: ProjectId::new("ground-control"),
+                    member: MemberId::new(id),
+                }),
+            );
+        }
+        m
+    };
+    let mut m = with_sessions();
+    press(&mut m, "i@cha");
+    tab(&mut m);
+    assert_eq!(m.draft(), "@chani ", "what the session is routed by");
+    let mut m = with_sessions();
+    press(&mut m, "i@stil");
+    tab(&mut m);
+    assert_eq!(
+        m.draft(),
+        "@claude-1b2c3d4e ",
+        "a guessed name routes nowhere: the id"
+    );
 }
 
 #[test]
@@ -704,13 +761,13 @@ fn tab_cycles_through_the_room_members_and_shift_tab_goes_back() {
     let mut m = in_ground_control();
     press(&mut m, "i@");
     tab(&mut m);
-    assert_eq!(m.draft(), "@coord-ground-control ", "the room's order");
+    assert_eq!(m.draft(), "@coordinator ", "the room's order");
     tab(&mut m);
     assert_eq!(m.draft(), "@liet ");
     tab(&mut m);
     assert_eq!(m.draft(), "@rooms ");
     tab(&mut m);
-    assert_eq!(m.draft(), "@coord-ground-control ", "and around");
+    assert_eq!(m.draft(), "@coordinator ", "and around");
     shift_tab(&mut m);
     assert_eq!(m.draft(), "@rooms ");
 }
@@ -774,7 +831,7 @@ fn esc_puts_back_what_was_typed_and_stays_in_the_bar() {
     assert_eq!(m.draft(), "hi @rooms ", "one candidate: no round");
     press(&mut m, "@");
     tab(&mut m);
-    assert_eq!(m.draft(), "hi @rooms @coord-ground-control ");
+    assert_eq!(m.draft(), "hi @rooms @coordinator ");
     esc(&mut m);
     assert_eq!(m.draft(), "hi @rooms @");
     assert_eq!(m.mode(), &gc_app::Mode::Insert);

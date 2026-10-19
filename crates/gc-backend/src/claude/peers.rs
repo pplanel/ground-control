@@ -13,7 +13,8 @@
 //! This is how the machines' own agents, which live in their terminals,
 //! hear what is written to them in a room. Their presence comes from the
 //! hooks ([`crate::hooks`]), under the same member id; this only gives the
-//! member the session's own name and knows where its inbox is.
+//! member the session's own name, knows where its inbox is, and says when
+//! the session is no longer listed.
 
 use std::collections::HashMap;
 use std::io::Write as _;
@@ -84,6 +85,36 @@ pub fn agents_command() -> tokio::process::Command {
     command
 }
 
+/// Where a connector learns which Claude Code sessions are running.
+#[derive(Debug, Clone)]
+pub enum Listing {
+    /// `claude agents --json`, with this config directory (Claude Code's
+    /// default when none).
+    Claude(Option<PathBuf>),
+    /// These sessions, as they are at each look: for tests and demos.
+    Given(Arc<Mutex<Vec<Session>>>),
+}
+
+impl Listing {
+    /// The sessions running now; none when they couldn't be listed, which
+    /// isn't the same as none running.
+    pub async fn sessions(&self) -> Option<Vec<Session>> {
+        match self {
+            Self::Claude(config) => {
+                let mut command = agents_command();
+                if let Some(dir) = config {
+                    command.env("CLAUDE_CONFIG_DIR", dir);
+                }
+                let out = command.output().await.ok()?;
+                out.status
+                    .success()
+                    .then(|| sessions(&String::from_utf8_lossy(&out.stdout)))
+            }
+            Self::Given(sessions) => Some(sessions.lock().unwrap().clone()),
+        }
+    }
+}
+
 /// Where session `pid` takes messages: its inbox socket, in the shared
 /// directory or the per-user one Claude Code falls back to.
 pub fn inbox(pid: u32) -> Option<PathBuf> {
@@ -134,7 +165,7 @@ struct Known {
 /// hold.
 #[derive(Debug, Clone)]
 pub struct Peers {
-    config: Option<PathBuf>,
+    listing: Listing,
     host: HostId,
     projects: Vec<(ProjectId, PathBuf)>,
     /// Who messages come from, as the sessions see it.
@@ -155,7 +186,7 @@ impl Peers {
         from: impl Into<String>,
     ) -> Self {
         Self {
-            config,
+            listing: Listing::Claude(config),
             host,
             projects: projects.into_iter().collect(),
             from: from.into(),
@@ -180,16 +211,10 @@ impl Peers {
         self
     }
 
-    /// Lists the sessions now.
-    async fn list(&self) -> Vec<Session> {
-        let mut command = agents_command();
-        if let Some(dir) = &self.config {
-            command.env("CLAUDE_CONFIG_DIR", dir);
-        }
-        match command.output().await {
-            Ok(out) if out.status.success() => sessions(&String::from_utf8_lossy(&out.stdout)),
-            _ => Vec::new(),
-        }
+    /// The same, learning the running sessions from `listing` instead.
+    pub fn with_listing(mut self, listing: Listing) -> Self {
+        self.listing = listing;
+        self
     }
 
     /// Delivers `text`, written by `author` in `about`, to every session
@@ -223,13 +248,20 @@ impl Peers {
         sent
     }
 
-    /// Keeps the sessions' names and inboxes as they come and go.
+    /// Keeps the sessions' names and inboxes as they come and go. A
+    /// session listed without a name goes by its id, a guess another
+    /// source's name wins over; one no longer listed (ended, or held now)
+    /// leaves.
     pub fn watch(&self, out: Outbox) -> impl std::future::Future<Output = ()> + Send + 'static {
         let peers = self.clone();
         async move {
             loop {
+                let Some(listed) = peers.listing.sessions().await else {
+                    tokio::time::sleep(LOOK).await;
+                    continue;
+                };
                 let mut now: HashMap<MemberId, Known> = HashMap::new();
-                for session in peers.list().await {
+                for session in listed {
                     // Background sessions Ground Control didn't start are
                     // someone's batch work; the terminals are the agents.
                     if session.kind != "interactive"
@@ -247,20 +279,23 @@ impl Peers {
                     let fresh = peers.known.lock().unwrap().get(&id).map(|k| k.name.clone())
                         != Some(name.clone());
                     if fresh {
-                        out.emit(Emit::Event(DomainEvent::MemberUpserted {
-                            member: Member {
-                                id: id.clone(),
-                                name: name.clone(),
-                                kind: MemberKind::Agent(Agent {
-                                    host: peers.host.clone(),
-                                    role: AgentRole::HostAgent,
-                                    presence: Presence::Idle,
-                                    provider: Some(Provider::Claude),
-                                }),
-                            },
-                            at: jiff::Timestamp::now(),
-                        }))
-                        .await;
+                        let member = Member {
+                            id: id.clone(),
+                            name: name.clone(),
+                            kind: MemberKind::Agent(Agent {
+                                host: peers.host.clone(),
+                                role: AgentRole::HostAgent,
+                                presence: Presence::Idle,
+                                provider: Some(Provider::Claude),
+                            }),
+                        };
+                        let at = jiff::Timestamp::now();
+                        let event = if session.name.is_some() {
+                            DomainEvent::MemberUpserted { member, at }
+                        } else {
+                            DomainEvent::MemberInferred { member, at }
+                        };
+                        out.emit(Emit::Event(event)).await;
                         if let Some(project) = &project {
                             out.emit(Emit::Event(DomainEvent::Joined {
                                 project: project.clone(),
@@ -278,7 +313,21 @@ impl Peers {
                         },
                     );
                 }
-                *peers.known.lock().unwrap() = now;
+                let gone: Vec<MemberId> = {
+                    let mut known = peers.known.lock().unwrap();
+                    let gone = known.keys().filter(|id| !now.contains_key(id)).cloned();
+                    let gone = gone.collect();
+                    *known = now;
+                    gone
+                };
+                for member in gone {
+                    out.emit(Emit::Event(DomainEvent::PresenceChanged {
+                        member,
+                        presence: Presence::Gone,
+                        at: jiff::Timestamp::now(),
+                    }))
+                    .await;
+                }
                 tokio::time::sleep(LOOK).await;
             }
         }

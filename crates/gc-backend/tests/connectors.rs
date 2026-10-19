@@ -5,8 +5,10 @@
 //! time paused: waits are skipped, and every step is recorded at the
 //! exact moment it happens.
 
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use gc_backend::claude::peers::{Listing, Session};
 use gc_backend::connector::{
     Change, Emit, Outbox, Plugged, Stamper, Timed, describe, describe_chat, spawn, spawn_agents,
     spawn_chat,
@@ -611,6 +613,14 @@ async fn claude_sessions_post_what_was_said_once_and_follow_new_lines() {
     )
     .unwrap();
 
+    // Only a running session is followed: as `claude agents` lists it.
+    let running = Arc::new(Mutex::new(vec![Session {
+        pid: 1,
+        cwd: project_path.clone(),
+        kind: "interactive".into(),
+        session: "session".into(),
+        name: None,
+    }]));
     let sessions = ClaudeSessions::new(
         root.join("config"),
         [(ProjectId::new("airshell"), project_path)],
@@ -620,15 +630,16 @@ async fn claude_sessions_post_what_was_said_once_and_follow_new_lines() {
             "Thufir",
             gc_backend::domain::id::HostId::new("imperium"),
         ),
-    );
+    )
+    .with_listing(Listing::Given(running.clone()));
     let (out, mut seen) = Outbox::channel(64);
     let _claude = spawn(sessions, out);
     let first = record_for(&mut seen, Instant::now(), Duration::from_secs(1)).await;
     assert_eq!(first.len(), 4, "{first:?}");
     // The session is its own member, with the id a peer gives it; without
-    // a title it takes the configured agent's name.
+    // a name or title it takes the configured agent's, as a guess.
     assert!(
-        first[0].contains("MemberUpserted") && first[0].contains("Thufir"),
+        first[0].contains("MemberInferred") && first[0].contains("Thufir"),
         "{first:?}"
     );
     assert!(first[1].contains("Joined"));
@@ -665,6 +676,43 @@ async fn claude_sessions_post_what_was_said_once_and_follow_new_lines() {
         "{named:?}"
     );
     assert!(named.iter().any(|e| e.ends_with("claude-session: here")));
+
+    // Ended, it leaves, though its transcript stays.
+    running.lock().unwrap().clear();
+    let ended = record_for(&mut seen, Instant::now(), Duration::from_secs(6)).await;
+    assert_eq!(ended.len(), 1, "{ended:?}");
+    assert!(ended[0].ends_with("claude-session Gone"), "{ended:?}");
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_dead_sessions_transcript_makes_no_member() {
+    use gc_backend::claude::{ClaudeSessions, transcripts};
+
+    let root = std::env::temp_dir().join(format!("gc-claude-dead-{}", std::process::id()));
+    let project_path = root.join("src/airshell");
+    let dir = transcripts(&root.join("config"), &project_path);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("old.jsonl"),
+        r#"{"type":"assistant","uuid":"a","timestamp":"2026-10-16T10:00:00Z","message":{"content":"long ago"}}"#,
+    )
+    .unwrap();
+    let sessions = ClaudeSessions::new(
+        root.join("config"),
+        [(ProjectId::new("airshell"), project_path)],
+        fixtures::me(),
+        (
+            "claude",
+            "Claude",
+            gc_backend::domain::id::HostId::new("arrakis"),
+        ),
+    )
+    .with_listing(Listing::Given(Arc::default()));
+    let (out, mut seen) = Outbox::channel(64);
+    let _claude = spawn(sessions, out);
+    let got = record_for(&mut seen, Instant::now(), Duration::from_secs(12)).await;
+    assert!(got.is_empty(), "{got:?}");
     std::fs::remove_dir_all(&root).ok();
 }
 
@@ -701,7 +749,8 @@ async fn hook_sessions_appear_while_alive_and_leave_when_they_end() {
     let _agents = spawn(hooks, out);
     let first = record_for(&mut seen, Instant::now(), Duration::from_secs(1)).await;
     assert_eq!(first.len(), 1, "only the live session: {first:?}");
-    assert!(first[0].contains("MemberUpserted") && first[0].contains("agy-live"));
+    // The hooks know a session's agent and folder, not its name: a guess.
+    assert!(first[0].contains("MemberInferred") && first[0].contains("agy-live"));
 
     std::fs::remove_file(&live).unwrap();
     let after = record_for(&mut seen, Instant::now(), Duration::from_secs(6)).await;

@@ -9,11 +9,15 @@
 //!
 //! - A line starting with `/` completes to a command of the registry,
 //!   connectors' included (`/gh r` → `/gh rerun`, or fuzzily, `/gr`).
-//! - A word starting with `@` completes to a member's id, the name
-//!   mentions use: the open room's members, or everyone in the lobby.
-//!   It matches the id or the shown name, fuzzily and ignoring case.
+//! - A word starting with `@` completes to a member's mention: its name,
+//!   when a source that knows it gave it and it reads as one word
+//!   (`@liet` for `claude:liet`), else its id. The open room's members,
+//!   or everyone in the lobby. It matches the id or the shown name,
+//!   fuzzily and ignoring case.
 
+use gc_domain::id::MemberId;
 use gc_domain::room::Room;
+use gc_domain::world::World;
 
 use crate::model::{Model, Screen};
 use crate::{fuzzy, present};
@@ -168,20 +172,55 @@ fn mentions(model: &Model, typed: &str) -> Vec<Candidate> {
             .map(|m| m.id.clone())
             .collect(),
     };
+    let ids: Vec<MemberId> = ids.into_iter().filter(|id| *id != model.me).collect();
     let named = ids
-        .into_iter()
-        .filter(|id| *id != model.me)
+        .iter()
         .map(|id| {
-            let name = model.world.member(&id).map(|m| m.name.clone());
+            let name = model.world.member(id).map(|m| m.name.clone());
             let text = format!("{id} {}", name.unwrap_or_default());
-            (id, text)
+            (mention(&model.world, id, &ids), text)
         })
         .collect();
     fuzzy::rank(typed, named)
         .into_iter()
-        .map(|id| Candidate {
-            text: format!("{id} "),
-            label: format!("@{id}"),
+        .map(|mention| Candidate {
+            text: format!("{mention} "),
+            label: format!("@{mention}"),
         })
         .collect()
+}
+
+/// How member `id` is mentioned, among `others`: by the name a source
+/// that knows it gave it, which the sessions route by (`liet`), if that
+/// reads as one mention and no other member goes by it; else by its id.
+fn mention(world: &World, id: &MemberId, others: &[MemberId]) -> String {
+    let Some(name) = world.known_name(id).filter(|name| one_word(name)) else {
+        return id.to_string();
+    };
+    let lower = name.to_lowercase();
+    let taken = others.iter().filter(|other| *other != id).any(|other| {
+        other.to_string().to_lowercase() == lower
+            || world
+                .known_name(other)
+                .is_some_and(|n| n.to_lowercase() == lower)
+    });
+    // A name that is its id spelled another way (`Liet`) is the id.
+    if taken || id.to_string().to_lowercase() == lower {
+        id.to_string()
+    } else {
+        name.to_string()
+    }
+}
+
+/// Whether `name` reads whole as a mention (`@name`): letters, digits,
+/// `-` and `_`, not ending in `_` (see [`gc_domain::message::mentions`]).
+fn one_word(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_alphanumeric() || c == '-' || c == '_')
+        && name
+            .chars()
+            .last()
+            .is_some_and(|c| c.is_alphanumeric() || c == '-')
 }

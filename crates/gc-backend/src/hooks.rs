@@ -286,21 +286,38 @@ pub(crate) fn member_id(agent: &str, session: &str) -> String {
     format!("{agent}-{short}")
 }
 
-/// A session as a member: `claude-1a2b3c4d`, shown as `claude · airshell`.
+/// A session's member id: `claude-1a2b3c4d`.
+fn id_of(session: &Session) -> MemberId {
+    MemberId::new(member_id(&session.agent, &session.id))
+}
+
+/// A session as a member, `claude-1a2b3c4d`, as far as the hooks can
+/// tell: shown by its Claude Code title (`claude --name liet`, `/rename`)
+/// if its transcript has one, else as `claude · airshell`, its agent and
+/// folder. A machine's own agent's name makes it that agent; otherwise it
+/// is a worker. Other sources know a session better (see
+/// [`crate::claude::peers`]), so the hooks only infer it.
 fn member(session: &Session, host: &HostId) -> Member {
-    let place = session
-        .cwd
-        .file_name()
-        .map_or_else(|| "?".into(), |n| n.to_string_lossy().into_owned());
+    let title = (session.agent == "claude")
+        .then_some(session.transcript.as_deref())
+        .flatten()
+        .and_then(crate::claude::transcripts::last_title);
+    let name = title.unwrap_or_else(|| {
+        let place = session
+            .cwd
+            .file_name()
+            .map_or_else(|| "?".into(), |n| n.to_string_lossy().into_owned());
+        format!("{} · {place}", session.agent)
+    });
     Member {
-        id: MemberId::new(member_id(&session.agent, &session.id)),
-        name: format!("{} · {place}", session.agent),
+        id: id_of(session),
         kind: MemberKind::Agent(Agent {
             host: host.clone(),
-            role: AgentRole::Worker,
+            role: AgentRole::named(&name, AgentRole::Worker),
             presence: presence(&session.status),
             provider: Provider::from_agent(&session.agent),
         }),
+        name,
     }
 }
 
@@ -376,9 +393,9 @@ impl Connector for AgentHooks {
                     if !alive(session.pid) {
                         continue;
                     }
-                    let member = member(&session, &host);
+                    let id = id_of(&session);
                     let now_live = Live {
-                        member: member.id.clone(),
+                        member: id.clone(),
                         pid: session.pid,
                     };
                     seen.insert(file.clone(), (modified, Some(now_live)));
@@ -386,9 +403,11 @@ impl Connector for AgentHooks {
                         let project = repository(&session.cwd)
                             .map(ProjectId::new)
                             .filter(|p| projects.contains(p));
-                        let id = member.id.clone();
+                        // Named once, as it's introduced: a title can
+                        // take reading a whole transcript.
+                        let member = member(&session, &host);
                         let at = session.at;
-                        out.emit(Emit::Event(DomainEvent::MemberUpserted { member, at }))
+                        out.emit(Emit::Event(DomainEvent::MemberInferred { member, at }))
                             .await;
                         if let Some(project) = project {
                             out.emit(Emit::Event(DomainEvent::Joined {
@@ -400,7 +419,7 @@ impl Connector for AgentHooks {
                         continue;
                     }
                     out.emit(Emit::Event(DomainEvent::PresenceChanged {
-                        member: member.id,
+                        member: id,
                         presence: presence(&session.status),
                         at: session.at,
                     }))
@@ -533,5 +552,29 @@ mod tests {
         assert_eq!(m.id, MemberId::new("claude-s1"));
         assert_eq!(m.name, "claude · airshell");
         assert_eq!(m.agent().map(|a| &a.presence), Some(&Presence::Working));
+        assert_eq!(m.agent().map(|a| a.role), Some(AgentRole::Worker));
+    }
+
+    #[test]
+    fn a_titled_session_goes_by_its_title_and_a_machines_agents_name_makes_it_that_agent() {
+        let dir = std::env::temp_dir().join(format!("gc-hooks-title-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let transcript = dir.join("s1.jsonl");
+        std::fs::write(
+            &transcript,
+            r#"{"type":"custom-title","customTitle":"liet","sessionId":"s1"}
+{"type":"user","uuid":"a","message":{"content":"oi"}}
+"#,
+        )
+        .unwrap();
+        let mut session = claude("UserPromptSubmit", None).unwrap();
+        session.transcript = Some(transcript);
+        let m = member(&session, &HostId::new("arrakis"));
+        assert_eq!(
+            (m.id.to_string().as_str(), m.name.as_str()),
+            ("claude-s1", "liet")
+        );
+        assert_eq!(m.agent().map(|a| a.role), Some(AgentRole::HostAgent));
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

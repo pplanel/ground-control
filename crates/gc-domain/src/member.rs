@@ -78,6 +78,30 @@ pub enum AgentRole {
     HostAgent,
 }
 
+/// The machines' own agents, by name: Liet on arrakis, Duncan on caladan,
+/// Thufir on imperium.
+pub const HOST_AGENTS: [&str; 3] = ["liet", "duncan", "thufir"];
+
+impl AgentRole {
+    /// The role of an agent session named `name`: a machine's own agent
+    /// when it has one of their names (see [`HOST_AGENTS`]), whatever
+    /// runs it, else `otherwise`.
+    ///
+    /// ```
+    /// use gc_domain::member::AgentRole;
+    ///
+    /// assert_eq!(AgentRole::named("Liet", AgentRole::Worker), AgentRole::HostAgent);
+    /// assert_eq!(AgentRole::named("tail-fix", AgentRole::Worker), AgentRole::Worker);
+    /// ```
+    pub fn named(name: &str, otherwise: Self) -> Self {
+        if HOST_AGENTS.contains(&name.to_lowercase().as_str()) {
+            Self::HostAgent
+        } else {
+            otherwise
+        }
+    }
+}
+
 /// What an agent is doing. Matches workmux's statuses, plus idle, and
 /// typing and running a tool for agents that say that much (held Claude
 /// Code sessions).

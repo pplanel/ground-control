@@ -2,12 +2,14 @@
 //!
 //! Claude Code keeps each session as a JSON-lines transcript under its
 //! config directory, in `projects/<project path, slashes as dashes>/`.
-//! This connector follows the newest session of each project and posts,
-//! in the project's room, what was said: the prompts typed, and the
-//! agent's replies (tool calls, tool results and lines Claude Code adds
-//! itself are left out). It reads only the end of a transcript, which can
-//! run to a hundred megabytes, and only when it has grown. Parsing
-//! follows claude-mesh's `session.rs`.
+//! This connector follows the newest running session of each project
+//! (one `claude agents --json` lists, and Ground Control doesn't hold)
+//! and posts, in the project's room, what was said: the prompts typed,
+//! and the agent's replies (tool calls, tool results and lines Claude Code
+//! adds itself are left out). A session that ends leaves; an old
+//! transcript never makes a member. It reads only the end of a
+//! transcript, which can run to a hundred megabytes, and only when it has
+//! grown. Parsing follows claude-mesh's `session.rs`.
 //!
 //! Nothing leaves the machine: the transcripts are read where they are.
 
@@ -26,6 +28,7 @@ use jiff::Timestamp;
 use serde::Deserialize;
 
 use crate::claude::Held;
+use crate::claude::peers::{Listing, Session};
 use crate::connector::{Connector, Emit, NoActions, NoSignals, NoTabs, Outbox};
 use crate::hooks;
 
@@ -50,12 +53,16 @@ pub struct ClaudeSessions {
     agent: Member,
     /// Sessions Ground Control holds: their transcripts are theirs to tell.
     held: Option<Held>,
+    /// Which sessions are running, and their names.
+    listing: Listing,
 }
 
 impl ClaudeSessions {
     /// Sessions under the Claude Code `config` directory, for `projects`
-    /// (each with its path on disk). Prompts are posted as `me`, replies
-    /// as `agent`, an agent on `host`.
+    /// (each with its path on disk), running as `claude agents` lists them
+    /// with that directory. Prompts are posted as `me`, replies as
+    /// `agent`, an agent on `host`; its name stands for a session's own
+    /// while the session has none.
     pub fn new(
         config: impl Into<PathBuf>,
         projects: impl IntoIterator<Item = (ProjectId, PathBuf)>,
@@ -63,8 +70,10 @@ impl ClaudeSessions {
         agent: (&str, &str, HostId),
     ) -> Self {
         let (id, name, host) = agent;
+        let config = config.into();
         Self {
-            config: config.into(),
+            listing: Listing::Claude(Some(config.clone())),
+            config,
             projects: projects.into_iter().collect(),
             me,
             agent: Member {
@@ -85,6 +94,12 @@ impl ClaudeSessions {
     /// told by the held session itself.
     pub fn without(mut self, held: Held) -> Self {
         self.held = Some(held);
+        self
+    }
+
+    /// The same, learning the running sessions from `listing` instead.
+    pub fn with_listing(mut self, listing: Listing) -> Self {
+        self.listing = listing;
         self
     }
 }
@@ -125,6 +140,32 @@ fn title(text: &str) -> Option<String> {
             .flatten()
             .filter(|t| !t.is_empty())
     })
+}
+
+/// The session's name in the whole transcript at `path`: its last title,
+/// however far back. A long session's title can be many megabytes before
+/// its end, so this reads the whole file; only lines that mention a title
+/// are parsed.
+pub fn last_title(path: &Path) -> Option<String> {
+    use std::io::BufRead as _;
+    const MARK: &[u8] = b"custom-title";
+    let reader = std::io::BufReader::new(std::fs::File::open(path).ok()?);
+    reader
+        .split(b'\n')
+        .map_while(Result::ok)
+        .filter(|line| line.windows(MARK.len()).any(|w| w == MARK))
+        .filter_map(|line| title(&String::from_utf8_lossy(&line)))
+        .last()
+}
+
+/// How a session is shown: the name `claude agents` lists, else its
+/// `title`, else `fallback`; and whether that is the session's own name
+/// rather than a stand-in.
+fn name_of(listed: Option<&str>, title: Option<&str>, fallback: &str) -> (String, bool) {
+    match listed.or(title) {
+        Some(name) => (name.to_string(), true),
+        None => (fallback.to_string(), false),
+    }
 }
 
 /// The newest transcript in `dir`, if any.
@@ -257,113 +298,217 @@ impl Connector for ClaudeSessions {
         match action {}
     }
 
-    /// Introduces the agent in each project with a session, then posts
-    /// what is said as transcripts grow.
+    /// Introduces each project's running session, then posts what is said
+    /// as its transcript grows; the session leaves when it ends. While
+    /// the sessions can't be listed, nothing changes.
     fn watch(&mut self, out: Outbox) -> impl Future<Output = ()> + Send + 'static {
-        let config = self.config.clone();
-        let projects = self.projects.clone();
-        let me = self.me.clone();
-        let agent = self.agent.clone();
-        let held = self.held.clone();
+        let sessions = self.clone();
         async move {
-            let mut posted: HashSet<String> = HashSet::new();
-            let mut sizes: Vec<u64> = vec![0; projects.len()];
-            // Each session is its own member, as the peers know it: the
-            // same id, and its name (`claude --name`) when it has one.
-            let mut named: HashMap<MemberId, String> = HashMap::new();
-            let mut joined: HashSet<(usize, MemberId)> = HashSet::new();
-            // The session each project follows now: a newer one (a new
-            // session, `/clear`) takes its place, and the old one leaves.
-            let mut following: Vec<Option<MemberId>> = vec![None; projects.len()];
+            let mut follow = Follow::new(sessions.projects.len());
             loop {
-                for (i, (project, path)) in projects.iter().enumerate() {
-                    let held = |session: &str| held.as_ref().is_some_and(|h| h.holds(session));
-                    let Some(file) = newest(&transcripts(&config, path), held) else {
-                        continue;
-                    };
-                    let first = sizes[i] == 0;
-                    let Ok((mut text, len)) = tail(&file, TAIL) else {
-                        continue;
-                    };
-                    if len == sizes[i] {
-                        continue;
-                    }
-                    // The first time, go back until there's enough to show.
-                    let mut reach = TAIL;
-                    while first && said(&text).len() < FIRST && reach < len.min(FIRST_TAIL) {
-                        reach *= 4;
-                        match tail(&file, reach) {
-                            Ok((more, _)) => text = more,
-                            Err(_) => break,
-                        }
-                    }
-                    sizes[i] = len;
-                    let session = file
-                        .file_stem()
-                        .map(|s| s.to_string_lossy().into_owned())
-                        .unwrap_or_default();
-                    let id = MemberId::new(hooks::member_id("claude", &session));
-                    if let Some(old) = following[i].replace(id.clone())
-                        && old != id
-                    {
-                        joined.remove(&(i, old.clone()));
-                        if !following.contains(&Some(old.clone())) {
-                            // Coming back, it's upserted and joined again.
-                            named.remove(&old);
-                            out.emit(Emit::Event(DomainEvent::PresenceChanged {
-                                member: old,
-                                presence: Presence::Gone,
-                                at: Timestamp::now(),
-                            }))
-                            .await;
-                        }
-                    }
-                    let name = title(&text).unwrap_or_else(|| agent.name.clone());
-                    if named.get(&id) != Some(&name) {
-                        named.insert(id.clone(), name.clone());
-                        out.emit(Emit::Event(DomainEvent::MemberUpserted {
-                            member: Member {
-                                id: id.clone(),
-                                name,
-                                kind: agent.kind.clone(),
-                            },
-                            at: Timestamp::now(),
-                        }))
-                        .await;
-                    }
-                    if joined.insert((i, id.clone())) {
-                        out.emit(Emit::Event(DomainEvent::Joined {
-                            project: project.clone(),
-                            member: id.clone(),
-                        }))
-                        .await;
-                    }
-                    let mut new: Vec<Said> = said(&text)
-                        .into_iter()
-                        .filter(|s| !posted.contains(&s.uuid))
-                        .collect();
-                    if first {
-                        let skip = new.len().saturating_sub(FIRST);
-                        new.drain(..skip);
-                    }
-                    for line in new {
-                        posted.insert(line.uuid.clone());
-                        let from = if line.agent { id.clone() } else { me.clone() };
-                        out.emit(Emit::PostAt {
-                            about: About::Project(project.clone()),
-                            content: Content::Chat(Chat {
-                                from,
-                                mentions: Vec::new(),
-                                text: line.text,
-                            }),
-                            at: line.at,
-                        })
-                        .await;
-                    }
+                if let Some(running) = sessions.listing.sessions().await {
+                    sessions.look(&running, &mut follow, &out).await;
                 }
                 tokio::time::sleep(POLL).await;
             }
         }
+    }
+}
+
+/// What the connector keeps between looks.
+#[derive(Debug, Default)]
+struct Follow {
+    /// Lines posted already, by id.
+    posted: HashSet<String>,
+    /// How long each project's followed transcript was when last read.
+    sizes: Vec<u64>,
+    /// The session each project follows now: a newer one (a new session,
+    /// `/clear`) takes its place, and the old one leaves.
+    following: Vec<Option<MemberId>>,
+    /// The projects each followed session has joined, by index.
+    joined: HashSet<(usize, MemberId)>,
+    /// How each followed session was introduced: its name, and whether
+    /// that is its own.
+    named: HashMap<MemberId, (String, bool)>,
+    /// Each session's last title, by session id, once looked for.
+    titles: HashMap<String, Option<String>>,
+}
+
+impl Follow {
+    /// Nothing followed yet, in `projects` projects.
+    fn new(projects: usize) -> Self {
+        Self {
+            sizes: vec![0; projects],
+            following: vec![None; projects],
+            ..Self::default()
+        }
+    }
+
+    /// Project `i` stops following `old`, which leaves unless another
+    /// project follows it. Coming back, it's introduced and joined again.
+    async fn leave(&mut self, i: usize, old: MemberId, out: &Outbox) {
+        self.sizes[i] = 0;
+        self.joined.remove(&(i, old.clone()));
+        if self.following.contains(&Some(old.clone())) {
+            return;
+        }
+        self.named.remove(&old);
+        out.emit(Emit::Event(DomainEvent::PresenceChanged {
+            member: old,
+            presence: Presence::Gone,
+            at: Timestamp::now(),
+        }))
+        .await;
+    }
+
+    /// Session `session`'s last title, `text` being its transcript's new
+    /// end: a title there is the latest; else the one known, looked for
+    /// through the whole transcript at `file` the first time.
+    fn title(&mut self, session: &str, file: &Path, text: &str) -> Option<String> {
+        if let Some(found) = title(text) {
+            self.titles.insert(session.to_string(), Some(found));
+        }
+        self.titles
+            .entry(session.to_string())
+            .or_insert_with(|| last_title(file))
+            .clone()
+    }
+}
+
+/// A project's newest running session's transcript.
+#[derive(Debug)]
+struct Pick {
+    /// The transcript.
+    file: PathBuf,
+    /// The session's id.
+    session: String,
+    /// Its member's id, as the peers and hooks give it.
+    id: MemberId,
+    /// The name `claude agents` lists it by, if any.
+    listed: Option<String>,
+}
+
+impl ClaudeSessions {
+    /// The newest transcript of a session in `running` in the project at
+    /// `path`, leaving out held ones.
+    fn pick(&self, path: &Path, running: &[Session]) -> Option<Pick> {
+        let listed = |session: &str| running.iter().find(|s| s.session == session);
+        let skip = |session: &str| {
+            listed(session).is_none() || self.held.as_ref().is_some_and(|h| h.holds(session))
+        };
+        let file = newest(&transcripts(&self.config, path), skip)?;
+        let session = file.file_stem()?.to_string_lossy().into_owned();
+        Some(Pick {
+            id: MemberId::new(hooks::member_id("claude", &session)),
+            listed: listed(&session).and_then(|s| s.name.clone()),
+            file,
+            session,
+        })
+    }
+
+    /// One look at every project: follows its newest running session, or
+    /// lets the one it followed leave when none runs.
+    async fn look(&self, running: &[Session], follow: &mut Follow, out: &Outbox) {
+        for (i, (_, path)) in self.projects.iter().enumerate() {
+            let pick = self.pick(path, running);
+            let now = pick.as_ref().map(|p| p.id.clone());
+            if follow.following[i] != now
+                && let Some(old) = std::mem::replace(&mut follow.following[i], now)
+            {
+                follow.leave(i, old, out).await;
+            }
+            if let Some(pick) = pick {
+                self.read(i, &pick, follow, out).await;
+            }
+        }
+    }
+
+    /// Reads project `i`'s session in `pick` if its transcript grew:
+    /// introduces it, joins it, and posts what is new.
+    async fn read(&self, i: usize, pick: &Pick, follow: &mut Follow, out: &Outbox) {
+        let first = follow.sizes[i] == 0;
+        let Ok((mut text, len)) = tail(&pick.file, TAIL) else {
+            return;
+        };
+        if len == follow.sizes[i] {
+            return;
+        }
+        // The first time, go back until there's enough to show.
+        let mut reach = TAIL;
+        while first && said(&text).len() < FIRST && reach < len.min(FIRST_TAIL) {
+            reach *= 4;
+            match tail(&pick.file, reach) {
+                Ok((more, _)) => text = more,
+                Err(_) => break,
+            }
+        }
+        follow.sizes[i] = len;
+        let title = follow.title(&pick.session, &pick.file, &text);
+        let named = name_of(pick.listed.as_deref(), title.as_deref(), &self.agent.name);
+        self.introduce(&pick.id, named, follow, out).await;
+        let project = &self.projects[i].0;
+        if follow.joined.insert((i, pick.id.clone())) {
+            out.emit(Emit::Event(DomainEvent::Joined {
+                project: project.clone(),
+                member: pick.id.clone(),
+            }))
+            .await;
+        }
+        let mut new: Vec<Said> = said(&text)
+            .into_iter()
+            .filter(|s| !follow.posted.contains(&s.uuid))
+            .collect();
+        if first {
+            let skip = new.len().saturating_sub(FIRST);
+            new.drain(..skip);
+        }
+        for line in new {
+            follow.posted.insert(line.uuid.clone());
+            let from = if line.agent {
+                pick.id.clone()
+            } else {
+                self.me.clone()
+            };
+            out.emit(Emit::PostAt {
+                about: About::Project(project.clone()),
+                content: Content::Chat(Chat {
+                    from,
+                    mentions: Vec::new(),
+                    text: line.text,
+                }),
+                at: line.at,
+            })
+            .await;
+        }
+    }
+
+    /// Introduces session member `id` as `named` (see [`name_of`]) unless
+    /// it already is: by its own name, upserted, or by the configured
+    /// agent's, inferred, which a name another source knows wins over.
+    async fn introduce(
+        &self,
+        id: &MemberId,
+        named: (String, bool),
+        follow: &mut Follow,
+        out: &Outbox,
+    ) {
+        if follow.named.get(id) == Some(&named) {
+            return;
+        }
+        follow.named.insert(id.clone(), named.clone());
+        let (name, own) = named;
+        let member = Member {
+            id: id.clone(),
+            name,
+            kind: self.agent.kind.clone(),
+        };
+        let at = Timestamp::now();
+        let event = if own {
+            DomainEvent::MemberUpserted { member, at }
+        } else {
+            DomainEvent::MemberInferred { member, at }
+        };
+        out.emit(Emit::Event(event)).await;
     }
 }
 
@@ -422,5 +567,75 @@ mod tests {
             "the newest one is held: the terminal's is followed"
         );
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_title_far_before_the_end_is_still_found_and_the_last_one_wins() {
+        let dir = std::env::temp_dir().join(format!("gc-title-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("s.jsonl");
+        let filler = format!(r#"{{"type":"assistant","blob":"{}"}}"#, "x".repeat(1024));
+        let mut text = String::new();
+        text.push_str(r#"{"type":"custom-title","customTitle":"first","sessionId":"s"}"#);
+        text.push('\n');
+        text.push_str(r#"{"type":"custom-title","customTitle":"liet","sessionId":"s"}"#);
+        text.push('\n');
+        for _ in 0..(2 * TAIL as usize / filler.len()) {
+            text.push_str(&filler);
+            text.push('\n');
+        }
+        std::fs::write(&file, &text).unwrap();
+        let (end, _) = tail(&file, TAIL).unwrap();
+        assert_eq!(title(&end), None, "not in the end");
+        assert_eq!(last_title(&file).as_deref(), Some("liet"));
+        std::fs::write(&file, &filler).unwrap();
+        assert_eq!(last_title(&file), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_session_goes_by_its_listed_name_then_its_title_then_the_agents() {
+        assert_eq!(
+            name_of(Some("liet"), Some("old"), "Claude"),
+            ("liet".into(), true)
+        );
+        assert_eq!(name_of(None, Some("liet"), "Claude"), ("liet".into(), true));
+        assert_eq!(
+            name_of(None, None, "Claude"),
+            ("Claude".into(), false),
+            "a stand-in, not its own"
+        );
+    }
+
+    #[test]
+    fn only_a_running_unheld_sessions_transcript_is_picked() {
+        let root = std::env::temp_dir().join(format!("gc-pick-{}", std::process::id()));
+        let project = root.join("src/gc");
+        let dir = transcripts(&root, &project);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("aaaaaaaa-live.jsonl"), "").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(dir.join("bbbbbbbb-dead.jsonl"), "").unwrap();
+        let sessions = ClaudeSessions::new(
+            &root,
+            [(ProjectId::new("gc"), project.clone())],
+            MemberId::new("pedro"),
+            ("claude", "Claude", HostId::new("arrakis")),
+        );
+        let running = |id: &str, name: Option<&str>| Session {
+            pid: 1,
+            cwd: project.clone(),
+            kind: "interactive".into(),
+            session: id.into(),
+            name: name.map(str::to_string),
+        };
+        let pick = sessions
+            .pick(&project, &[running("aaaaaaaa-live", Some("liet"))])
+            .expect("the live one, though older");
+        assert_eq!(pick.session, "aaaaaaaa-live");
+        assert_eq!(pick.id, MemberId::new("claude-aaaaaaaa"));
+        assert_eq!(pick.listed.as_deref(), Some("liet"));
+        assert!(sessions.pick(&project, &[]).is_none(), "none running");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }
