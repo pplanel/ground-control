@@ -364,12 +364,42 @@ impl Model {
     }
 
     /// The pages `plug` keeps about projects, which its tab shows one at
-    /// a time.
+    /// a time, under the tab bar.
     pub(crate) fn pages_of(plug: &Plug) -> Vec<&PageSpec> {
         plug.pages
             .iter()
             .filter(|p| p.about == SubjectKind::Project)
             .collect()
+    }
+
+    /// The pages of the open project's tab, by title, and which one
+    /// shows; fewer than two leave nothing to choose between, and the
+    /// tab bar shows no row for them. Each kind of tab says here what
+    /// its pages are, and in `tab_on_page` how to put one up.
+    pub fn tab_pages(&self) -> (Vec<String>, usize) {
+        match self.project_tab() {
+            Some(ProjectTab::Connector(open)) => {
+                let Some(plug) = self.plug_of(open) else {
+                    return (Vec::new(), 0);
+                };
+                let pages = Self::pages_of(plug);
+                let current = pages.iter().position(|p| p.id == *open).unwrap_or(0);
+                (pages.iter().map(|p| p.label.clone()).collect(), current)
+            }
+            _ => (Vec::new(), 0),
+        }
+    }
+
+    /// The open project's tab showing its page at `index`, among
+    /// [`Model::tab_pages`]; `None` when it has no such page.
+    pub(crate) fn tab_on_page(&self, index: usize) -> Option<ProjectTab> {
+        match self.project_tab()? {
+            ProjectTab::Connector(open) => {
+                let page = Self::pages_of(self.plug_of(open)?).get(index)?.id.clone();
+                Some(ProjectTab::Connector(page))
+            }
+            _ => None,
+        }
     }
 
     /// The plugged connector that keeps `page`.

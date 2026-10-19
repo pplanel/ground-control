@@ -233,13 +233,13 @@ impl Keymap {
                     None,
                 ),
                 bind(
-                    vec![vec![key!(']'), key!(p)]],
+                    vec![vec![key!(n)]],
                     Intent::NextPending,
                     "next request waiting",
                     None,
                 ),
                 bind(
-                    vec![vec![key!('['), key!(p)]],
+                    vec![vec![key!(shift - n)]],
                     Intent::PreviousPending,
                     "previous request waiting",
                     None,
@@ -257,15 +257,15 @@ impl Keymap {
                     None,
                 ),
                 bind(
-                    vec![vec![key!(']'), key!(t)]],
-                    Intent::NextTable,
-                    "next table in a connector's tab",
+                    vec![vec![key!(']')]],
+                    Intent::NextPage,
+                    "next page of the tab",
                     None,
                 ),
                 bind(
-                    vec![vec![key!('['), key!(t)]],
-                    Intent::PreviousTable,
-                    "previous table in a connector's tab",
+                    vec![vec![key!('[')]],
+                    Intent::PreviousPage,
+                    "previous page of the tab",
                     None,
                 ),
                 bind(

@@ -21,6 +21,9 @@ pub struct ProjectHeader {
     /// Its logo, made to fit the header's row; without one, the
     /// project's glyph stands in.
     pub icon: Option<Picture>,
+    /// Where in the project you are, after its name: the open tab, and
+    /// the page shown when the tab has several (`Linear`, `Issues`).
+    pub trail: Vec<String>,
     /// Where its working copy is, as shown: `~/src/ground-control`.
     pub path: Option<String>,
     /// Its repository, `owner/name`.
@@ -39,13 +42,13 @@ pub struct ProjectHeader {
     pub needs_you: usize,
 }
 
-/// One line: the project's logo (or glyph), its name, path, repository,
-/// branch with how it stands, its worktrees, and on the right what needs
-/// you. Where the line is short, the worktrees, the path and then the
-/// repository give way, in that order.
+/// One line: the project's logo (or glyph), its name and where in it you
+/// are, its path, repository, branch with how it stands, its worktrees,
+/// and on the right what needs you. Where the line is short, the
+/// worktrees, the path and then the repository give way, in that order.
 ///
 /// ```text
-/// ◈ claude-mesh   ~/src/claude-mesh   pplanel/claude-mesh   fix/tail-race ↑9 ↓1 ●2   ⎇ 1      1 needs you
+/// ◈ claude-mesh › Linear › Issues   ~/src/claude-mesh   pplanel/claude-mesh   fix/tail-race ↑9 ↓1 ●2   ⎇ 1      1 needs you
 /// ```
 #[derive(Debug, Clone, Copy)]
 pub struct Header<'a> {
@@ -131,6 +134,10 @@ impl Widget for Header<'_> {
                     .add_modifier(Modifier::BOLD),
             ),
         ];
+        for step in &h.trail {
+            left.push(Span::styled(" › ", theme.text_subtle));
+            left.push(Span::styled(step.clone(), theme.text));
+        }
         let right = if h.needs_you > 0 {
             vec![Span::styled(
                 format!("{} needs you", h.needs_you),
@@ -207,6 +214,7 @@ mod tests {
         ProjectHeader {
             name: "claude-mesh".into(),
             icon: None,
+            trail: Vec::new(),
             path: Some("~/src/claude-mesh".into()),
             repository: Some("pplanel/claude-mesh".into()),
             branch: Some("main".into()),
@@ -266,5 +274,17 @@ mod tests {
         let text = line(&header, 20);
         assert!(!text.contains('◈'), "{text}");
         assert_eq!(text.chars().skip(2).collect::<String>(), " airshell");
+    }
+
+    #[test]
+    fn the_trail_follows_the_name_and_stays_when_the_line_is_short() {
+        let header = ProjectHeader {
+            trail: vec!["Linear".into(), "Issues".into()],
+            ..mesh()
+        };
+        assert_eq!(
+            line(&header, 60),
+            "◈ claude-mesh › Linear › Issues   main ↑9 ●2     1 needs you"
+        );
     }
 }

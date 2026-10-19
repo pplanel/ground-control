@@ -47,7 +47,6 @@ use gc_ui::prose::{self, Prose};
 use gc_ui::section::Section;
 use gc_ui::state::{StatePanel, StateRow};
 use gc_ui::table::DataTable;
-use gc_ui::tabs::TabBar;
 use gc_ui::verbatim::{self, Verbatim};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -268,13 +267,6 @@ pub(crate) enum Body {
         /// Whether the feed has focus.
         focused: bool,
     },
-    /// Tabs to choose from, such as a connector's pages.
-    Tabs {
-        /// Their labels.
-        labels: Vec<String>,
-        /// Which one is up.
-        current: usize,
-    },
     /// A table of values under headings.
     Table {
         /// Its headings.
@@ -290,14 +282,14 @@ pub(crate) enum Body {
 
 impl Block {
     /// A block showing `body`, untitled, as tall as what it holds: a line
-    /// for a note or tabs, a row per value, pair or item, two per member
+    /// for a note, a row per value, pair or item, two per member
     /// or button (bar the last one's blank line), a text, an intro,
     /// fields or a verbatim text as it wraps; a feed, cards or a table
     /// fill their region.
     pub(crate) fn new(body: Body) -> Self {
         let rows = |n: usize| Height::Rows(u16::try_from(n).unwrap_or(u16::MAX));
         let height = match &body {
-            Body::Note { .. } | Body::Tabs { .. } => rows(1),
+            Body::Note { .. } => rows(1),
             Body::State(state) => rows(state.len()),
             Body::Pairs(pairs) => rows(pairs.len()),
             Body::Buttons(buttons) => Height::Rows(Buttons::height(buttons.len())),
@@ -464,9 +456,6 @@ fn draw(body: &Body, theme: &Theme, frame: &mut Frame, area: Rect) {
             Feed::new(rows, theme).selected(*selected).focused(*focused),
             area,
         ),
-        Body::Tabs { labels, current } => {
-            frame.render_widget(TabBar::new(labels, *current, theme), area);
-        }
         Body::Table {
             columns,
             rows,

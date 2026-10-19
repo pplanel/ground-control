@@ -57,10 +57,10 @@ pub enum Intent {
     NextTab,
     /// Show the room's previous tab.
     PreviousTab,
-    /// Show the next table in a connector's tab.
-    NextTable,
-    /// Show the previous table in a connector's tab.
-    PreviousTable,
+    /// Show the next page of the room's tab, wrapping around.
+    NextPage,
+    /// Show the previous page of the room's tab, wrapping around.
+    PreviousPage,
     /// Open the room switcher.
     Switch,
     /// Show or hide what the app counts about itself.
@@ -97,8 +97,8 @@ impl Intent {
         Self::PreviousPending,
         Self::NextTab,
         Self::PreviousTab,
-        Self::NextTable,
-        Self::PreviousTable,
+        Self::NextPage,
+        Self::PreviousPage,
         Self::Switch,
         Self::Metrics,
         Self::Answer,
@@ -137,8 +137,8 @@ impl Intent {
             Self::PreviousPending => "pending.previous",
             Self::NextTab => "tab.next",
             Self::PreviousTab => "tab.previous",
-            Self::NextTable => "table.next",
-            Self::PreviousTable => "table.previous",
+            Self::NextPage => "page.next",
+            Self::PreviousPage => "page.previous",
             Self::Switch => "switch",
             Self::Metrics => "metrics",
             Self::Answer => "answer",

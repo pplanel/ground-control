@@ -3,10 +3,10 @@ source: crates/gc-app/tests/navigation.rs
 expression: "render(&m, 120, 36)"
 ---
 "                                                                                                                        "
-" ◈ claude-mesh   ~/src/pplanel/claude-mesh   pplanel/claude-mesh   fix/tail-race ↑9 ↓1 ●2   ⎇ 1             1 needs you "
+" ◈ claude-mesh › Overview   ~/src/pplanel/claude-mesh   pplanel/claude-mesh   fix/tail-race ↑9 ↓1 ●2        1 needs you "
 "                                                                                                                        "
-"  Overview · Agents · GitHub · Linear · Settings                                                                        "
-"                                                                                                                        "
+" ╭ Overview ╮  Agents    GitHub    Linear    Settings                                                                   "
+" ╯          ╰────────────────────────────────────────────────────────────────────────────────────────────────────────── "
 " ▄▀▀▀ █    ▄▀▀▄ █  █ █▀▀▄ █▀▀▀     █▄ ▄█ █▀▀▀ ▄▀▀▀ █  █   Keeps Claude Code's sessions, memory, plans and history the   "
 " █    █    █▀▀█ █  █ █  █ █▀▀  ▀▀▀ █ ▀ █ █▀▀   ▀▀▄ █▀▀█   same on every Mac, over airshell.                             "
 "  ▀▀▀ ▀▀▀▀ ▀  ▀  ▀▀  ▀▀▀  ▀▀▀▀     ▀   ▀ ▀▀▀▀ ▀▀▀  ▀  ▀                                                                 "

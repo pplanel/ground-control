@@ -1,13 +1,12 @@
 ---
 source: crates/gc-app/tests/inspector.rs
-assertion_line: 281
 expression: "render(&m, 100, 36)"
 ---
 "                                                                                                    "
 " ◈╭ Liet ────────────────────────────────────────────────────────────────────────────────────────╮u "
 "  │  role   host agent                                                                           │  "
 "  │  host   arrakis                                                                              │  "
-"  │  doing  ● working                                                                            │  "
+" ─│  doing  ● working                                                                            │─ "
 " M│  runs   Claude Code                                                                          │─ "
 "  │  in     ground-control, nix-darwin                                                           │  "
 "  │                                                                                              │  "

@@ -905,7 +905,7 @@ fn request_of(m: &Model, agent: &str) -> PermissionId {
 #[test]
 fn next_pending_selects_the_request_and_a_approves_it() {
     let mut m = in_ground_control();
-    press(&mut m, "]p");
+    press(&mut m, "n");
     assert_eq!(m.focus(), Panel::Feed);
     let permission = request_of(&m, "rooms");
     assert_eq!(
@@ -924,7 +924,7 @@ fn keys_never_decide_what_isnt_selected() {
     assert_eq!(
         m.status(),
         Some(&gc_app::Status::Info(
-            "select a request first: ]p goes to the next one".into()
+            "select a request first: n goes to the next one".into()
         ))
     );
     ctrl(&mut m, 'l');
@@ -960,20 +960,20 @@ fn pending_jumps_go_both_ways_and_stop_at_the_ends() {
                 _ => None,
             })
     };
-    press(&mut m, "]p");
+    press(&mut m, "n");
     assert_eq!(selected_request(&m), Some(tail_fix.clone()), "oldest first");
-    press(&mut m, "]p");
+    press(&mut m, "n");
     assert_eq!(selected_request(&m), Some(rooms.clone()));
-    press(&mut m, "]p");
+    press(&mut m, "n");
     assert_eq!(selected_request(&m), Some(rooms), "stays at the last");
-    press(&mut m, "[p");
+    press(&mut m, "N");
     assert_eq!(selected_request(&m), Some(tail_fix));
 }
 
 #[tokio::test(start_paused = true)]
 async fn an_approval_comes_back_decided_with_the_agent_answering() {
     let mut m = in_ground_control();
-    press(&mut m, "]p");
+    press(&mut m, "n");
     let effects = press(&mut m, "a");
     deliver(&mut m, running_mesh(), effects).await;
     assert_eq!(
@@ -1103,21 +1103,95 @@ fn a_connector_has_a_tab_only_while_plugged() {
 }
 
 #[test]
-fn bracket_t_walks_a_connectors_tables_and_gt_leaves_them_as_one_tab() {
+fn brackets_walk_a_tabs_pages_and_gt_leaves_them_as_one_tab() {
     let mut m = in_ground_control();
     press(&mut m, "gtgt");
-    press(&mut m, "]t");
+    press(&mut m, "]");
     assert_eq!(tab_name(&m).as_deref(), Some("github.workflows"));
-    press(&mut m, "[t[t");
+    press(&mut m, "[[");
     assert_eq!(tab_name(&m).as_deref(), Some("github.secrets"), "around");
     press(&mut m, "gT");
     assert_eq!(m.project_tab(), Some(&ProjectTab::Agents));
-    press(&mut m, "]t");
+    press(&mut m, "]");
     assert!(
-        matches!(m.status(), Some(gc_app::Status::Info(s)) if s.contains("connector's tab")),
+        matches!(m.status(), Some(gc_app::Status::Info(s)) if s.contains("single page")),
         "{:?}",
         m.status()
     );
+}
+
+/// The screen's rows as text.
+fn rows(m: &Model, width: u16, height: u16) -> Vec<String> {
+    let backend = render(m, width, height);
+    let buffer = backend.buffer();
+    (0..height)
+        .map(|y| (0..width).map(|x| buffer[(x, y)].symbol()).collect())
+        .collect()
+}
+
+#[test]
+fn brackets_wrap_around_a_tabs_pages() {
+    let mut m = in_ground_control();
+    press(&mut m, "gtgt");
+    assert_eq!(tab_name(&m).as_deref(), Some("github.issues"));
+    press(&mut m, "]]]");
+    assert_eq!(tab_name(&m).as_deref(), Some("github.secrets"));
+    press(&mut m, "]");
+    assert_eq!(tab_name(&m).as_deref(), Some("github.issues"), "around");
+    press(&mut m, "[");
+    assert_eq!(tab_name(&m).as_deref(), Some("github.secrets"), "and back");
+}
+
+#[test]
+fn only_a_tab_of_several_pages_shows_them_under_it() {
+    let mut m = in_ground_control();
+    let pages_row = |m: &Model| rows(m, 120, 36).into_iter().find(|r| r.contains('▸'));
+    assert_eq!(pages_row(&m), None, "the overview is one page");
+    press(&mut m, "gtgt");
+    let row = pages_row(&m).expect("GitHub's pages show");
+    assert!(
+        row.contains("▸ Issues") && row.contains("Workflows") && row.contains("Secrets"),
+        "{row}"
+    );
+    press(&mut m, "]");
+    let row = pages_row(&m).expect("GitHub's pages show");
+    assert!(
+        row.contains("▸ Workflows"),
+        "the shown page is marked: {row}"
+    );
+    press(&mut m, "gt");
+    assert_eq!(m.tab_pages().0.len(), 1, "Linear's tab is one page");
+    assert_eq!(pages_row(&m), None, "no row for one page");
+}
+
+#[test]
+fn the_header_says_which_tab_and_page_are_up() {
+    let mut m = in_ground_control();
+    let header = |m: &Model| rows(m, 120, 36)[1].clone();
+    assert!(header(&m).contains("ground-control › Overview "));
+    press(&mut m, "gtgt]");
+    assert!(
+        header(&m).contains("ground-control › GitHub › Workflows "),
+        "{}",
+        header(&m)
+    );
+    press(&mut m, "gt");
+    assert!(header(&m).contains("ground-control › Linear "));
+}
+
+#[test]
+fn brackets_are_typed_not_taken_while_writing_or_in_a_form() {
+    let mut m = in_ground_control();
+    press(&mut m, "gtgt");
+    press(&mut m, "i]x[");
+    assert_eq!(m.draft(), "]x[");
+    assert_eq!(tab_name(&m).as_deref(), Some("github.issues"));
+    let mut m = in_ground_control();
+    press(&mut m, "gtgt");
+    send(&mut m, "/gh run");
+    assert!(m.form_open());
+    press(&mut m, "][");
+    assert_eq!(tab_name(&m).as_deref(), Some("github.issues"));
 }
 
 #[test]
@@ -1125,7 +1199,7 @@ fn a_tabs_go_to_key_and_a_waiting_request_bring_their_tab_up() {
     let mut m = in_ground_control();
     press(&mut m, "gae");
     assert_eq!(tab_name(&m).as_deref(), Some("github.environments"));
-    press(&mut m, "]p");
+    press(&mut m, "n");
     assert_eq!(
         m.project_tab(),
         Some(&ProjectTab::Agents),
@@ -1337,7 +1411,7 @@ async fn each_tab_120x36() {
     press(&mut m, "gt");
     for name in ["issues", "workflows", "environments", "secrets"] {
         insta::assert_snapshot!(format!("tab_{name}_120x36"), render(&m, 120, 36));
-        press(&mut m, "]t");
+        press(&mut m, "]");
     }
     press(&mut m, "gt");
     insta::assert_snapshot!("tab_linear_120x36", render(&m, 120, 36));

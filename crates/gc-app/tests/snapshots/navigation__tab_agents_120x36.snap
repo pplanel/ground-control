@@ -3,10 +3,10 @@ source: crates/gc-app/tests/navigation.rs
 expression: "render(&m, 120, 36)"
 ---
 "                                                                                                                        "
-" ◈ ground-control   ~/src/pplanel/ground-control   pplanel/ground-control   main ↑2 ●3   ⎇ 2                1 needs you "
+" ◈ ground-control › Agents   ~/src/pplanel/ground-control   pplanel/ground-control   main ↑2 ●3   ⎇ 2       1 needs you "
 "                                                                                                                        "
-"  Overview · Agents · GitHub · Linear · Settings                                                                        "
-"                                                                                                                        "
+"   Overview  ╭ Agents ╮  GitHub    Linear    Settings                                                                   "
+" ────────────╯        ╰──────────────────────────────────────────────────────────────────────────────────────────────── "
 " Members ────────────────  Chat ─────────────────────────────────────────────────────────────────────────────────────── "
 "  ○ ✻ coordinator                                                                                                       "
 "    coordinator · arrakis                                                                                               "

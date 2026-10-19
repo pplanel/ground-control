@@ -421,7 +421,7 @@ fn decide(model: &mut Model, decision: Decision, origin: Origin) -> Vec<Effect> 
             let why = if pending.is_empty() {
                 "no requests waiting here"
             } else {
-                "select a request first: ]p goes to the next one"
+                "select a request first: n goes to the next one"
             };
             model.status = Some(Status::Info(why.into()));
             vec![]
@@ -504,8 +504,8 @@ fn act(model: &mut Model, intent: Intent, origin: Origin) -> Vec<Effect> {
         }
         Intent::NextTab => step_tab(model, true),
         Intent::PreviousTab => step_tab(model, false),
-        Intent::NextTable => step_table(model, true),
-        Intent::PreviousTable => step_table(model, false),
+        Intent::NextPage => step_page(model, true),
+        Intent::PreviousPage => step_page(model, false),
         Intent::NextButton => return step_button(model, true),
         Intent::PreviousButton => return step_button(model, false),
         Intent::NextPending => jump_to_pending(model, true),
@@ -748,29 +748,22 @@ fn step_tab(model: &mut Model, forward: bool) {
     show_tab(model, tabs[next].clone());
 }
 
-/// Shows the next (or previous) page of the connector whose tab is up,
-/// wrapping around.
-fn step_table(model: &mut Model, forward: bool) {
-    let Some(here) = model.page().cloned() else {
-        model.status = Some(Status::Info(
-            "only a connector's tab has pages to go through".into(),
-        ));
+/// Shows the next (or previous) page of the tab that is up, wrapping
+/// around, as Shift-L and Shift-H do with the tabs.
+fn step_page(model: &mut Model, forward: bool) {
+    let (pages, at) = model.tab_pages();
+    if pages.len() < 2 {
+        model.status = Some(Status::Info("this tab is a single page".into()));
         return;
-    };
-    let Some(plug) = model.plug_of(&here) else {
-        return;
-    };
-    let pages: Vec<_> = Model::pages_of(plug)
-        .into_iter()
-        .map(|p| p.id.clone())
-        .collect();
-    let at = pages.iter().position(|p| *p == here).unwrap_or(0);
+    }
     let next = if forward {
         (at + 1) % pages.len()
     } else {
         (at + pages.len() - 1) % pages.len()
     };
-    show_tab(model, ProjectTab::Connector(pages[next].clone()));
+    if let Some(tab) = model.tab_on_page(next) {
+        show_tab(model, tab);
+    }
 }
 
 /// Puts `tab` up in the open project, with the focus in its middle.

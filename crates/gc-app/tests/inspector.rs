@@ -200,7 +200,7 @@ fn a_tool_call_selected_shows_its_command_whole_and_its_outputs_end_120x36() {
 #[test]
 fn a_permission_selected_shows_what_it_asks_and_the_keys_120x36() {
     let mut m = agents_tab(120);
-    press(&mut m, "]p");
+    press(&mut m, "n");
     let shown = screen(&m, 120);
     assert!(shown.contains("Edit asks"));
     assert!(shown.contains("crates/gc-app/src/view.rs"));
@@ -320,7 +320,7 @@ fn enter_on_a_tool_call_still_reads_it_whole() {
 #[test]
 fn a_request_open_over_the_page_answers_with_its_popups_keys() {
     let mut m = agents_tab(100);
-    press(&mut m, "]p");
+    press(&mut m, "n");
     press(&mut m, "o");
     assert!(
         screen(&m, 100).contains("always"),

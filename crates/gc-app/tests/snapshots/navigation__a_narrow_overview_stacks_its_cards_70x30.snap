@@ -3,10 +3,10 @@ source: crates/gc-app/tests/navigation.rs
 expression: "render(&m, 70, 30)"
 ---
 "                                                                      "
-" ◈ ground-control   pplanel/ground-control   main ↑2 ●3   1 needs you "
+" ◈ ground-control › Overview   main ↑2 ●3                 1 needs you "
 "                                                                      "
-"  Overview · Agents · GitHub · Linear · Settings                      "
-"                                                                      "
+" ╭ Overview ╮  Agents    GitHub    Linear    Settings                 "
+" ╯          ╰──────────────────────────────────────────────────────── "
 " ground-control   A terminal command center shaped like a chat lobby. "
 "                  Every project is a room, its control room: what it  "
 "                  is, who works on it and what waits for you, with a  "

@@ -3,10 +3,10 @@ source: crates/gc-app/tests/settings.rs
 expression: render(&m)
 ---
 "                                                                                                                        "
-" ◈ ground-control   ~/src/pplanel/ground-control   pplanel/ground-control   main ↑2 ●3   ⎇ 2                1 needs you "
+" ◈ ground-control › Settings   ~/src/pplanel/ground-control   pplanel/ground-control   main ↑2 ●3   ⎇ 2     1 needs you "
 "                                                                                                                        "
-"  Overview · Agents · Settings                                                                                          "
-"                                                                                                                        "
+"   Overview    Agents  ╭ Settings ╮                                                                                     "
+" ──────────────────────╯          ╰──────────────────────────────────────────────────────────────────────────────────── "
 " enter edits · this project's > every project's > default; a flag wins this run            Claude model ─────────────── "
 "                                                                                           what      the model /claude  "
 " setting               value                           from          seen                            new starts on      "

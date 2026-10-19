@@ -105,9 +105,9 @@ fn agents(model: &Model, room: &Room) -> Page {
     }
 }
 
-/// A connector's tab: its pages to choose from (when it has more than
-/// one), and the one shown, as the connector declared it and with what
-/// it last reported about the project. The first table in the main
+/// A connector's tab: the page shown, as the connector declared it and
+/// with what it last reported about the project; the tab bar lists its
+/// pages. The first table in the main
 /// region is the one rows are selected in.
 fn connector(model: &Model, project: &ProjectId) -> Page {
     let Some((pages, current)) = super::pages(model) else {
@@ -118,12 +118,6 @@ fn connector(model: &Model, project: &ProjectId) -> Page {
     };
     let reported = reported(model, project, spec);
     let mut main = Vec::new();
-    if pages.len() > 1 {
-        main.push(Block::new(Body::Tabs {
-            labels: pages.iter().map(|p| p.label.clone()).collect(),
-            current,
-        }));
-    }
     let mut selecting = true;
     let shown: Vec<Block> = reported
         .main

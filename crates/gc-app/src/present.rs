@@ -641,6 +641,7 @@ pub(crate) fn header(model: &Model, project: &ProjectId) -> ProjectHeader {
     ProjectHeader {
         name: project.to_string(),
         icon: model.pictures.icon(project).cloned(),
+        trail: Vec::new(),
         path: known
             .and_then(|p| p.path.as_deref())
             .map(|p| shown_path(p, home)),
@@ -668,24 +669,7 @@ pub(crate) fn project_tabs(model: &Model) -> (Vec<String>, usize) {
     let tabs = model.project_tabs();
     let here = model.project_tab().cloned().unwrap_or_default();
     let open_plug = model.page().and_then(|p| model.plug_of(p)).map(|p| &p.name);
-    let labels = tabs
-        .iter()
-        .map(|tab| match tab {
-            ProjectTab::Overview => "Overview".to_string(),
-            ProjectTab::Agents => "Agents".to_string(),
-            ProjectTab::Connector(page) => model
-                .plug_of(page)
-                .map(|plug| {
-                    if plug.title.is_empty() {
-                        plug.name.clone()
-                    } else {
-                        plug.title.clone()
-                    }
-                })
-                .unwrap_or_else(|| page.to_string()),
-            ProjectTab::Settings => "Settings".to_string(),
-        })
-        .collect();
+    let labels = tabs.iter().map(|tab| tab_label(model, tab)).collect();
     let current = tabs
         .iter()
         .position(|tab| match (tab, &here) {
@@ -696,6 +680,41 @@ pub(crate) fn project_tabs(model: &Model) -> (Vec<String>, usize) {
         })
         .unwrap_or(0);
     (labels, current)
+}
+
+/// What `tab` is called on the bar: a connector's by its title.
+fn tab_label(model: &Model, tab: &ProjectTab) -> String {
+    match tab {
+        ProjectTab::Overview => "Overview".to_string(),
+        ProjectTab::Agents => "Agents".to_string(),
+        ProjectTab::Connector(page) => model
+            .plug_of(page)
+            .map(|plug| {
+                if plug.title.is_empty() {
+                    plug.name.clone()
+                } else {
+                    plug.title.clone()
+                }
+            })
+            .unwrap_or_else(|| page.to_string()),
+        ProjectTab::Settings => "Settings".to_string(),
+    }
+}
+
+/// Where in the open project you are, for its header: the tab that is
+/// up, and the page shown when it has several (`Linear`, `Issues`).
+pub(crate) fn trail(model: &Model) -> Vec<String> {
+    let Some(tab) = model.project_tab() else {
+        return Vec::new();
+    };
+    let mut trail = vec![tab_label(model, tab)];
+    let (pages, current) = model.tab_pages();
+    if pages.len() > 1
+        && let Some(page) = pages.get(current)
+    {
+        trail.push(page.clone());
+    }
+    trail
 }
 
 /// The pages of the connector whose tab is up, and which is shown;

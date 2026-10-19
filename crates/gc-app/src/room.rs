@@ -31,22 +31,29 @@ pub(crate) fn render(model: &Model, room: &Room, frame: &mut Frame, area: Rect) 
     }
 }
 
-/// A project's header, its tabs, and the page of the tab that is up.
+/// A project's header, its tabs (with the open one's pages under it when
+/// it has several), and the page of the tab that is up.
 fn render_project(model: &Model, project: &ProjectId, frame: &mut Frame, area: Rect) {
     let theme = &model.theme;
     let inner = area.inner(Margin::new(1, 1));
+    let (labels, current) = present::project_tabs(model);
+    let (pages, page) = model.tab_pages();
+    let tabs = TabBar::new(&labels, current, theme).pages(&pages, page);
+    // The rule under the tabs sets the page off; a row of pages wants a
+    // blank line after it too.
+    let gap = u16::from(tabs.height() > 2);
     let [header, _, bar, _, body] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Length(1),
-        Constraint::Length(1),
-        Constraint::Length(1),
+        Constraint::Length(tabs.height()),
+        Constraint::Length(gap),
         Constraint::Fill(1),
     ])
     .areas(inner);
-    let shown = present::header(model, project);
+    let mut shown = present::header(model, project);
+    shown.trail = present::trail(model);
     frame.render_widget(Header::new(&shown, theme), header);
-    let (labels, current) = present::project_tabs(model);
-    frame.render_widget(TabBar::new(&labels, current, theme), bar);
+    frame.render_widget(tabs, bar);
     let shown = present::pages::project(model, project);
     page::render(&shown, focus(model), theme, frame, body);
 }
