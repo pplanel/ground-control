@@ -18,7 +18,7 @@ use ratatui_textarea::TextArea;
 use crate::complete::{Step, accept, cancel, complete};
 use crate::form::{self, OpenForm, Outcome};
 use crate::inspector;
-use crate::model::{Mode, Model, ProjectTab, Screen, Status};
+use crate::model::{AgentsPage, Mode, Model, ProjectTab, Screen, Status};
 use crate::nav::{Direction, Intent, Panel, Resolution, step};
 use crate::present;
 use crate::reader::{self, Reading};
@@ -350,7 +350,7 @@ fn show_request(model: &mut Model, permission: &PermissionId) {
     if model.screen != Screen::Room(room.clone()) {
         open_room(model, room);
     }
-    model.project_tab = ProjectTab::Agents;
+    model.put_tab(ProjectTab::Agents(AgentsPage::Chat));
     model.focus = Panel::Feed;
     model.selected_message = Some(message);
 }
@@ -460,9 +460,9 @@ fn jump_to_pending(model: &mut Model, forward: bool) {
     };
     model.selected_message = target.cloned();
     model.focus = Panel::Feed;
-    // In a project, requests are read in its agents' feed.
+    // In a project, requests are read in its agents' chat.
     if model.project_tab().is_some() {
-        model.project_tab = ProjectTab::Agents;
+        model.put_tab(ProjectTab::Agents(AgentsPage::Chat));
     }
 }
 
@@ -543,7 +543,9 @@ fn act(model: &mut Model, intent: Intent, origin: Origin) -> Vec<Effect> {
                 open_room(model, room);
             }
             (Panel::Members, _) => inspector::open(model),
-            (Panel::Feed, _) if model.page().is_some() => inspector::open(model),
+            (Panel::Feed, _) if model.page().is_some() || model.on_runtime() => {
+                inspector::open(model);
+            }
             (Panel::Feed, _) if model.project_tab() == Some(&ProjectTab::Settings) => {
                 edit_setting(model);
             }
@@ -691,6 +693,10 @@ fn move_selection(model: &mut Model, intent: Intent) {
             let rows: Vec<usize> = (0..present::table_rows(model).len()).collect();
             model.selected_row = step(&rows, model.selected_row.as_ref(), intent);
         }
+        Panel::Feed if model.on_runtime() => {
+            let rows: Vec<usize> = (0..present::runtime::rows(model).len()).collect();
+            model.selected_row = step(&rows, model.selected_row.as_ref(), intent);
+        }
         Panel::Feed if model.project_tab() == Some(&ProjectTab::Settings) => {
             let rows: Vec<usize> = (0..Key::ALL.len()).collect();
             model.selected_row = step(&rows, model.selected_row.as_ref(), intent);
@@ -732,14 +738,10 @@ fn step_tab(model: &mut Model, forward: bool) {
         return;
     };
     let tabs = model.project_tabs();
-    // A connector's tab is the same tab whichever page it shows.
-    let same = |tab: &ProjectTab| match (tab, &here) {
-        (ProjectTab::Connector(a), ProjectTab::Connector(b)) => {
-            model.plug_of(a).map(|p| &p.name) == model.plug_of(b).map(|p| &p.name)
-        }
-        _ => *tab == here,
-    };
-    let at = tabs.iter().position(same).unwrap_or(0);
+    let at = tabs
+        .iter()
+        .position(|tab| model.same_tab(tab, &here))
+        .unwrap_or(0);
     let next = if forward {
         (at + 1) % tabs.len()
     } else {
@@ -768,7 +770,7 @@ fn step_page(model: &mut Model, forward: bool) {
 
 /// Puts `tab` up in the open project, with the focus in its middle.
 fn show_tab(model: &mut Model, tab: ProjectTab) {
-    model.project_tab = tab;
+    model.put_tab(tab);
     model.selected_row = None;
     model.selected_button = None;
     model.focus = Panel::Feed;

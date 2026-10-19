@@ -46,6 +46,8 @@ pub struct SessionRow {
     pub tokens: Option<Tokens>,
     /// How long it has run, if its start is known.
     pub uptime: Option<Duration>,
+    /// Its own process, if told.
+    pub pid: Option<u32>,
     /// Subagents running; `None` when nothing tells them.
     pub subagents: Option<usize>,
     /// Background commands running; `None` unless the session is held.
@@ -153,6 +155,7 @@ fn session(
         uptime: runtime
             .and_then(|r| r.started)
             .and_then(|started| Duration::try_from(now.duration_since(started)).ok()),
+        pid: runtime.and_then(|r| r.pid),
         subagents,
         background,
         tasks,

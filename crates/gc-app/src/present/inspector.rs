@@ -7,13 +7,17 @@
 //!   and the end of what came out;
 //! - a permission request: who asks, the whole of what for, and the keys
 //!   that answer it;
-//! - a row of a connector's table: its cells, under their headings.
+//! - a row of a connector's table: its cells, under their headings;
+//! - on the Runtime page, an agent: its whole runtime and the tree of
+//!   processes under it; a subagent or a background command: what it is
+//!   for, how it went, and a command whole; a worktree: where it is, its
+//!   branch, HEAD, how it stands, and who works in it.
 //!
 //! Only what the world knows is shown: what it doesn't know yet (an
 //! agent's session, mode or model) isn't guessed. Anything else selected,
 //! such as a chat message, has no details.
 
-use gc_domain::id::{MemberId, MessageId, PageId};
+use gc_domain::id::{MemberId, MessageId, PageId, ToolCallId};
 use gc_domain::member::{AgentRole, MemberKind, Provider};
 use gc_domain::message::{Content, Message, PermissionRequest, PermissionState, ToolCall};
 use gc_domain::signal::{Tone, Value};
@@ -24,6 +28,7 @@ use crate::inspector::Selected;
 use crate::model::Model;
 use crate::nav::Intent;
 use crate::page::{Block, Body};
+use crate::present::runtime::{self as shown, Row, UNKNOWN};
 
 /// A selection's details: a title, then blocks, the first untitled for
 /// the title to go above it.
@@ -59,6 +64,7 @@ pub(crate) fn details(model: &Model, selected: &Selected, place: Place) -> Optio
         Selected::Member(member) => agent(model, member),
         Selected::Message(message) => message_details(model, message, place),
         Selected::Row { page, row } => table_row(model, page, *row),
+        Selected::Runtime(row) => runtime_row(model, row, place),
     }
 }
 
@@ -306,6 +312,262 @@ fn table_row(model: &Model, page: &PageId, row: usize) -> Option<Details> {
     Some(Details {
         title: format!("{label} · {} of {}", row + 1, rows.len()),
         blocks: vec![Block::new(Body::Fields(fields))],
+    })
+}
+
+/// A row of the Runtime page: an agent, a task or a worktree.
+fn runtime_row(model: &Model, row: &Row, place: Place) -> Option<Details> {
+    match row {
+        Row::Session(member) => session_details(model, member),
+        Row::Task { session, task } => task_details(model, session, task, place),
+        Row::Worktree(path) => worktree(model, path),
+    }
+}
+
+/// `value`, or [`UNKNOWN`] when it isn't told.
+fn told(value: Option<impl Into<String>>) -> String {
+    value.map_or_else(|| UNKNOWN.to_string(), Into::into)
+}
+
+/// Agent session `member`: how much is known of it, all of its runtime,
+/// and the processes under it, as a tree.
+fn session_details(model: &Model, member: &MemberId) -> Option<Details> {
+    let project = model.project_in_play()?;
+    let view = shown::view(model)?;
+    let row = view.sessions.into_iter().find(|s| s.member == *member)?;
+    let world = &model.world;
+    let runtime = world.runtime(member);
+    let known = match row.known {
+        gc_domain::runtime::Known::Full => "all: its own stream",
+        gc_domain::runtime::Known::Partial => "partial: from hooks",
+        gc_domain::runtime::Known::Unknown => "nothing reports on it",
+    };
+    let mut rows = Vec::new();
+    if let Some(agent) = world.member(member).and_then(|m| m.agent()) {
+        rows.push(StateRow {
+            label: "doing".into(),
+            value: StateValue::Presence(agent.presence.clone()),
+        });
+    }
+    let full = row.known == gc_domain::runtime::Known::Full;
+    let effort = match (&row.effort, full) {
+        (Some(effort), _) => effort.clone(),
+        (None, true) => "not set".into(),
+        (None, false) => UNKNOWN.into(),
+    };
+    let context = row.context.map_or_else(
+        || UNKNOWN.to_string(),
+        |c| match c.window {
+            Some(window) if c.percent().is_some() => format!(
+                "{} · {} of {}",
+                shown::context(Some(c)),
+                shown::thousands(c.used),
+                shown::thousands(window)
+            ),
+            _ => shown::context(Some(c)),
+        },
+    );
+    let tokens = row.tokens.map(|t| {
+        format!(
+            "{} · in {} · out {} · cache read {} · written {}",
+            shown::thousands(t.total()),
+            shown::thousands(t.input),
+            shown::thousands(t.output),
+            shown::thousands(t.cache_read),
+            shown::thousands(t.cache_write)
+        )
+    });
+    let count = |n: Option<usize>| told(n.map(|n| format!("{n} running")));
+    rows.extend([
+        text("known", known),
+        text("model", told(row.model.clone())),
+        text("mode", told(row.mode.clone())),
+        text("effort", effort),
+        text("context", context),
+        text("tokens", told(tokens)),
+        text("up", told(row.uptime.map(shown::span))),
+        text("pid", told(row.pid.map(|p| p.to_string()))),
+    ]);
+    if let Some(holder) = runtime.and_then(|r| r.holder) {
+        rows.push(text("held by", holder.to_string()));
+    }
+    let home = model.home.as_deref();
+    rows.extend([
+        text(
+            "in",
+            told(
+                runtime
+                    .and_then(|r| r.cwd.as_deref())
+                    .map(|p| super::shown_path(p, home)),
+            ),
+        ),
+        text("subagents", count(row.subagents)),
+        text("background", count(row.background)),
+    ]);
+    if let Some(worktree) = row
+        .worktree
+        .as_deref()
+        .and_then(|p| world.worktree_at(&project, p))
+        .filter(|w| !w.main)
+    {
+        rows.push(text("worktree", told(worktree.branch.clone())));
+    }
+    let mut blocks = vec![Block::new(Body::Fields(rows))];
+    let processes = world.processes(member);
+    let tree = if processes.is_empty() {
+        format!("{UNKNOWN} none seen")
+    } else {
+        processes
+            .iter()
+            .map(|p| {
+                let indent = "  ".repeat(usize::try_from(p.depth).unwrap_or(0));
+                let memory = p.memory.map_or_else(
+                    || "memory unavailable".to_string(),
+                    |kib| format!("{} MiB", kib / 1024),
+                );
+                format!(
+                    "{indent}{} · {} cpu · {} · {memory}\n{indent}  {}",
+                    p.pid,
+                    shown::cpu(p.cpu),
+                    shown::span(p.elapsed(model.now)),
+                    p.command
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    blocks.push(
+        Block::new(Body::Verbatim {
+            text: tree,
+            style: model.theme.text.into(),
+            tail: None,
+        })
+        .titled("Processes")
+        .fill(),
+    );
+    Some(Details {
+        title: row.name,
+        blocks,
+    })
+}
+
+/// Task `id` of `session`: what it is and is for, how it stands and
+/// ended, its tools, and a command whole.
+fn task_details(
+    model: &Model,
+    session: &MemberId,
+    id: &ToolCallId,
+    place: Place,
+) -> Option<Details> {
+    use gc_domain::runtime::TaskKind;
+    let world = &model.world;
+    let task = world.tasks(session).find(|t| t.id == *id)?;
+    let by = super::author(world, session).name;
+    let (title, kind) = match &task.kind {
+        TaskKind::Subagent { kind } => (
+            "Subagent".to_string(),
+            kind.as_deref().map_or_else(
+                || "subagent".to_string(),
+                |kind| format!("subagent · {kind}"),
+            ),
+        ),
+        TaskKind::Command { tool, .. } => (
+            format!("{tool} in the background"),
+            format!("background command · {tool}"),
+        ),
+    };
+    let mut rows = vec![
+        text("is", kind),
+        StateRow {
+            label: "state".into(),
+            value: StateValue::Signal(shown::task_state(task.state)),
+        },
+        text("by", by),
+        text("for", told(task.description.clone())),
+        text(
+            "started",
+            told(task.started.map(|at| super::ago(model.now, at))),
+        ),
+        text("ran", told(shown::ran(task, model.now).map(shown::span))),
+    ];
+    if let TaskKind::Subagent { .. } = task.kind {
+        rows.push(text("tools", told(task.tools.map(|n| n.to_string()))));
+        let last = task.last_tool.as_ref().map(|tool| {
+            if tool.summary.is_empty() {
+                tool.name.clone()
+            } else {
+                format!("{} · {}", tool.name, tool.summary)
+            }
+        });
+        rows.push(text("last tool", told(last)));
+    }
+    let outcome = match (&task.outcome, task.state.running()) {
+        (Some(outcome), _) => outcome.clone(),
+        (None, true) => "still running".into(),
+        (None, false) => UNKNOWN.into(),
+    };
+    rows.push(text("outcome", outcome));
+    let mut blocks = vec![Block::new(Body::Fields(rows))];
+    if let TaskKind::Command {
+        command: Some(command),
+        ..
+    } = &task.kind
+    {
+        blocks.push(verbatim(model, command, place).titled("Command"));
+    }
+    Some(Details { title, blocks })
+}
+
+/// The worktree at `path`: where it is, its branch and HEAD, how it
+/// stands against main, what's changed, and who works in it.
+fn worktree(model: &Model, path: &std::path::Path) -> Option<Details> {
+    let project = model.project_in_play()?;
+    let worktree = model
+        .world
+        .worktrees(&project)
+        .iter()
+        .find(|w| w.path == path)?;
+    let row = shown::view(model)?
+        .worktrees
+        .into_iter()
+        .find(|w| w.path == path)?;
+    let against = match (worktree.main, worktree.against_main) {
+        (true, _) => "is main".to_string(),
+        (false, None) => UNKNOWN.into(),
+        (false, Some(d)) => format!("{} ahead · {} behind", d.ahead, d.behind),
+    };
+    let changes = match worktree.dirty {
+        None => UNKNOWN.to_string(),
+        Some(0) => "clean".into(),
+        Some(n) => format!("{n} files"),
+    };
+    let agents = if row.agents.is_empty() {
+        "none".to_string()
+    } else {
+        row.agents.join(", ")
+    };
+    let rows = vec![
+        text("path", super::shown_path(path, model.home.as_deref())),
+        text(
+            "branch",
+            worktree.branch.clone().unwrap_or_else(|| "detached".into()),
+        ),
+        text("HEAD", worktree.head.clone()),
+        text(
+            "issue",
+            worktree.issue.clone().unwrap_or_else(|| "none".into()),
+        ),
+        text("main", against),
+        text("changes", changes),
+        text("agents", agents),
+    ];
+    let title = path.file_name().map_or_else(
+        || path.display().to_string(),
+        |n| n.to_string_lossy().into(),
+    );
+    Some(Details {
+        title,
+        blocks: vec![Block::new(Body::Fields(rows))],
     })
 }
 

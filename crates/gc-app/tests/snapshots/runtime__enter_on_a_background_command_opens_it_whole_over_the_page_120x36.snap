@@ -1,0 +1,40 @@
+---
+source: crates/gc-app/tests/runtime.rs
+expression: shown
+---
+                                                                                                                        
+ ◈ ground-╭ Bash in the background ──────────────────────────────────────────────────────────────────────────╮needs you 
+          │  is       background command · Bash                                                              │          
+   Overvie│  state    ◐ running                                                                              │          
+ ─────────│  by       Liet                                                                                   │───────── 
+     ▸ Run│  for      run the tests                                                                          │          
+          │  started  2m                                                                                     │          
+ Agents ──│  ran      2m                                                                                     │───────── 
+ agent    │  outcome  still running                                                                          │          
+ Liet     │                                                                                                  │01.9% cpu 
+ ├ subagen│  Command ──────────────────────────────────────────────────────────────────────────────────────  │          
+ ├ subagen│  cargo test --workspace --all-targets -- --test-threads 1                                        │          
+ ├ bg     │                                                                                                  │          
+ └ subagen│                                                                                                  │          
+ coordinat│                                                                                                  │          
+ rooms    │                                                                                                  │rom hooks 
+ └ subagen│                                                                                                  │          
+          │                                                                                                  │          
+ Worktrees│                                                                                                  │───────── 
+ worktree │                                                                                                  │          
+ ground-co│                                                                                                  │          
+ hgr-263  │                                                                                                  │          
+ hgr-264  │                                                                                                  │          
+ hgr-265  │                                                                                                  │          
+          │                                                                                                  │          
+          │                                                                                                  │          
+          │                                                                                                  │          
+          │                                                                                                  │          
+          │                                                                                                  │          
+          │                                                                                                  │          
+          │                                                                                                  │          
+          │                                                                                                  │          
+╭ ground-c│                                                                                                  │─────────╮
+│ ❯  i to │                                                                                                  │         │
+╰─────────╰─────────────────────────────────────────────────────────────────────── j/k scroll · esc to close ╯─────────╯
+                         j/down move · enter open · ctrl-h/ctrl-w h panes · i write · / : command · space rooms · ? keys

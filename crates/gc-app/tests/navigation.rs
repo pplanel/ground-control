@@ -1,7 +1,7 @@
 //! Moving around the lobby with the keyboard: sequences, focus, selection.
 
 use gc_app::nav::{Direction, Panel};
-use gc_app::{Effect, Model, Msg, ProjectTab, Screen, update, view};
+use gc_app::{AgentsPage, Effect, Model, Msg, ProjectTab, Screen, update, view};
 use gc_backend::connector::{
     Emit, Outbox, Plugged, Stamper, describe, describe_agents, describe_chat, spawn, spawn_agents,
     spawn_chat,
@@ -72,11 +72,17 @@ fn ctrl(model: &mut Model, c: char) -> Vec<Effect> {
     )
 }
 
-/// Goes from a project's overview to its Agents tab, where its feed is.
+/// Goes from a project's overview to its Agents tab, which opens on
+/// Runtime, and on to its Chat, where its feed is.
 fn to_agents(model: &mut Model) {
     press(model, "gt");
-    assert_eq!(model.project_tab(), Some(&ProjectTab::Agents));
+    assert_eq!(model.project_tab(), Some(&RUNTIME));
+    press(model, "]");
+    assert_eq!(model.project_tab(), Some(&CHAT));
 }
+
+const RUNTIME: ProjectTab = ProjectTab::Agents(AgentsPage::Runtime);
+const CHAT: ProjectTab = ProjectTab::Agents(AgentsPage::Chat);
 
 fn project(id: &str) -> Room {
     Room::Project(ProjectId::new(id))
@@ -1054,7 +1060,7 @@ fn gt_and_gt_shifted_walk_the_tabs_around_from_the_overview() {
         "a project opens on its overview"
     );
     press(&mut m, "gt");
-    assert_eq!(tab(&m), Some(ProjectTab::Agents));
+    assert_eq!(tab(&m), Some(RUNTIME));
     press(&mut m, "gt");
     assert_eq!(
         tab_name(&m).as_deref(),
@@ -1076,7 +1082,7 @@ fn shift_l_and_shift_h_walk_the_tabs_too() {
     let mut m = in_ground_control();
     let tab = |m: &Model| m.project_tab().cloned();
     press(&mut m, "L");
-    assert_eq!(tab(&m), Some(ProjectTab::Agents));
+    assert_eq!(tab(&m), Some(RUNTIME));
     press(&mut m, "H");
     assert_eq!(tab(&m), Some(ProjectTab::Overview));
     press(&mut m, "H");
@@ -1111,8 +1117,12 @@ fn brackets_walk_a_tabs_pages_and_gt_leaves_them_as_one_tab() {
     press(&mut m, "[[");
     assert_eq!(tab_name(&m).as_deref(), Some("github.secrets"), "around");
     press(&mut m, "gT");
-    assert_eq!(m.project_tab(), Some(&ProjectTab::Agents));
+    assert_eq!(m.project_tab(), Some(&RUNTIME), "Agents opens on Runtime");
     press(&mut m, "]");
+    assert_eq!(m.project_tab(), Some(&CHAT));
+    press(&mut m, "]");
+    assert_eq!(m.project_tab(), Some(&RUNTIME), "around");
+    press(&mut m, "gT]");
     assert!(
         matches!(m.status(), Some(gc_app::Status::Info(s)) if s.contains("single page")),
         "{:?}",
@@ -1202,8 +1212,8 @@ fn a_tabs_go_to_key_and_a_waiting_request_bring_their_tab_up() {
     press(&mut m, "n");
     assert_eq!(
         m.project_tab(),
-        Some(&ProjectTab::Agents),
-        "requests are read in the agents' feed"
+        Some(&CHAT),
+        "requests are read in the agents' chat"
     );
     assert!(m.selected_message().is_some());
 }

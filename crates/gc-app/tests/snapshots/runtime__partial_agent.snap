@@ -1,0 +1,40 @@
+---
+source: crates/gc-app/tests/runtime.rs
+expression: partial
+---
+                                                                                                                        
+ ◈ ground-control › Agents › Runtime   ~/src/pplanel/ground-control   pplanel/ground-control   main ↑2 ●3   1 needs you 
+                                                                                                                        
+   Overview  ╭ Agents ╮  GitHub    Settings                                                                             
+ ────────────╯        ╰──────────────────────────────────────────────────────────────────────────────────────────────── 
+     ▸ Runtime    Chat                                                                                                  
+                                                                                                                        
+ Agents ─────────────────────────────────────────────────────────────────────────  rooms ────────────────────────────── 
+ agent        state              runs                            context  up       doing       ● waiting for you        
+ Liet         ◐ working          opus-5-5 · auto · high          62%      1h12m    known       partial: from hooks      
+ ├ subagent   ◐ running          HGR-263 logo                             14m      model       –                        
+ ├ subagent   ◐ running          HGR-264 settings                         14m      mode        acceptEdits              
+ ├ bg         ◐ running          cargo test --workspace --all-t           2m       effort      –                        
+ └ subagent   ✓ done             survey the inspector                     3m       context     –                        
+ coordinator  · idle             – · –                           –        –        tokens      –                        
+ rooms        ◐ waiting for you  – · acceptEdits                 –        30m      up          30m                      
+ └ subagent   ◐ running          check the feed                           5m       pid         4410                     
+                                                                                   in          ~/src/pplanel/           
+ Worktrees ──────────────────────────────────────────────────────────────────────              ground-control/.claude/  
+ worktree        branch            issue    main   changes      agents                         worktrees/hgr-264        
+ ground-control  main                              ◐ 3 changed  Liet               subagents   1 running                
+ hgr-263         hgr-263-logo      HGR-263  +0 −0  ◐ 3 changed                     background  –                        
+ hgr-264         hgr-264-settings  HGR-264  +1 −2  ✓ clean      rooms              worktree    hgr-264-settings         
+ hgr-265         hgr-265-gone      HGR-265  –      –                                                                    
+                                                                                   Processes ────────────────────────── 
+                                                                                   – none seen                          
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+╭ ground-control ──────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ ❯  i to write · / for a command                                                                                      │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+                         j/down move · enter open · ctrl-h/ctrl-w h panes · i write · / : command · space rooms · ? keys

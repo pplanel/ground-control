@@ -302,10 +302,14 @@ fn find<'a>(item: &'a Item, name: &str) -> Option<&'a Item> {
         .try_fold(item, |item, part| item.as_table_like()?.get(part))
 }
 
-/// A file's item as a setting's value: a string, or an array of strings.
+/// A file's item as a setting's value: a string, or an array of strings;
+/// a boolean is a switch's `on` or `off`, as written by hand.
 fn value_of(item: &Item) -> Option<Value> {
     if let Some(text) = item.as_str() {
         return Some(Value::Text(text.into()));
+    }
+    if let Some(on) = item.as_bool() {
+        return Some(Value::Text(if on { "on" } else { "off" }.into()));
     }
     let items = item
         .as_array()?
@@ -487,6 +491,13 @@ mod tests {
         let (layer, problems) = read("sources = \"/x\"\n", &here).unwrap();
         assert!(layer.is_empty());
         assert_eq!(problems, ["sources belongs in the global settings"]);
+    }
+
+    #[test]
+    fn a_switch_written_as_a_boolean_is_read_as_on_or_off() {
+        let (layer, problems) = read("[agents]\nremember_page = true\n", &Scope::Global).unwrap();
+        assert!(problems.is_empty());
+        assert_eq!(layer.get(Key::AgentsRememberPage), Some(&text("on")));
     }
 
     #[test]

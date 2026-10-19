@@ -35,6 +35,7 @@ use crate::registry::{Entry, Registry, Run};
 pub(crate) mod cards;
 pub(crate) mod inspector;
 pub(crate) mod pages;
+pub(crate) mod runtime;
 
 /// Every room in navigator order: projects, then views, then direct
 /// conversations.
@@ -668,16 +669,10 @@ pub(crate) fn shown_path(path: &Path, home: Option<&Path>) -> String {
 pub(crate) fn project_tabs(model: &Model) -> (Vec<String>, usize) {
     let tabs = model.project_tabs();
     let here = model.project_tab().cloned().unwrap_or_default();
-    let open_plug = model.page().and_then(|p| model.plug_of(p)).map(|p| &p.name);
     let labels = tabs.iter().map(|tab| tab_label(model, tab)).collect();
     let current = tabs
         .iter()
-        .position(|tab| match (tab, &here) {
-            (ProjectTab::Connector(t), ProjectTab::Connector(_)) => {
-                model.plug_of(t).map(|p| &p.name) == open_plug
-            }
-            _ => *tab == here,
-        })
+        .position(|tab| model.same_tab(tab, &here))
         .unwrap_or(0);
     (labels, current)
 }
@@ -686,7 +681,7 @@ pub(crate) fn project_tabs(model: &Model) -> (Vec<String>, usize) {
 fn tab_label(model: &Model, tab: &ProjectTab) -> String {
     match tab {
         ProjectTab::Overview => "Overview".to_string(),
-        ProjectTab::Agents => "Agents".to_string(),
+        ProjectTab::Agents(_) => "Agents".to_string(),
         ProjectTab::Connector(page) => model
             .plug_of(page)
             .map(|plug| {

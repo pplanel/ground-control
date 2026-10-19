@@ -1,0 +1,40 @@
+---
+source: crates/gc-app/tests/runtime.rs
+expression: shown
+---
+                                                                                                                        
+ ◈ ground-╭ Liet ────────────────────────────────────────────────────────────────────────────────────────────╮needs you 
+          │  doing       ● working                                                                           │          
+   Overvie│  known       all: its own stream                                                                 │          
+ ─────────│  model       claude-opus-5-5                                                                     │───────── 
+     ▸ Run│  mode        auto                                                                                │          
+          │  effort      high                                                                                │          
+ Agents ──│  context     62% · 124k of 200k                                                                  │───────── 
+ agent    │  tokens      1.3M · in 42k · out 18k · cache read 1.2M · written 64k                             │          
+ Liet     │  up          1h12m                                                                               │01.9% cpu 
+ ├ subagen│  pid         88231                                                                               │          
+ ├ subagen│  held by     88200                                                                               │          
+ ├ bg     │  in          ~/src/pplanel/ground-control                                                        │          
+ └ subagen│  subagents   2 running                                                                           │          
+ coordinat│  background  1 running                                                                           │          
+ rooms    │                                                                                                  │rom hooks 
+ └ subagen│  Processes ────────────────────────────────────────────────────────────────────────────────────  │          
+          │  88231 · 3.4% cpu · 1h12m · memory unavailable                                                   │          
+ Worktrees│    claude --output-format stream-json                                                            │───────── 
+ worktree │    90112 · 1.2% cpu · 2m · memory unavailable                                                    │          
+ ground-co│      cargo test --workspace                                                                      │          
+ hgr-263  │      90140 · 97.3% cpu · 1m · 500 MiB                                                            │          
+ hgr-264  │        rustc --crate-name gc_app                                                                 │          
+ hgr-265  │                                                                                                  │          
+          │                                                                                                  │          
+          │                                                                                                  │          
+          │                                                                                                  │          
+          │                                                                                                  │          
+          │                                                                                                  │          
+          │                                                                                                  │          
+          │                                                                                                  │          
+          │                                                                                                  │          
+╭ ground-c│                                                                                                  │─────────╮
+│ ❯  i to │                                                                                                  │         │
+╰─────────╰─────────────────────────────────────────────────────────────────────── j/k scroll · esc to close ╯─────────╯
+                         j/down move · enter open · ctrl-h/ctrl-w h panes · i write · / : command · space rooms · ? keys

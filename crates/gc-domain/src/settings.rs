@@ -48,6 +48,9 @@ pub const CLAUDE_EFFORTS: &[&str] = &["default", "low", "medium", "high", "xhigh
 /// What a channel may be allowed to do, as `matrix.may` lists it.
 pub const MATRIX_MAY: &[&str] = &["post", "decide"];
 
+/// A switch's two options, off first.
+pub const ON_OFF: &[&str] = &["off", "on"];
+
 /// One setting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Key {
@@ -77,6 +80,9 @@ pub enum Key {
     ClaudeAlways,
     /// The overview's cards, by title, in order.
     OverviewCards,
+    /// Whether the Agents tab reopens on the page last shown, rather
+    /// than on Runtime.
+    AgentsRememberPage,
 }
 
 /// What kind of value a setting takes.
@@ -118,7 +124,7 @@ pub enum Applies {
 
 impl Key {
     /// Every setting, in the order the Settings tab lists them.
-    pub const ALL: [Key; 12] = [
+    pub const ALL: [Key; 13] = [
         Key::WorkingCopy,
         Key::Description,
         Key::Logo,
@@ -130,6 +136,7 @@ impl Key {
         Key::ClaudeEffort,
         Key::ClaudeAlways,
         Key::OverviewCards,
+        Key::AgentsRememberPage,
         Key::Sources,
     ];
 
@@ -157,6 +164,7 @@ impl Key {
             Self::ClaudeEffort => "claude.effort",
             Self::ClaudeAlways => "claude.always",
             Self::OverviewCards => "overview.cards",
+            Self::AgentsRememberPage => "agents.remember_page",
         }
     }
 
@@ -180,6 +188,7 @@ impl Key {
             Self::ClaudeEffort => "Claude effort",
             Self::ClaudeAlways => "Claude always allows",
             Self::OverviewCards => "Overview cards",
+            Self::AgentsRememberPage => "Agents remembers page",
         }
     }
 
@@ -198,6 +207,9 @@ impl Key {
             Self::ClaudeEffort => "the effort /claude new starts on",
             Self::ClaudeAlways => "tool rules held sessions may always use, comma-separated",
             Self::OverviewCards => "the overview's cards by title, comma-separated, in order",
+            Self::AgentsRememberPage => {
+                "on: the Agents tab reopens on the page last shown; off: on Runtime"
+            }
         }
     }
 
@@ -210,6 +222,7 @@ impl Key {
             Self::ClaudeMode => Kind::Choice(CLAUDE_MODES),
             Self::ClaudeModel => Kind::Choice(CLAUDE_MODELS),
             Self::ClaudeEffort => Kind::Choice(CLAUDE_EFFORTS),
+            Self::AgentsRememberPage => Kind::Choice(ON_OFF),
             Self::ClaudeAlways | Self::OverviewCards => Kind::List,
         }
     }
@@ -250,7 +263,8 @@ impl Key {
             | Self::ClaudeMode
             | Self::ClaudeModel
             | Self::ClaudeEffort
-            | Self::OverviewCards => Applies::Now,
+            | Self::OverviewCards
+            | Self::AgentsRememberPage => Applies::Now,
             Self::Logo | Self::Accent | Self::ClaudeAlways => Applies::NotYet,
         }
     }
@@ -264,6 +278,7 @@ impl Key {
             Self::ClaudeModel => Some(Value::Text("default".into())),
             Self::ClaudeEffort => Some(Value::Text("default".into())),
             Self::ClaudeAlways => Some(Value::List(Vec::new())),
+            Self::AgentsRememberPage => Some(Value::Text(ON_OFF[0].into())),
             _ => None,
         }
     }
@@ -622,6 +637,21 @@ impl Settings {
     /// `key`'s value for `project`, as one text: a list comma-separated.
     pub fn text(&self, project: Option<&ProjectId>, key: Key) -> Option<String> {
         self.get(project, key).value.map(|value| value.to_string())
+    }
+
+    /// Whether the switch `key` is on for `project`.
+    ///
+    /// ```
+    /// use gc_domain::settings::{Edit, Key, Scope, Settings, Value};
+    ///
+    /// let mut settings = Settings::default();
+    /// assert!(!settings.on(None, Key::AgentsRememberPage), "off by default");
+    /// let on = Value::Text("on".into());
+    /// settings.apply(Edit::Set { scope: Scope::Global, key: Key::AgentsRememberPage, value: on }).unwrap();
+    /// assert!(settings.on(None, Key::AgentsRememberPage));
+    /// ```
+    pub fn on(&self, project: Option<&ProjectId>, key: Key) -> bool {
+        self.text(project, key).as_deref() == Some(ON_OFF[1])
     }
 
     /// `key`'s value for `project` as a list: a text is one item, no

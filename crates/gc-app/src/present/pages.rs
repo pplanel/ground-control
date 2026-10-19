@@ -19,7 +19,7 @@ use gc_ui::state::{StateRow, StateValue};
 
 use super::cards::{self, PageContext};
 use crate::inspector;
-use crate::model::{Model, ProjectTab};
+use crate::model::{AgentsPage, Model, ProjectTab};
 use crate::nav::Panel;
 use crate::page::{Block, Body, INSPECTOR, LEFT, Page, RIGHT, Side, Sidebar};
 
@@ -29,7 +29,8 @@ pub(crate) fn project(model: &Model, project: &ProjectId) -> Page {
     let room = Room::Project(project.clone());
     let page = match model.project_tab().cloned().unwrap_or_default() {
         ProjectTab::Overview => overview(model, project),
-        ProjectTab::Agents => agents(model, &room),
+        ProjectTab::Agents(AgentsPage::Runtime) => super::runtime::page(model, project),
+        ProjectTab::Agents(AgentsPage::Chat) => agents(model, &room),
         ProjectTab::Connector(_) => connector(model, project),
         ProjectTab::Settings => settings(model, project),
     };
@@ -93,7 +94,8 @@ fn overview(model: &Model, project: &ProjectId) -> Page {
     }
 }
 
-/// The project's agents beside its chat, and nothing on the right.
+/// The Agents tab's Chat: the project's agents beside its chat, and
+/// nothing on the right.
 fn agents(model: &Model, room: &Room) -> Page {
     Page {
         main: vec![feed(model, room, "Chat")],

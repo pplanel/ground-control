@@ -3,7 +3,7 @@
 //! selection.
 
 use gc_app::nav::Panel;
-use gc_app::{Effect, Model, Msg, ProjectTab, Screen, update, view};
+use gc_app::{AgentsPage, Effect, Model, Msg, ProjectTab, Screen, update, view};
 use gc_backend::claude::Claude;
 use gc_backend::claude::held::Held;
 use gc_backend::connector::{Outbox, Stamper, describe, describe_agents, describe_chat, spawn};
@@ -84,7 +84,8 @@ fn screen(model: &Model, width: u16) -> String {
         .join("\n")
 }
 
-/// ground-control's room open on its Agents tab, `width` columns wide.
+/// ground-control's room open on its Agents tab's Chat, `width` columns
+/// wide.
 fn agents_tab(width: u16) -> Model {
     let mut m = lobby(width, 36);
     press(&mut m, "gg");
@@ -92,8 +93,8 @@ fn agents_tab(width: u16) -> Model {
         press(&mut m, "j");
     }
     key(&mut m, KeyCode::Enter);
-    press(&mut m, "gt");
-    assert_eq!(m.project_tab(), Some(&ProjectTab::Agents));
+    press(&mut m, "gt]");
+    assert_eq!(m.project_tab(), Some(&ProjectTab::Agents(AgentsPage::Chat)));
     m
 }
 

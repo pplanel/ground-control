@@ -1,5 +1,6 @@
 //! What the app knows and shows.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use crokey::KeyCombination;
@@ -10,7 +11,7 @@ use gc_domain::message::{About, Content};
 use gc_domain::page::PageSpec;
 use gc_domain::plug::Plug;
 use gc_domain::room::Room;
-use gc_domain::settings::Settings;
+use gc_domain::settings::{Key, Settings};
 use gc_domain::signal::{SignalSpec, SubjectKind};
 use gc_domain::{Command, World};
 use gc_ui::Theme;
@@ -56,13 +57,37 @@ pub enum ProjectTab {
     /// The project at a glance; where its room opens.
     #[default]
     Overview,
-    /// Its agents and their chat.
-    Agents,
+    /// Its agents: what they run, or their chat.
+    Agents(AgentsPage),
     /// A plugged connector's tab, showing this one of its pages (such as
     /// GitHub's, on its workflows).
     Connector(PageId),
     /// The project's settings.
     Settings,
+}
+
+/// A page of a project's Agents tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AgentsPage {
+    /// What its agents run: their sessions, subagents, background work
+    /// and processes, and its worktrees. Where the tab opens.
+    #[default]
+    Runtime,
+    /// Its members beside their chat.
+    Chat,
+}
+
+impl AgentsPage {
+    /// Every page, in the order the tab lists them.
+    pub const ALL: [AgentsPage; 2] = [AgentsPage::Runtime, AgentsPage::Chat];
+
+    /// How the tab's page row and the header name it.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Runtime => "Runtime",
+            Self::Chat => "Chat",
+        }
+    }
 }
 
 /// A one-line message on the bottom line, as vim shows after a command.
@@ -138,6 +163,9 @@ pub struct Model {
     pub(crate) pictures: Pictures,
     /// Every setting, resolved; edited in the Settings tab.
     pub(crate) settings: Settings,
+    /// The Agents page last shown in each project, which its tab
+    /// reopens on when `agents.remember_page` is on.
+    pub(crate) agents_pages: BTreeMap<ProjectId, AgentsPage>,
 }
 
 impl Model {
@@ -181,6 +209,7 @@ impl Model {
             home: None,
             pictures: Pictures::default(),
             settings: Settings::default(),
+            agents_pages: BTreeMap::new(),
         }
     }
 
@@ -342,14 +371,55 @@ impl Model {
     }
 
     /// Whether the screen shows a feed: the lobby's, a view's or a direct
-    /// room's, or a project's on its Agents tab.
+    /// room's, or a project's on its Agents tab's Chat.
     pub(crate) fn shows_feed(&self) -> bool {
-        matches!(self.project_tab(), None | Some(ProjectTab::Agents))
+        matches!(
+            self.project_tab(),
+            None | Some(ProjectTab::Agents(AgentsPage::Chat))
+        )
     }
 
-    /// A project's tabs, in order: its overview, its agents, a tab for
-    /// each plugged connector with pages about projects (on its first
-    /// one), and its settings.
+    /// Whether the open project's Agents tab is up on its Runtime page.
+    pub(crate) fn on_runtime(&self) -> bool {
+        self.project_tab() == Some(&ProjectTab::Agents(AgentsPage::Runtime))
+    }
+
+    /// The page the Agents tab opens on in the project in play: Runtime,
+    /// or with `agents.remember_page` on, the one last shown there.
+    pub(crate) fn agents_opens_on(&self) -> AgentsPage {
+        let project = self.project_in_play();
+        if !self.settings.on(project.as_ref(), Key::AgentsRememberPage) {
+            return AgentsPage::Runtime;
+        }
+        project
+            .and_then(|p| self.agents_pages.get(&p).copied())
+            .unwrap_or_default()
+    }
+
+    /// Puts `tab` up in the open project, remembering the Agents page
+    /// it shows, if it is one.
+    pub(crate) fn put_tab(&mut self, tab: ProjectTab) {
+        if let (ProjectTab::Agents(page), Some(project)) = (&tab, self.project_in_play()) {
+            self.agents_pages.insert(project, *page);
+        }
+        self.project_tab = tab;
+    }
+
+    /// Whether `a` and `b` are the same tab, whichever page each shows:
+    /// a connector's by its connector, the Agents tab on either page.
+    pub(crate) fn same_tab(&self, a: &ProjectTab, b: &ProjectTab) -> bool {
+        match (a, b) {
+            (ProjectTab::Connector(a), ProjectTab::Connector(b)) => {
+                self.plug_of(a).map(|p| &p.name) == self.plug_of(b).map(|p| &p.name)
+            }
+            (ProjectTab::Agents(_), ProjectTab::Agents(_)) => true,
+            _ => a == b,
+        }
+    }
+
+    /// A project's tabs, in order: its overview, its agents (on the page
+    /// they open on), a tab for each plugged connector with pages about
+    /// projects (on its first one), and its settings.
     pub(crate) fn project_tabs(&self) -> Vec<ProjectTab> {
         let connectors = self.plugged.iter().filter_map(|plug| {
             Self::pages_of(plug)
@@ -357,7 +427,7 @@ impl Model {
                 .map(|t| ProjectTab::Connector(t.id.clone()))
         });
         std::iter::once(ProjectTab::Overview)
-            .chain([ProjectTab::Agents])
+            .chain([ProjectTab::Agents(self.agents_opens_on())])
             .chain(connectors)
             .chain([ProjectTab::Settings])
             .collect()
@@ -386,6 +456,11 @@ impl Model {
                 let current = pages.iter().position(|p| p.id == *open).unwrap_or(0);
                 (pages.iter().map(|p| p.label.clone()).collect(), current)
             }
+            Some(ProjectTab::Agents(open)) => {
+                let pages = AgentsPage::ALL.map(|p| p.label().to_string()).to_vec();
+                let current = AgentsPage::ALL.iter().position(|p| p == open);
+                (pages, current.unwrap_or(0))
+            }
             _ => (Vec::new(), 0),
         }
     }
@@ -398,6 +473,7 @@ impl Model {
                 let page = Self::pages_of(self.plug_of(open)?).get(index)?.id.clone();
                 Some(ProjectTab::Connector(page))
             }
+            ProjectTab::Agents(_) => AgentsPage::ALL.get(index).copied().map(ProjectTab::Agents),
             _ => None,
         }
     }
@@ -486,8 +562,8 @@ impl Model {
     pub(crate) fn panels(&self) -> nav::Layout {
         match (&self.screen, self.project_tab()) {
             (Screen::Lobby, _) => nav::Layout::new([Panel::Navigator, Panel::Feed]),
-            // Members show on a project's Agents tab only.
-            (Screen::Room(_), None | Some(ProjectTab::Agents)) => {
+            // Members show beside a project's chat only.
+            (Screen::Room(_), None | Some(ProjectTab::Agents(AgentsPage::Chat))) => {
                 nav::Layout::new([Panel::Members, Panel::Feed])
             }
             // A connector's buttons take focus on the right of its tab.

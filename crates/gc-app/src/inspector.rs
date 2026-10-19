@@ -2,8 +2,9 @@
 //!
 //! There is no fixed column for it. It opens when what is selected has
 //! details (an agent in the members list, a tool call or a permission
-//! request in the feed, a row of a connector's table) and goes when the
-//! selection does:
+//! request in the feed, a row of a connector's table, an agent, its
+//! work or a worktree on the Runtime page) and goes when the selection
+//! does:
 //!
 //! - from [`WIDE`] columns on, it follows the selection beside the page,
 //!   under what the page's right sidebar shows (a connector's actions);
@@ -38,6 +39,8 @@ pub(crate) enum Selected {
     Member(MemberId),
     /// A message, in the feed.
     Message(MessageId),
+    /// A row of the Agents tab's Runtime page, by what it shows.
+    Runtime(crate::present::runtime::Row),
     /// A row of a connector's table, by its place.
     Row {
         /// The page it is on.
@@ -68,8 +71,8 @@ pub(crate) struct Open {
 
 /// What is selected in the panel with focus: the member in the members
 /// list, the row of a connector's table (which stays selected while its
-/// buttons have focus, as they may act on it), or the message in the
-/// feed.
+/// buttons have focus, as they may act on it) or of the Runtime page,
+/// or the message in the feed.
 pub(crate) fn selected(model: &Model) -> Option<Selected> {
     match model.focus() {
         Panel::Members => model.selected_member.clone().map(Selected::Member),
@@ -78,6 +81,10 @@ pub(crate) fn selected(model: &Model) -> Option<Selected> {
                 page: page.clone(),
                 row,
             }),
+            None if model.on_runtime() => model
+                .selected_row
+                .and_then(|row| crate::present::runtime::rows(model).into_iter().nth(row))
+                .map(Selected::Runtime),
             None if model.shows_feed() => model.selected_message.clone().map(Selected::Message),
             None => None,
         },
