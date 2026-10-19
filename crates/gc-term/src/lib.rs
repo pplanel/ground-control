@@ -22,3 +22,4 @@ pub mod client;
 pub mod holder;
 pub mod protocol;
 pub mod screen;
+pub mod view;
