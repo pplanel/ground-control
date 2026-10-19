@@ -1067,6 +1067,18 @@ fn gt_and_gt_shifted_walk_the_tabs_around_from_the_overview() {
 }
 
 #[test]
+fn shift_l_and_shift_h_walk_the_tabs_too() {
+    let mut m = in_ground_control();
+    let tab = |m: &Model| m.project_tab().cloned();
+    press(&mut m, "L");
+    assert_eq!(tab(&m), Some(ProjectTab::Agents));
+    press(&mut m, "H");
+    assert_eq!(tab(&m), Some(ProjectTab::Overview));
+    press(&mut m, "H");
+    assert_eq!(tab(&m), Some(ProjectTab::Settings), "around");
+}
+
+#[test]
 fn a_connector_has_a_tab_only_while_plugged() {
     let mut m = Model::new(Theme::default(), "0.1.0", fixtures::me(), now());
     update(

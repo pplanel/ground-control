@@ -230,13 +230,13 @@ impl Keymap {
                     None,
                 ),
                 bind(
-                    vec![vec![key!(g), key!(t)]],
+                    vec![vec![key!(shift - l)], vec![key!(g), key!(t)]],
                     Intent::NextTab,
                     "next tab",
                     None,
                 ),
                 bind(
-                    vec![vec![key!(g), key!(shift - t)]],
+                    vec![vec![key!(shift - h)], vec![key!(g), key!(shift - t)]],
                     Intent::PreviousTab,
                     "previous tab",
                     None,
