@@ -69,6 +69,7 @@ use gc_backend::local::Local;
 use gc_backend::matrix::{Config as MatrixConfig, Matrix};
 use gc_backend::mock::{MockGithub, MockLinear, MockMesh, Responder, fixtures};
 use gc_backend::permissions::{self, AgentPermissions};
+use gc_backend::processes::{Processes, Roots};
 use gc_backend::settings::{self, Loaded, Store};
 use gc_ui::Theme;
 use gc_ui::icons::Icons;
@@ -96,6 +97,10 @@ const CLOCK: Duration = Duration::from_secs(15);
 /// How often the projects' working copies are read again, outside the
 /// demo: their branch, commits ahead and behind, and changes.
 const GIT_EVERY: Duration = Duration::from_secs(10);
+
+/// How often the processes under agents are read, while there are
+/// agents whose processes are known.
+const PROCESSES_EVERY: Duration = Duration::from_secs(5);
 
 /// Command-line options.
 #[derive(Debug, Parser)]
@@ -847,10 +852,14 @@ async fn run(
         .collect();
     let config = claude_config(args);
     tracing::info!(config = ?config, "claude sessions use this config directory");
+    // Agents' processes, put here by the sources that know them; what
+    // runs under them is read while there are some.
+    let roots = Roots::default();
     let held = gc_term::client::default_dir().map(|dir| {
         Held::new(dir, this_host(), paths.clone(), fixtures::me())
             .with_config(config.clone())
             .with_program(args.claude_bin.clone())
+            .with_roots(roots.clone())
     });
     let peers = Peers::new(config, this_host(), paths.clone(), "ground-control");
     let held_here = {
@@ -888,6 +897,10 @@ async fn run(
             .quiet_where(held_here);
         vec![spawn_chat(local, out.clone()), github]
     };
+    connectors.push(spawn(
+        Processes::new(roots.clone(), PROCESSES_EVERY),
+        out.clone(),
+    ));
     if let Some(dir) = hooks::default_dir() {
         let agents = AgentHooks::new(dir, this_host(), projects.clone());
         connectors.push(spawn(agents, out.clone()));

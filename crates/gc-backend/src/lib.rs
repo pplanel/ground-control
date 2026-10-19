@@ -29,5 +29,6 @@ pub mod logo;
 pub mod matrix;
 pub mod mock;
 pub mod permissions;
+pub mod processes;
 pub mod readme;
 pub mod settings;

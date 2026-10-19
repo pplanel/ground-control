@@ -37,6 +37,7 @@ use tokio::sync::mpsc;
 use crate::claude::runtime::{Tracker, launched};
 use crate::connector::{Change, Emit, Outbox};
 use crate::permissions;
+use crate::processes::Roots;
 
 /// How often holders are looked for.
 const LOOK: Duration = Duration::from_secs(2);
@@ -785,6 +786,8 @@ pub struct Held {
     /// The program sessions run: `claude`, or a wrapper that sets up the
     /// agent (`claude-personal`, with its identity).
     program: String,
+    /// Where the sessions' processes are put, to be watched.
+    roots: Option<Roots>,
     shared: Arc<Mutex<Shared>>,
 }
 
@@ -813,6 +816,7 @@ impl Held {
             me,
             config: None,
             program: "claude".into(),
+            roots: None,
             shared: Arc::default(),
         }
     }
@@ -827,6 +831,13 @@ impl Held {
     /// (`CLAUDE_CONFIG_DIR`), so they use that account and settings.
     pub fn with_config(mut self, dir: Option<PathBuf>) -> Self {
         self.config = dir;
+        self
+    }
+
+    /// The same sessions, their processes put in `roots` while they run,
+    /// so the processes under them are watched.
+    pub fn with_roots(mut self, roots: Roots) -> Self {
+        self.roots = Some(roots);
         self
     }
 
@@ -1226,6 +1237,9 @@ impl Held {
         for event in tracker.first(jiff::Timestamp::now()) {
             out.emit(Emit::Event(event)).await;
         }
+        if let (Some(roots), Some(pid)) = (&self.roots, info.pid) {
+            roots.watch(member.clone(), pid);
+        }
         let mut reader = Reader {
             agent: member.clone(),
             me: self.me.clone(),
@@ -1333,6 +1347,9 @@ impl Held {
 
     /// The session ended: its agent leaves and its requests are withdrawn.
     async fn gone(&self, holder: &str, member: &MemberId, out: &Outbox) {
+        if let Some(roots) = &self.roots {
+            roots.forget(member);
+        }
         let withdrawn: Vec<PermissionId> = {
             let mut shared = self.shared.lock().unwrap();
             shared.sessions.remove(holder);

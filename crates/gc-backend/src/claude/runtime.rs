@@ -20,8 +20,9 @@
 //!   work started, how it goes and how it ended, a background subagent's
 //!   too, and work started without a call of its own (`Monitor`).
 //!
-//! What it doesn't say: a background command's process (`ps` tells the
-//! processes under the session, apart), or a subagent's folder. A foreground subagent ends with its call's result;
+//! What it doesn't say: a background command's process (see
+//! [`crate::processes`] for the processes under the session), or a
+//! subagent's folder. A foreground subagent ends with its call's result;
 //! background work ends only when Claude Code notifies it, and when the
 //! session ends first, it is [`TaskState::Lost`].
 
