@@ -1,6 +1,7 @@
 //! What Ground Control knows by itself, outside the demo: this machine,
-//! you, and the projects you listed; and what you write, posted as you
-//! wrote it, with nobody pretending to answer.
+//! you, and the projects you listed, with their working copies as git
+//! sees them, read again every so often; and what you write, posted as
+//! you wrote it, with nobody pretending to answer.
 //!
 //! ```
 //! use gc_backend::connector::{Chat, Emit, Outbox};
@@ -8,6 +9,7 @@
 //! use gc_domain::event::DomainEvent;
 //! use gc_domain::id::{HostId, MemberId, ProjectId};
 //! use gc_domain::message::About;
+//! use gc_domain::project::Project;
 //!
 //! let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
 //! runtime.block_on(async {
@@ -16,7 +18,7 @@
 //!     let mut local = Local::new(
 //!         (MemberId::new("pedro"), "Pedro".into(), "pplanel".into()),
 //!         HostId::new("arrakis"),
-//!         vec![(project.clone(), Some("main".into()))],
+//!         vec![Project::new(project.clone())],
 //!         now,
 //!     );
 //!     let world = local.world().unwrap();
@@ -31,11 +33,12 @@
 
 use std::future::Future;
 use std::sync::Arc;
+use std::time::Duration;
 
 use gc_domain::action::Context;
 use gc_domain::event::DomainEvent;
 use gc_domain::host::Host;
-use gc_domain::id::{HostId, MemberId, ProjectId};
+use gc_domain::id::{HostId, MemberId};
 use gc_domain::member::{Member, MemberKind};
 use gc_domain::message::{self, About, Content, mentions};
 use gc_domain::project::Project;
@@ -43,6 +46,7 @@ use gc_domain::world::World;
 use jiff::Timestamp;
 
 use crate::connector::{Chat, Connector, Emit, NoActions, NoSignals, NoTabs, Outbox};
+use crate::git;
 
 /// Tells where something real carries the chat, and the echo stays out.
 type Quiet = Arc<dyn Fn(&About) -> bool + Send + Sync>;
@@ -56,6 +60,10 @@ pub struct Local {
     world: Option<World>,
     /// Where something real carries the chat, and the echo stays out.
     quiet: Option<Quiet>,
+    /// The projects, to read their working copies again.
+    projects: Vec<Project>,
+    /// How often to read the working copies again; never when `None`.
+    git_every: Option<Duration>,
 }
 
 impl std::fmt::Debug for Local {
@@ -67,12 +75,12 @@ impl std::fmt::Debug for Local {
 }
 
 impl Local {
-    /// You (`(id, name, handle)`), on `host`, in `projects` (each with
-    /// its branch, if known), as of `now`.
+    /// You (`(id, name, handle)`), on `host`, in `projects` (with what
+    /// is known of them so far), as of `now`.
     pub fn new(
         me: (MemberId, String, String),
         host: HostId,
-        projects: Vec<(ProjectId, Option<String>)>,
+        projects: Vec<Project>,
         now: Timestamp,
     ) -> Self {
         let (id, name, handle) = me;
@@ -93,16 +101,13 @@ impl Local {
                 at: now,
             },
         ];
-        for (project, branch) in projects {
+        for project in &projects {
             events.push(DomainEvent::ProjectUpserted {
-                project: Project {
-                    id: project.clone(),
-                    branch,
-                },
+                project: project.clone(),
                 at: now,
             });
             events.push(DomainEvent::Joined {
-                project,
+                project: project.id.clone(),
                 member: id.clone(),
             });
         }
@@ -110,7 +115,17 @@ impl Local {
             me: id,
             world: Some(events.into_iter().collect()),
             quiet: None,
+            projects,
+            git_every: None,
         }
+    }
+
+    /// The same, reading each project's working copy (at its path) when
+    /// plugged and again `every` so often, reporting the project when
+    /// what git says changes.
+    pub fn watching_git(mut self, every: Duration) -> Self {
+        self.git_every = Some(every);
+        self
     }
 
     /// The same, staying out of the rooms where `quiet` says something
@@ -143,10 +158,47 @@ impl Connector for Local {
 
     fn watch(&mut self, out: Outbox) -> impl Future<Output = ()> + Send + 'static {
         let world = self.world.take();
+        let projects = self.projects.clone();
+        let every = self.git_every;
         async move {
             if let Some(world) = world {
                 out.emit(Emit::Event(DomainEvent::Snapshot(Box::new(world))))
                     .await;
+            }
+            if let Some(every) = every {
+                watch_git(projects, every, out).await;
+            }
+        }
+    }
+}
+
+/// Reads each of `projects`' working copies now and `every` so often
+/// after, reporting a project whenever what git says of it changes.
+async fn watch_git(mut projects: Vec<Project>, every: Duration, out: Outbox) {
+    let mut ticks = tokio::time::interval(every);
+    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        ticks.tick().await;
+        for project in &mut projects {
+            let Some(path) = project.path.clone() else {
+                continue;
+            };
+            let Some(reading) = git::read(&path).await else {
+                continue;
+            };
+            let read = Project {
+                branch: reading.branch,
+                git: Some(reading.copy),
+                repository: reading.repository.or_else(|| project.repository.clone()),
+                ..project.clone()
+            };
+            if read != *project {
+                *project = read;
+                out.emit(Emit::Event(DomainEvent::ProjectUpserted {
+                    project: project.clone(),
+                    at: Timestamp::now(),
+                }))
+                .await;
             }
         }
     }

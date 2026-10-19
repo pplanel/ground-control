@@ -259,6 +259,10 @@ impl Connector for GhGithub {
         "github"
     }
 
+    fn title(&self) -> String {
+        "GitHub".into()
+    }
+
     /// Reads every repository now, then again every few minutes.
     fn watch(&mut self, out: Outbox) -> impl Future<Output = ()> + Send + 'static {
         let repos: Vec<(ProjectId, String)> = self

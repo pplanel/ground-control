@@ -14,6 +14,8 @@
 //! assert_eq!(world.messages(&Room::Alerts).count(), 4, "two requests, a failed run, a host down");
 //! ```
 
+use std::path::PathBuf;
+
 use gc_domain::event::DomainEvent;
 use gc_domain::host::Host;
 use gc_domain::id::SignalId;
@@ -23,13 +25,17 @@ use gc_domain::message::{
     About, Chat, Content, Event, Level, Message, PermissionRequest, PermissionState, Source,
     mentions,
 };
-use gc_domain::project::Project;
+use gc_domain::project::{Divergence, Project, WorkingCopy};
 use gc_domain::signal::Subject;
 
 use crate::github::CiState;
 use gc_domain::room::{DirectId, Room};
 use gc_domain::world::World;
 use jiff::{SignedDuration, Timestamp};
+
+/// Where the fixture projects' working copies are, each in the directory
+/// of its name.
+pub const SOURCES: &str = "/Users/pplanel/src/pplanel";
 
 /// The person using the app.
 pub fn me() -> MemberId {
@@ -93,18 +99,48 @@ pub fn events(now: Timestamp) -> Vec<DomainEvent> {
         Presence::Waiting,
     );
 
-    for (project, branch, ci) in [
-        ("ground-control", "main", CiState::Passing),
-        ("claude-mesh", "fix/tail-race", CiState::Failing),
-        ("airshell", "main", CiState::Passing),
-        ("nix-darwin", "main", CiState::Running),
-        ("crush_ui", "main", CiState::Unknown),
-        ("groundcontrol.nvim", "main", CiState::Passing),
+    // Branch, commits ahead and behind upstream (none: no upstream),
+    // files changed, agents' worktrees, and CI.
+    for (project, branch, upstream, dirty, worktrees, ci) in [
+        (
+            "ground-control",
+            "main",
+            Some((2, 0)),
+            3,
+            2,
+            CiState::Passing,
+        ),
+        (
+            "claude-mesh",
+            "fix/tail-race",
+            Some((9, 1)),
+            2,
+            1,
+            CiState::Failing,
+        ),
+        ("airshell", "main", Some((0, 0)), 0, 0, CiState::Passing),
+        ("nix-darwin", "main", Some((0, 3)), 1, 0, CiState::Running),
+        ("crush_ui", "main", None, 0, 0, CiState::Unknown),
+        (
+            "groundcontrol.nvim",
+            "main",
+            Some((0, 0)),
+            0,
+            0,
+            CiState::Passing,
+        ),
     ] {
         b.push(DomainEvent::ProjectUpserted {
             project: Project {
-                id: ProjectId::new(project),
                 branch: Some(branch.into()),
+                path: Some(PathBuf::from(SOURCES).join(project)),
+                repository: Some(format!("pplanel/{project}")),
+                git: Some(WorkingCopy {
+                    upstream: upstream.map(|(ahead, behind)| Divergence { ahead, behind }),
+                    dirty,
+                    worktrees,
+                }),
+                ..Project::new(ProjectId::new(project))
             },
             at: b.since,
         });

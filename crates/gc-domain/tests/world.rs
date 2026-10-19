@@ -285,6 +285,7 @@ fn a_change_that_arrives_before_what_it_changes_is_kept() {
             project: Project {
                 id: gc(),
                 branch: Some("main".into()),
+                ..Project::new(gc())
             },
             at: at(1),
         },
@@ -397,10 +398,7 @@ fn a_snapshot_merges_as_its_parts_would() {
         at: at(0),
     };
     let project = DomainEvent::ProjectUpserted {
-        project: Project {
-            id: ProjectId::new("claude-mesh"),
-            branch: None,
-        },
+        project: Project::new(ProjectId::new("claude-mesh")),
         at: at(0),
     };
     let mut w = world([chat(1, liet(), "old")]);
@@ -433,6 +431,7 @@ fn many_events() -> Vec<DomainEvent> {
             project: Project {
                 id: gc(),
                 branch: Some("main".into()),
+                ..Project::new(gc())
             },
             at: at(0),
         },

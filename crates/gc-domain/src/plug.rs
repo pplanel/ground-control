@@ -11,6 +11,8 @@ use crate::tab::TabSpec;
 pub struct Plug {
     /// Its name, such as `github`.
     pub name: String,
+    /// How screens title it, such as `GitHub`; its name when empty.
+    pub title: String,
     /// Its actions, with their full ids (`github.ci.rerun`).
     pub actions: Vec<ActionSpec>,
     /// Its signals, with their full ids (`github.ci`).

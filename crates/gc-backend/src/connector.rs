@@ -293,6 +293,16 @@ pub trait Connector: Send + 'static {
     /// Its name, such as `github`; the first part of its action ids.
     fn name(&self) -> &str;
 
+    /// How screens title it, such as `GitHub`: by default, its name with
+    /// a capital.
+    fn title(&self) -> String {
+        let mut chars = self.name().chars();
+        chars
+            .next()
+            .map(|first| first.to_uppercase().chain(chars).collect())
+            .unwrap_or_default()
+    }
+
     /// Carries out `action` in `context`, reporting what happens to `out`.
     fn invoke(
         &mut self,
@@ -541,6 +551,7 @@ pub fn describe<C: Connector>(connector: &C) -> Plug {
         })
         .collect();
     Plug {
+        title: connector.title(),
         name,
         actions,
         signals,

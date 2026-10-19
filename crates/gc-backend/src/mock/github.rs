@@ -136,6 +136,10 @@ impl Connector for MockGithub {
         "github"
     }
 
+    fn title(&self) -> String {
+        "GitHub".into()
+    }
+
     /// Reports every known project's tables, once.
     fn watch(&mut self, out: Outbox) -> impl Future<Output = ()> + Send + 'static {
         let tables: Vec<Emit> = self

@@ -50,10 +50,10 @@
 //! - Rooms are a closed set of queries. "Assigned to me" waits for issues,
 //!   which the domain doesn't have yet; queries that combine others may
 //!   follow.
-//! - [`project::Project`] only knows a branch: no repository path, no
-//!   projects spanning several repositories, no hosts. What integrations
-//!   know about it are their [`signal`]s (CI is GitHub's); branch is
-//!   git's and should become one too.
+//! - [`project::Project`] knows one working copy: its path, repository,
+//!   branch and how it stands ([`project::WorkingCopy`]); no projects
+//!   spanning several repositories, no hosts. What integrations know
+//!   about it are their [`signal`]s (CI is GitHub's).
 //! - Long-running processes aren't a concept yet; they only appear as
 //!   [`message::Source::Process`] events.
 //! - The variants of [`member::Presence`],

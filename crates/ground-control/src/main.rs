@@ -44,6 +44,7 @@ use gc_backend::connector::{
 use gc_backend::domain::channel::{ActionClass, Channel, Policy};
 use gc_backend::domain::id::{HostId, ProjectId};
 use gc_backend::domain::message::About;
+use gc_backend::domain::project::Project;
 use gc_backend::github::GhGithub;
 use gc_backend::hooks::{self, AgentHooks};
 use gc_backend::local::Local;
@@ -66,6 +67,10 @@ const BACKLOG: usize = 1024;
 const FRAME: Duration = Duration::from_millis(16);
 /// How often the clock moves on, for "4m ago" to stay true.
 const CLOCK: Duration = Duration::from_secs(15);
+
+/// How often the projects' working copies are read again, outside the
+/// demo: their branch, commits ahead and behind, and changes.
+const GIT_EVERY: Duration = Duration::from_secs(10);
 
 /// Command-line options.
 #[derive(Debug, Parser)]
@@ -709,15 +714,16 @@ async fn run(
         let me = (fixtures::me(), "Pedro".to_string(), "pplanel".to_string());
         let listed = paths
             .iter()
-            .map(|(project, path)| (project.clone(), branch(path)))
+            .map(|(project, path)| Project {
+                branch: branch(path),
+                path: Some(path.clone()),
+                ..Project::new(project.clone())
+            })
             .collect();
-        vec![
-            spawn_chat(
-                Local::new(me, this_host(), listed, now).quiet_where(held_here),
-                out.clone(),
-            ),
-            github,
-        ]
+        let local = Local::new(me, this_host(), listed, now)
+            .watching_git(GIT_EVERY)
+            .quiet_where(held_here);
+        vec![spawn_chat(local, out.clone()), github]
     };
     if let Some(dir) = hooks::default_dir() {
         let agents = AgentHooks::new(dir, this_host(), projects.clone());
