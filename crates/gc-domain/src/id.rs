@@ -58,9 +58,9 @@ id! {
 }
 
 id! {
-    /// A tab a connector adds to rooms, named `connector.thing`, such as
+    /// A page a connector adds to rooms, named `connector.thing`, such as
     /// `github.workflows`.
-    TabId(String)
+    PageId(String)
 }
 
 id! {

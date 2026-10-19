@@ -6,8 +6,8 @@
 //! connectors bring it to life: [`MockMesh`] reports it, keeps the agents
 //! coming and going and passes decisions on; the [`Responder`]'s agents
 //! reply in the chat; [`MockGithub`] re-runs CI and adds issues,
-//! workflows, environments and secrets tabs; [`MockLinear`] adds a Linear
-//! tab.
+//! workflows, environments and secrets pages; [`MockLinear`] adds a
+//! Linear page.
 
 pub mod fixtures;
 mod github;
@@ -15,8 +15,8 @@ mod linear;
 mod mesh;
 mod responder;
 
-pub use crate::github::{CiState, Github, GithubSignal, GithubTab};
+pub use crate::github::{CiState, Github, GithubPage, GithubSignal};
 pub use github::MockGithub;
-pub use linear::{LinearTab, MockLinear};
+pub use linear::{LinearPage, MockLinear};
 pub use mesh::{MockMesh, PACE};
 pub use responder::Responder;

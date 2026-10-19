@@ -7,12 +7,17 @@ use gc_backend::connector::{
     spawn_chat,
 };
 use gc_backend::domain::action::Context;
-use gc_backend::domain::id::{ActionId, MemberId, MessageId, PermissionId, ProjectId, SignalId};
+use gc_backend::domain::id::{
+    ActionId, MemberId, MessageId, PageId, PermissionId, ProjectId, SignalId,
+};
 use gc_backend::domain::message::About;
 use gc_backend::domain::message::Decision;
+use gc_backend::domain::page::{
+    Block, Item, Level as PageLevel, PageContent, PageSpec, Pair as PagePair, Sidebar,
+};
 use gc_backend::domain::plug::Plug;
 use gc_backend::domain::room::Room;
-use gc_backend::domain::signal::Subject;
+use gc_backend::domain::signal::{Subject, SubjectKind, Tone, Value};
 use gc_backend::domain::{Command, DomainEvent};
 use gc_backend::mock::{CiState, MockGithub, MockLinear, MockMesh, Responder, fixtures};
 use gc_ui::Theme;
@@ -1027,7 +1032,7 @@ async fn with_tables(m: &mut Model) {
 }
 
 fn tab_name(m: &Model) -> Option<String> {
-    m.tab().map(ToString::to_string)
+    m.page().map(ToString::to_string)
 }
 
 #[test]
@@ -1094,7 +1099,7 @@ fn a_connector_has_a_tab_only_while_plugged() {
         Some(&ProjectTab::Settings),
         "overview, agents, then settings"
     );
-    assert_eq!(m.tab(), None);
+    assert_eq!(m.page(), None);
 }
 
 #[test]
@@ -1165,6 +1170,121 @@ async fn each_tab_120x36() {
     insta::assert_snapshot!("tab_linear_120x36", render(&m, 120, 36));
     press(&mut m, "gt");
     insta::assert_snapshot!("tab_settings_120x36", render(&m, 120, 36));
+}
+
+/// A connector of notes, with one page about projects: a sidebar on
+/// each side, the right one always showing where the notes come from.
+fn notes() -> Plug {
+    Plug {
+        name: "notes".into(),
+        title: "Notes".into(),
+        pages: vec![PageSpec {
+            id: PageId::new("notes.about"),
+            label: "About".into(),
+            about: SubjectKind::Project,
+            keys: None,
+            left: Some(Sidebar::default()),
+            right: Some(Sidebar {
+                blocks: vec![Block::Pairs {
+                    title: Some("Source".into()),
+                    pairs: vec![PagePair {
+                        label: "from".into(),
+                        value: Value::Text("notes.md".into()),
+                    }],
+                }],
+            }),
+        }],
+        ..Plug::default()
+    }
+}
+
+/// What the notes connector reports about ground-control.
+fn notes_page() -> DomainEvent {
+    let item = |level, text: &str| Item {
+        level,
+        text: text.into(),
+    };
+    DomainEvent::Page {
+        subject: Subject::Project(ProjectId::new("ground-control")),
+        page: PageId::new("notes.about"),
+        content: PageContent {
+            main: vec![
+                Block::Text {
+                    title: Some("Summary".into()),
+                    markdown: "A **terminal** command center.".into(),
+                },
+                Block::List {
+                    title: Some("Open".into()),
+                    items: vec![
+                        item(PageLevel::Alert, "release.yml failed"),
+                        item(PageLevel::Decision, "deploy to production?"),
+                    ],
+                },
+            ],
+            left: vec![Block::List {
+                title: Some("Sections".into()),
+                items: vec![item(PageLevel::Info, "overview")],
+            }],
+            right: vec![Block::Pairs {
+                title: Some("Status".into()),
+                pairs: vec![PagePair {
+                    label: "state".into(),
+                    value: Value::Status {
+                        tone: Tone::Good,
+                        text: "fresh".into(),
+                    },
+                }],
+            }],
+        },
+        at: now(),
+    }
+}
+
+#[test]
+fn a_connectors_page_shows_what_it_declared_and_what_it_reported() {
+    let mut m = in_ground_control();
+    plug(&mut m, notes());
+    update(&mut m, Msg::Domain(notes_page()));
+    // Overview, Agents, GitHub, Linear, then the notes.
+    press(&mut m, "gtgtgtgt");
+    assert_eq!(tab_name(&m).as_deref(), Some("notes.about"));
+    let screen = format!("{}", render(&m, 120, 36));
+    for shown in [
+        "Summary",
+        "A terminal command center.",
+        "release.yml failed",
+        "deploy to production?",
+        "Sections",
+        "overview",
+        "Source",
+        "notes.md",
+        "Status",
+        "fresh",
+    ] {
+        assert!(screen.contains(shown), "{shown:?} is on screen:\n{screen}");
+    }
+    let narrow = format!("{}", render(&m, 50, 36));
+    assert!(narrow.contains("Summary"), "the main region stays");
+    for gone in ["Sections", "Source"] {
+        assert!(!narrow.contains(gone), "{gone:?} gives way:\n{narrow}");
+    }
+}
+
+#[test]
+fn a_page_nothing_was_reported_for_says_so() {
+    let mut m = in_ground_control();
+    plug(&mut m, notes());
+    press(&mut m, "gtgtgtgt");
+    let screen = format!("{}", render(&m, 120, 36));
+    assert!(screen.contains("nothing here"));
+    assert!(
+        screen.contains("notes.md"),
+        "what the sidebar always shows, shows"
+    );
+    assert!(
+        !screen.contains("Sections"),
+        "a sidebar with nothing in it goes"
+    );
 }
 
 #[tokio::test(start_paused = true)]

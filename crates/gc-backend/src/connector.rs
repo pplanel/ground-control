@@ -11,9 +11,11 @@
 //! A connector's actions are an enum implementing [`Actions`]: each
 //! variant is an action, and [`Actions::spec`] says how it is reached.
 //! The values it keeps about things (a project's CI) are an enum
-//! implementing [`Signals`], reported with [`Change::Signal`]; the tables
+//! implementing [`Signals`], reported with [`Change::Signal`]; the pages
 //! it adds to rooms (a project's workflows), an enum implementing
-//! [`Tabs`], reported with [`Change::Table`].
+//! [`Pages`], what they show reported with [`Change::Page`]. A page is
+//! data, blocks Ground Control knows how to draw (see
+//! [`gc_domain::page`]): a connector never draws.
 //! The connector implements [`Connector`]: [`Connector::invoke`] gets a
 //! variant, already parsed, and [`Connector::watch`] reports what happens
 //! without being asked. `spec` and `invoke` are exhaustive `match`es, so
@@ -35,7 +37,7 @@
 //! Matrix is a post like any other, heard by the agents it reaches.
 //!
 //! ```
-//! use gc_backend::connector::{Actions, Connector, NoSignals, NoTabs, Outbox, Spec};
+//! use gc_backend::connector::{Actions, Connector, NoPages, NoSignals, Outbox, Spec};
 //! use gc_domain::action::{Context, Scope};
 //! use strum::{Display, EnumString, VariantArray};
 //!
@@ -58,7 +60,7 @@
 //! impl Connector for MockLinear {
 //!     type Action = Linear;
 //!     type Signal = NoSignals;
-//!     type Tab = NoTabs;
+//!     type Page = NoPages;
 //!     fn name(&self) -> &str {
 //!         "linear"
 //!     }
@@ -96,12 +98,12 @@ use gc_domain::channel::{Channel, Policy};
 use gc_domain::command::Command;
 use gc_domain::event::DomainEvent;
 use gc_domain::form::{Answers, Field, FormSpec};
-use gc_domain::id::{ActionId, MemberId, MessageId, PermissionId, QuestionId, SignalId, TabId};
+use gc_domain::id::{ActionId, MemberId, MessageId, PageId, PermissionId, QuestionId, SignalId};
 use gc_domain::member::Presence;
 use gc_domain::message::{About, Content, Decision, Message};
+use gc_domain::page::{Block, PageContent, PageSpec, Sidebar};
 use gc_domain::plug::Plug;
 use gc_domain::signal::{SignalSpec, Subject, SubjectKind, Value};
-use gc_domain::tab::{Row, TabSpec};
 use jiff::{SignedDuration, Timestamp};
 use strum::VariantArray;
 use tokio::sync::mpsc;
@@ -168,32 +170,36 @@ impl Signals for NoSignals {
     }
 }
 
-/// A connector's tabs, as an enum: one variant per table it adds to
+/// A connector's pages, as an enum: one variant per page it adds to
 /// rooms, such as `workflows`. Like [`Signals`], its `Display` names each
 /// within the connector.
-pub trait Tabs: Copy + Display + VariantArray + Send + 'static {
-    /// How the tab is labelled, what it is about, its columns.
-    fn spec(self) -> Tab;
+pub trait Pages: Copy + Display + VariantArray + Send + 'static {
+    /// How the page is labelled, what it is about, its regions.
+    fn spec(self) -> Page;
 }
 
-/// How a tab is described: [`TabSpec`] without the id.
+/// How a page is described: [`PageSpec`] without the id.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Tab {
+pub struct Page {
     label: String,
     about: SubjectKind,
-    columns: Vec<String>,
     keys: Option<String>,
+    left: Option<Sidebar>,
+    right: Option<Sidebar>,
+    actions_beside: bool,
 }
 
-impl Tab {
-    /// A tab labelled `label`, about things of kind `about`, with
-    /// `columns`.
-    pub fn new(label: impl Into<String>, about: SubjectKind, columns: &[&str]) -> Self {
+impl Page {
+    /// A page labelled `label`, about things of kind `about`, with a main
+    /// region only.
+    pub fn new(label: impl Into<String>, about: SubjectKind) -> Self {
         Self {
             label: label.into(),
             about,
-            columns: columns.iter().map(ToString::to_string).collect(),
             keys: None,
+            left: None,
+            right: None,
+            actions_beside: false,
         }
     }
 
@@ -202,32 +208,53 @@ impl Tab {
         self.keys = Some(keys.into());
         self
     }
+
+    /// With a sidebar on the left, always showing `blocks`, then what is
+    /// reported for it.
+    pub fn left(mut self, blocks: Vec<Block>) -> Self {
+        self.left = Some(Sidebar { blocks });
+        self
+    }
+
+    /// With a sidebar on the right, always showing `blocks`, then what is
+    /// reported for it.
+    pub fn right(mut self, blocks: Vec<Block>) -> Self {
+        self.right = Some(Sidebar { blocks });
+        self
+    }
+
+    /// With the connector's actions in the sidebar on the right, after
+    /// what it always shows.
+    pub fn actions_beside(mut self) -> Self {
+        self.actions_beside = true;
+        self
+    }
 }
 
-/// No tabs, for a connector that adds none.
+/// No pages, for a connector that adds none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NoTabs {}
+pub enum NoPages {}
 
-impl Display for NoTabs {
+impl Display for NoPages {
     fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match *self {}
     }
 }
 
-impl VariantArray for NoTabs {
+impl VariantArray for NoPages {
     const VARIANTS: &'static [Self] = &[];
 }
 
-impl Tabs for NoTabs {
-    fn spec(self) -> Tab {
+impl Pages for NoPages {
+    fn spec(self) -> Page {
         match self {}
     }
 }
 
-/// The full id of `connector`'s `tab`, such as `github.workflows`, for
-/// reporting its table in a [`Change::Table`].
-pub fn tab_id<C: Connector>(connector: &C, tab: C::Tab) -> TabId {
-    TabId::new(format!("{}.{tab}", connector.name()))
+/// The full id of `connector`'s `page`, such as `github.workflows`, for
+/// reporting what it shows in a [`Change::Page`].
+pub fn page_id<C: Connector>(connector: &C, page: C::Page) -> PageId {
+    PageId::new(format!("{}.{page}", connector.name()))
 }
 
 /// The full id of `connector`'s `signal`, such as `github.ci`, for
@@ -287,8 +314,8 @@ pub trait Connector: Send + 'static {
     /// The values it keeps about things.
     type Signal: Signals;
 
-    /// The tables it adds to rooms.
-    type Tab: Tabs;
+    /// The pages it adds to rooms.
+    type Page: Pages;
 
     /// Its name, such as `github`; the first part of its action ids.
     fn name(&self) -> &str;
@@ -492,11 +519,12 @@ impl Plugged {
     }
 }
 
-/// How `connector` looks to the app: its name, its actions and signals
-/// with their full ids (`github.ci.rerun`, `github.ci`).
+/// How `connector` looks to the app: its name, its actions, signals and
+/// pages with their full ids (`github.ci.rerun`, `github.ci`,
+/// `github.workflows`).
 pub fn describe<C: Connector>(connector: &C) -> Plug {
     let name = connector.name().to_string();
-    let actions = C::Action::VARIANTS
+    let actions: Vec<ActionSpec> = C::Action::VARIANTS
         .iter()
         .map(|&action| {
             let Spec {
@@ -532,21 +560,30 @@ pub fn describe<C: Connector>(connector: &C) -> Plug {
             }
         })
         .collect();
-    let tabs = C::Tab::VARIANTS
+    let pages = C::Page::VARIANTS
         .iter()
-        .map(|&tab| {
-            let Tab {
+        .map(|&page| {
+            let Page {
                 label,
                 about,
-                columns,
                 keys,
-            } = tab.spec();
-            TabSpec {
-                id: tab_id(connector, tab),
+                left,
+                mut right,
+                actions_beside,
+            } = page.spec();
+            if actions_beside {
+                right.get_or_insert_default().blocks.push(Block::Actions {
+                    title: Some("Actions".into()),
+                    actions: actions.iter().map(|a| a.id.clone()).collect(),
+                });
+            }
+            PageSpec {
+                id: page_id(connector, page),
                 label,
                 about,
-                columns,
                 keys,
+                left,
+                right,
             }
         })
         .collect();
@@ -555,7 +592,7 @@ pub fn describe<C: Connector>(connector: &C) -> Plug {
         name,
         actions,
         signals,
-        tabs,
+        pages,
         capabilities: Capabilities::default(),
     }
 }
@@ -802,14 +839,15 @@ pub enum Change {
         /// What it is doing now.
         presence: Presence,
     },
-    /// A tab's table, whole, such as a project's workflows.
-    Table {
+    /// What a page shows about a subject, whole, such as a project's
+    /// workflows.
+    Page {
         /// What it is about.
         subject: Subject,
-        /// Which tab; see [`tab_id`].
-        tab: TabId,
-        /// Its rows.
-        rows: Vec<Row>,
+        /// Which page; see [`page_id`].
+        page: PageId,
+        /// Its blocks, per region.
+        content: PageContent,
     },
     /// A signal's value, such as a project's CI.
     Signal {
@@ -888,10 +926,14 @@ impl Stamper {
                 presence,
                 at,
             },
-            Emit::Change(Change::Table { subject, tab, rows }) => DomainEvent::Table {
+            Emit::Change(Change::Page {
                 subject,
-                tab,
-                rows,
+                page,
+                content,
+            }) => DomainEvent::Page {
+                subject,
+                page,
+                content,
                 at,
             },
             Emit::Change(Change::Signal {

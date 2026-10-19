@@ -33,7 +33,7 @@ use gc_domain::member::{Agent, AgentRole, Member, MemberKind, Presence, Provider
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use crate::connector::{Connector, Emit, NoActions, NoSignals, NoTabs, Outbox};
+use crate::connector::{Connector, Emit, NoActions, NoPages, NoSignals, Outbox};
 
 /// How often the state files are looked at.
 const POLL: Duration = Duration::from_secs(2);
@@ -348,7 +348,7 @@ impl AgentHooks {
 impl Connector for AgentHooks {
     type Action = NoActions;
     type Signal = NoSignals;
-    type Tab = NoTabs;
+    type Page = NoPages;
 
     fn name(&self) -> &str {
         "agents"

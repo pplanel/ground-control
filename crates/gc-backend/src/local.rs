@@ -45,7 +45,7 @@ use gc_domain::project::Project;
 use gc_domain::world::World;
 use jiff::Timestamp;
 
-use crate::connector::{Chat, Connector, Emit, NoActions, NoSignals, NoTabs, Outbox};
+use crate::connector::{Chat, Connector, Emit, NoActions, NoPages, NoSignals, Outbox};
 use crate::git;
 
 /// Tells where something real carries the chat, and the echo stays out.
@@ -146,7 +146,7 @@ impl Connector for Local {
     /// None: writing in the bar is the chat's only way in.
     type Action = NoActions;
     type Signal = NoSignals;
-    type Tab = NoTabs;
+    type Page = NoPages;
 
     fn name(&self) -> &str {
         "chat"

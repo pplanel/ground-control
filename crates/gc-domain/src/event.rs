@@ -10,13 +10,13 @@ use jiff::Timestamp;
 
 use crate::form::Question;
 use crate::host::Host;
-use crate::id::{MemberId, MessageId, PermissionId, ProjectId, QuestionId, SignalId, TabId};
+use crate::id::{MemberId, MessageId, PageId, PermissionId, ProjectId, QuestionId, SignalId};
 use crate::member::{Member, Presence};
 use crate::message::{About, Decision, Message};
+use crate::page::PageContent;
 use crate::project::Project;
 use crate::room::Room;
 use crate::signal::{Subject, Value};
-use crate::tab::Row;
 use crate::world::World;
 
 /// Something that happened.
@@ -50,14 +50,14 @@ pub enum DomainEvent {
         /// When this was true.
         at: Timestamp,
     },
-    /// A connector's table for a tab, whole.
-    Table {
+    /// What a connector's page shows about a subject, whole.
+    Page {
         /// What it is about.
         subject: Subject,
-        /// Which tab.
-        tab: TabId,
-        /// Its rows, in order.
-        rows: Vec<Row>,
+        /// Which page.
+        page: PageId,
+        /// Its blocks, per region.
+        content: PageContent,
         /// When this was true.
         at: Timestamp,
     },

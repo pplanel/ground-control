@@ -8,13 +8,13 @@
 use std::path::Path;
 
 use gc_domain::World;
-use gc_domain::id::{MemberId, MessageId, ProjectId};
+use gc_domain::id::{ActionId, MemberId, MessageId, ProjectId};
 use gc_domain::member::{AgentRole, MemberKind, Presence};
 use gc_domain::message::{About, Content, Message, Source};
+use gc_domain::page::{Block as PageBlock, PageSpec, Row};
 use gc_domain::plug::Plug;
 use gc_domain::room::Room;
 use gc_domain::signal::{SignalSpec, Subject, SubjectKind, Tone, Value};
-use gc_domain::tab::{Row, TabSpec};
 use gc_ui::feed::{Author, AuthorKind, FeedLine, FeedRow};
 use gc_ui::header::ProjectHeader;
 use gc_ui::help::HelpRow;
@@ -409,32 +409,36 @@ pub(crate) fn hosts(world: &World) -> Vec<HostRow> {
 /// The connectors' actions, each by its keys (or its `/command` when it
 /// has none) and what it does.
 pub(crate) fn actions(registry: &Registry) -> Vec<Pair> {
-    actions_where(registry, |_| true)
-}
-
-/// The connectors' actions `keep` keeps, as [`actions`] shows them.
-fn actions_where(registry: &Registry, keep: impl Fn(&Entry) -> bool) -> Vec<Pair> {
     registry
         .entries()
         .iter()
-        .filter(|e| matches!(e.run, Run::Connector(..)) && keep(e))
-        .filter_map(|e| {
-            let key = registry
-                .keymap()
-                .keys_for(&e.id)
-                .or_else(|| e.commands.first().map(|c| format!("/{c}")))?;
-            Some(Pair {
-                key,
-                value: e.summary.clone(),
-            })
-        })
+        .filter_map(|e| action(registry, e))
         .collect()
 }
 
-/// The actions of the connector named `name`, as [`actions`] shows them.
-pub(crate) fn actions_of(registry: &Registry, name: &str) -> Vec<Pair> {
-    let prefix = format!("{name}.");
-    actions_where(registry, |entry| entry.id.to_string().starts_with(&prefix))
+/// The connector action `entry` by its keys (or its `/command` when it
+/// has none) and what it does; `None` for the app's own actions and
+/// those reached by neither.
+fn action(registry: &Registry, entry: &Entry) -> Option<Pair> {
+    if !matches!(entry.run, Run::Connector(..)) {
+        return None;
+    }
+    let key = registry
+        .keymap()
+        .keys_for(&entry.id)
+        .or_else(|| entry.commands.first().map(|c| format!("/{c}")))?;
+    Some(Pair {
+        key,
+        value: entry.summary.clone(),
+    })
+}
+
+/// The actions named `ids`, in that order, as [`actions`] shows them;
+/// those not plugged are left out.
+pub(crate) fn actions_named(registry: &Registry, ids: &[ActionId]) -> Vec<Pair> {
+    ids.iter()
+        .filter_map(|id| action(registry, registry.entry(id)?))
+        .collect()
 }
 
 /// The plugged connectors, each with what it brings.
@@ -577,15 +581,23 @@ pub(crate) fn ago(now: Timestamp, at: Timestamp) -> String {
     }
 }
 
-/// The open tab's rows: its table about the open project, or none.
-pub(crate) fn tab_rows(model: &Model) -> &[Row] {
-    match (&model.screen, model.tab()) {
-        (Screen::Room(Room::Project(project)), Some(tab)) => model
-            .world
-            .table(&Subject::Project(project.clone()), tab)
-            .unwrap_or_default(),
-        _ => &[],
-    }
+/// The rows of the open page's first table, about the open project, or
+/// none: the rows the selection walks.
+pub(crate) fn table_rows(model: &Model) -> &[Row] {
+    let content = match (&model.screen, model.page()) {
+        (Screen::Room(Room::Project(project)), Some(page)) => {
+            model.world.page(&Subject::Project(project.clone()), page)
+        }
+        _ => None,
+    };
+    content
+        .into_iter()
+        .flat_map(|c| &c.main)
+        .find_map(|block| match block {
+            PageBlock::Table { rows, .. } => Some(rows.as_slice()),
+            _ => None,
+        })
+        .unwrap_or_default()
 }
 
 /// `project`'s header: its name, working copy, repository and branch,
@@ -623,14 +635,14 @@ pub(crate) fn shown_path(path: &Path, home: Option<&Path>) -> String {
 pub(crate) fn project_tabs(model: &Model) -> (Vec<String>, usize) {
     let tabs = model.project_tabs();
     let here = model.project_tab().cloned().unwrap_or_default();
-    let open_plug = model.tab().and_then(|t| model.plug_of(t)).map(|p| &p.name);
+    let open_plug = model.page().and_then(|p| model.plug_of(p)).map(|p| &p.name);
     let labels = tabs
         .iter()
         .map(|tab| match tab {
             ProjectTab::Overview => "Overview".to_string(),
             ProjectTab::Agents => "Agents".to_string(),
-            ProjectTab::Connector(table) => model
-                .plug_of(table)
+            ProjectTab::Connector(page) => model
+                .plug_of(page)
                 .map(|plug| {
                     if plug.title.is_empty() {
                         plug.name.clone()
@@ -638,7 +650,7 @@ pub(crate) fn project_tabs(model: &Model) -> (Vec<String>, usize) {
                         plug.title.clone()
                     }
                 })
-                .unwrap_or_else(|| table.to_string()),
+                .unwrap_or_else(|| page.to_string()),
             ProjectTab::Settings => "Settings".to_string(),
         })
         .collect();
@@ -654,13 +666,13 @@ pub(crate) fn project_tabs(model: &Model) -> (Vec<String>, usize) {
     (labels, current)
 }
 
-/// The tables of the connector whose tab is up, labelled, and which is
-/// shown; `None` when no connector's tab is up.
-pub(crate) fn tables(model: &Model) -> Option<(Vec<&TabSpec>, usize)> {
-    let open = model.tab()?;
-    let tables = Model::tables_of(model.plug_of(open)?);
-    let current = tables.iter().position(|t| t.id == *open).unwrap_or(0);
-    Some((tables, current))
+/// The pages of the connector whose tab is up, and which is shown;
+/// `None` when no connector's tab is up.
+pub(crate) fn pages(model: &Model) -> Option<(Vec<&PageSpec>, usize)> {
+    let open = model.page()?;
+    let pages = Model::pages_of(model.plug_of(open)?);
+    let current = pages.iter().position(|p| p.id == *open).unwrap_or(0);
+    Some((pages, current))
 }
 
 /// The requests waiting in `room`, oldest first, as cards.

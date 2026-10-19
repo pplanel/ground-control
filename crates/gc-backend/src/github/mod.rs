@@ -1,4 +1,4 @@
-//! GitHub's vocabulary in Ground Control: its actions, signal and tabs,
+//! GitHub's vocabulary in Ground Control: its actions, signal and pages,
 //! shared by the real connector ([`GhGithub`], through the `gh` command)
 //! and the mock one, so both offer exactly the same.
 
@@ -9,7 +9,7 @@ use gc_domain::form::Field;
 use gc_domain::signal::{SubjectKind, Tone, Value};
 use strum::{Display, EnumString, VariantArray};
 
-use crate::connector::{Actions, Signal, Signals, Spec, Tab, Tabs};
+use crate::connector::{Actions, Page, Pages, Signal, Signals, Spec};
 
 pub use gh::GhGithub;
 
@@ -40,9 +40,10 @@ impl Signals for GithubSignal {
     }
 }
 
-/// The tables GitHub adds to project rooms.
+/// The pages GitHub adds to project rooms: a table each, with GitHub's
+/// actions beside it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Display, VariantArray)]
-pub enum GithubTab {
+pub enum GithubPage {
     /// Open issues and pull requests.
     #[strum(serialize = "issues")]
     Issues,
@@ -57,28 +58,28 @@ pub enum GithubTab {
     Secrets,
 }
 
-impl Tabs for GithubTab {
-    fn spec(self) -> Tab {
-        let project = SubjectKind::Project;
+impl Pages for GithubPage {
+    fn spec(self) -> Page {
+        let (label, keys) = match self {
+            GithubPage::Issues => ("Issues", "g a i"),
+            GithubPage::Workflows => ("Workflows", "g a w"),
+            GithubPage::Environments => ("Environments", "g a e"),
+            GithubPage::Secrets => ("Secrets", "g a s"),
+        };
+        Page::new(label, SubjectKind::Project)
+            .keys(keys)
+            .actions_beside()
+    }
+}
+
+impl GithubPage {
+    /// The headings of the page's table.
+    pub fn columns(self) -> &'static [&'static str] {
         match self {
-            GithubTab::Issues => {
-                Tab::new("Issues", project, &["#", "title", "kind", "state"]).keys("g a i")
-            }
-            GithubTab::Workflows => Tab::new(
-                "Workflows",
-                project,
-                &["workflow", "last run", "branch", "when"],
-            )
-            .keys("g a w"),
-            GithubTab::Environments => Tab::new(
-                "Environments",
-                project,
-                &["environment", "url", "last deploy"],
-            )
-            .keys("g a e"),
-            GithubTab::Secrets => {
-                Tab::new("Secrets", project, &["secret", "scope", "updated"]).keys("g a s")
-            }
+            GithubPage::Issues => &["#", "title", "kind", "state"],
+            GithubPage::Workflows => &["workflow", "last run", "branch", "when"],
+            GithubPage::Environments => &["environment", "url", "last deploy"],
+            GithubPage::Secrets => &["secret", "scope", "updated"],
         }
     }
 }

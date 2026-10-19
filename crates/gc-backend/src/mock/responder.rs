@@ -11,7 +11,7 @@ use jiff::SignedDuration;
 use textwrap::{Options, WordSplitter};
 
 use crate::connector::{
-    Change, Chat, Connector, Emit, NoActions, NoSignals, NoTabs, Outbox, Timed,
+    Change, Chat, Connector, Emit, NoActions, NoPages, NoSignals, Outbox, Timed,
 };
 
 /// When an agent starts working on a message, after it is posted.
@@ -215,7 +215,7 @@ impl Connector for Responder {
     /// None: writing in the bar is the chat's only way in.
     type Action = NoActions;
     type Signal = NoSignals;
-    type Tab = NoTabs;
+    type Page = NoPages;
 
     fn name(&self) -> &str {
         "chat"

@@ -65,7 +65,7 @@ use serde::Deserialize;
 use tokio::sync::mpsc;
 
 use crate::claude::Held;
-use crate::connector::{Connector, NoActions, NoSignals, NoTabs, Outbox};
+use crate::connector::{Connector, NoActions, NoPages, NoSignals, Outbox};
 pub use api::Api;
 
 /// The machines' own agents, whose Matrix users are their plain names.
@@ -524,7 +524,7 @@ impl Matrix {
 impl Connector for Matrix {
     type Action = NoActions;
     type Signal = NoSignals;
-    type Tab = NoTabs;
+    type Page = NoPages;
 
     fn name(&self) -> &str {
         "matrix"

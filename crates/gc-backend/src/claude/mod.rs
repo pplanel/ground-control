@@ -34,7 +34,7 @@ pub use held::Held;
 pub use peers::Peers;
 pub use transcripts::{ClaudeSessions, Said, said, transcripts};
 
-use crate::connector::{Actions, Agents, Chat, Connector, Emit, NoSignals, NoTabs, Outbox, Spec};
+use crate::connector::{Actions, Agents, Chat, Connector, Emit, NoPages, NoSignals, Outbox, Spec};
 use crate::permissions::AgentPermissions;
 
 /// What Claude lets you do from Ground Control.
@@ -175,7 +175,7 @@ async fn note(out: &Outbox, about: About, text: String, level: Level) {
 impl Connector for Claude {
     type Action = ClaudeAction;
     type Signal = NoSignals;
-    type Tab = NoTabs;
+    type Page = NoPages;
 
     fn name(&self) -> &str {
         "claude"

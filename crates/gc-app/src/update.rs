@@ -5,7 +5,7 @@ use gc_domain::action::{Context, Scope};
 use std::collections::BTreeSet;
 
 use gc_domain::form::FormSpec;
-use gc_domain::id::{ActionId, MessageId, PermissionId, TabId};
+use gc_domain::id::{ActionId, MessageId, PageId, PermissionId};
 use gc_domain::message::{About, Content, Decision, Message, PermissionRequest, PermissionState};
 use gc_domain::room::Room;
 use gc_domain::{Command, DomainEvent};
@@ -210,7 +210,7 @@ fn run(model: &mut Model, action: &ActionId, args: String, origin: Origin) -> Ve
     match entry.run.clone() {
         Run::Core(intent) => act(model, intent, origin),
         Run::Connector(scope, form) => invoke(model, action.clone(), scope, form, args),
-        Run::Tab(tab) => go_to_tab(model, tab),
+        Run::Tab(page) => go_to_tab(model, page),
     }
 }
 
@@ -543,8 +543,8 @@ fn move_selection(model: &mut Model, intent: Intent) {
                 model.selected_member = step(&members, model.selected_member.as_ref(), intent);
             }
         }
-        Panel::Feed if model.tab().is_some() => {
-            let rows: Vec<usize> = (0..present::tab_rows(model).len()).collect();
+        Panel::Feed if model.page().is_some() => {
+            let rows: Vec<usize> = (0..present::table_rows(model).len()).collect();
             model.selected_row = step(&rows, model.selected_row.as_ref(), intent);
         }
         // The overview and settings have nothing to select yet.
@@ -583,7 +583,7 @@ fn step_tab(model: &mut Model, forward: bool) {
         return;
     };
     let tabs = model.project_tabs();
-    // A connector's tab is the same tab whichever table it shows.
+    // A connector's tab is the same tab whichever page it shows.
     let same = |tab: &ProjectTab| match (tab, &here) {
         (ProjectTab::Connector(a), ProjectTab::Connector(b)) => {
             model.plug_of(a).map(|p| &p.name) == model.plug_of(b).map(|p| &p.name)
@@ -599,29 +599,29 @@ fn step_tab(model: &mut Model, forward: bool) {
     show_tab(model, tabs[next].clone());
 }
 
-/// Shows the next (or previous) table of the connector whose tab is up,
+/// Shows the next (or previous) page of the connector whose tab is up,
 /// wrapping around.
 fn step_table(model: &mut Model, forward: bool) {
-    let Some(here) = model.tab().cloned() else {
+    let Some(here) = model.page().cloned() else {
         model.status = Some(Status::Info(
-            "only a connector's tab has tables to go through".into(),
+            "only a connector's tab has pages to go through".into(),
         ));
         return;
     };
     let Some(plug) = model.plug_of(&here) else {
         return;
     };
-    let tables: Vec<_> = Model::tables_of(plug)
+    let pages: Vec<_> = Model::pages_of(plug)
         .into_iter()
-        .map(|t| t.id.clone())
+        .map(|p| p.id.clone())
         .collect();
-    let at = tables.iter().position(|t| *t == here).unwrap_or(0);
+    let at = pages.iter().position(|p| *p == here).unwrap_or(0);
     let next = if forward {
-        (at + 1) % tables.len()
+        (at + 1) % pages.len()
     } else {
-        (at + tables.len() - 1) % tables.len()
+        (at + pages.len() - 1) % pages.len()
     };
-    show_tab(model, ProjectTab::Connector(tables[next].clone()));
+    show_tab(model, ProjectTab::Connector(pages[next].clone()));
 }
 
 /// Puts `tab` up in the open project, with the focus in its middle.
@@ -631,9 +631,9 @@ fn show_tab(model: &mut Model, tab: ProjectTab) {
     model.focus = Panel::Feed;
 }
 
-/// Goes to `tab` in the room of the project in play: the open one, or
-/// from the lobby, the selected project's, opening it.
-fn go_to_tab(model: &mut Model, tab: TabId) -> Vec<Effect> {
+/// Goes to the tab showing `page` in the room of the project in play:
+/// the open one, or from the lobby, the selected project's, opening it.
+fn go_to_tab(model: &mut Model, page: PageId) -> Vec<Effect> {
     let Some(project) = model.project_in_play() else {
         model.status = Some(Status::Info(
             "tabs belong to projects: select one first".into(),
@@ -644,7 +644,7 @@ fn go_to_tab(model: &mut Model, tab: TabId) -> Vec<Effect> {
     if model.screen != Screen::Room(room.clone()) {
         open_room(model, room);
     }
-    show_tab(model, ProjectTab::Connector(tab));
+    show_tab(model, ProjectTab::Connector(page));
     vec![]
 }
 

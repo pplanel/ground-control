@@ -2,12 +2,13 @@
 
 use gc_domain::event::DomainEvent;
 use gc_domain::host::Host;
-use gc_domain::id::{HostId, MemberId, MessageId, PermissionId, ProjectId, SignalId};
+use gc_domain::id::{HostId, MemberId, MessageId, PageId, PermissionId, ProjectId, SignalId};
 use gc_domain::member::{Agent, AgentRole, Member, MemberKind, Presence};
 use gc_domain::message::{
     About, Chat, Content, Decision, Event, Level, Message, PermissionRequest, PermissionState,
     Source,
 };
+use gc_domain::page::{Block, PageContent};
 use gc_domain::project::Project;
 use gc_domain::room::{DirectId, Room};
 use gc_domain::signal::{Subject, Tone, Value};
@@ -273,6 +274,72 @@ fn the_fact_true_latest_wins_whatever_arrives_last() {
     let backward = world(events.into_iter().rev());
     assert_eq!(presence_of(&forward, &liet()), Some(Presence::Idle));
     assert_eq!(forward, backward);
+}
+
+/// What `page` shows about ground-control, as reported at `minute`: a
+/// text saying `text`.
+fn page(page: &str, text: &str, minute: u32) -> DomainEvent {
+    DomainEvent::Page {
+        subject: Subject::Project(gc()),
+        page: PageId::new(page),
+        content: PageContent {
+            main: vec![Block::Text {
+                title: None,
+                markdown: text.into(),
+            }],
+            ..PageContent::default()
+        },
+        at: at(minute),
+    }
+}
+
+/// The text `w` keeps for ground-control's `page`, if any.
+fn page_text(w: &World, page: &str) -> Option<String> {
+    let content = w.page(&Subject::Project(gc()), &PageId::new(page))?;
+    match content.main.first()? {
+        Block::Text { markdown, .. } => Some(markdown.clone()),
+        _ => None,
+    }
+}
+
+#[test]
+fn the_world_keeps_the_latest_content_per_subject_and_page() {
+    let events = [
+        page("github.issues", "newer", 7),
+        page("github.issues", "older", 2),
+        page("github.workflows", "runs", 3),
+    ];
+    let forward = world(events.clone());
+    let backward = world(events.into_iter().rev());
+    assert_eq!(
+        page_text(&forward, "github.issues").as_deref(),
+        Some("newer")
+    );
+    assert_eq!(
+        page_text(&forward, "github.workflows").as_deref(),
+        Some("runs"),
+        "each page is kept apart"
+    );
+    assert_eq!(page_text(&forward, "linear.issues"), None);
+    assert_eq!(
+        forward.page(
+            &Subject::Project(ProjectId::new("airshell")),
+            &PageId::new("github.issues")
+        ),
+        None,
+        "and each subject"
+    );
+    assert_eq!(forward, backward);
+}
+
+#[test]
+fn a_page_reported_in_a_snapshot_merges_like_one_reported_alone() {
+    let inner = world([page("github.issues", "from the snapshot", 4)]);
+    let w = world([
+        page("github.issues", "newer", 6),
+        DomainEvent::Snapshot(Box::new(inner)),
+    ]);
+    assert_eq!(page_text(&w, "github.issues").as_deref(), Some("newer"));
 }
 
 #[test]

@@ -29,7 +29,7 @@ use serde::Deserialize;
 
 use crate::claude::Held;
 use crate::claude::peers::{Listing, Session};
-use crate::connector::{Connector, Emit, NoActions, NoSignals, NoTabs, Outbox};
+use crate::connector::{Connector, Emit, NoActions, NoPages, NoSignals, Outbox};
 use crate::hooks;
 
 /// How often transcripts are looked at.
@@ -288,7 +288,7 @@ fn tail(path: &Path, bytes: u64) -> std::io::Result<(String, u64)> {
 impl Connector for ClaudeSessions {
     type Action = NoActions;
     type Signal = NoSignals;
-    type Tab = NoTabs;
+    type Page = NoPages;
 
     fn name(&self) -> &str {
         "claude"

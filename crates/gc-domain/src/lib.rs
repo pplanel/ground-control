@@ -61,13 +61,14 @@
 //!   and GitHub, to be revised against real data.
 //! - [`command::Command`] posts and invokes connector actions
 //!   ([`action`]), on your behalf from other [`channel`]s too, as far as
-//!   their policy allows; approving, spawning and the data behind the room tabs
-//!   are still missing.
-//! - Integrations are closed enums here ([`message::Source`]; the room tabs
-//!   to come). They should come from the adapters instead: each plugged
-//!   adapter (git, GitHub, Linear…) brings its events, tabs, commands, key
-//!   bindings and views, and an unplugged one brings none. To shape when
-//!   the backend boundary lands (HGR-223).
+//!   their policy allows; approving and spawning are still missing.
+//! - Connectors bring their own pages, as data ([`page`]): a table, a
+//!   text, a list, labelled values, actions. Cards, forms and terminals
+//!   are to come as new blocks.
+//! - [`message::Source`] is still a closed enum. It should come from the
+//!   adapters instead: each plugged adapter (git, GitHub, Linear…) brings
+//!   its events, pages, commands and key bindings, and an unplugged one
+//!   brings none. To shape when the backend boundary lands (HGR-223).
 
 pub mod action;
 pub mod channel;
@@ -78,11 +79,11 @@ pub mod host;
 pub mod id;
 pub mod member;
 pub mod message;
+pub mod page;
 pub mod plug;
 pub mod project;
 pub mod room;
 pub mod signal;
-pub mod tab;
 pub mod world;
 
 pub use command::Command;

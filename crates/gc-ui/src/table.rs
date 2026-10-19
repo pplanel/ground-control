@@ -1,7 +1,7 @@
-//! A connector's table, as a room tab shows it.
+//! A table, as a page shows it.
 
+use gc_domain::page::Row;
 use gc_domain::signal::Value;
-use gc_domain::tab::Row;
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Constraint, Rect};
 use ratatui::style::{Modifier, Style};

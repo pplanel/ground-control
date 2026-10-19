@@ -30,7 +30,7 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 use tokio::sync::oneshot;
 
-use crate::connector::{Agents, Connector, Emit, NoActions, NoSignals, NoTabs, Outbox};
+use crate::connector::{Agents, Connector, Emit, NoActions, NoPages, NoSignals, Outbox};
 use crate::hooks;
 
 /// The socket the app listens on, next to the sessions the hook keeps.
@@ -242,7 +242,7 @@ static NEXT: AtomicU64 = AtomicU64::new(1 << 40);
 impl Connector for AgentPermissions {
     type Action = NoActions;
     type Signal = NoSignals;
-    type Tab = NoTabs;
+    type Page = NoPages;
 
     fn name(&self) -> &str {
         "permissions"

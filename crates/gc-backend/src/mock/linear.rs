@@ -4,32 +4,32 @@ use std::future::Future;
 
 use gc_domain::action::Context;
 use gc_domain::id::ProjectId;
+use gc_domain::page::{PageContent, Row};
 use gc_domain::signal::{Subject, SubjectKind, Tone, Value};
-use gc_domain::tab::Row;
 use strum::{Display, VariantArray};
 
-use crate::connector::{Change, Connector, Emit, NoActions, NoSignals, Outbox, Tab, Tabs, tab_id};
+use crate::connector::{
+    Change, Connector, Emit, NoActions, NoSignals, Outbox, Page, Pages, page_id,
+};
 
-/// The table the mock Linear adds to project rooms.
+/// The page the mock Linear adds to project rooms: a table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Display, VariantArray)]
-pub enum LinearTab {
+pub enum LinearPage {
     /// The project's issues.
     #[strum(serialize = "issues")]
     Issues,
 }
 
-impl Tabs for LinearTab {
-    fn spec(self) -> Tab {
+impl Pages for LinearPage {
+    fn spec(self) -> Page {
         match self {
-            LinearTab::Issues => Tab::new(
-                "Linear",
-                SubjectKind::Project,
-                &["issue", "title", "state", "assignee"],
-            )
-            .keys("g l"),
+            LinearPage::Issues => Page::new("Linear", SubjectKind::Project).keys("g l"),
         }
     }
 }
+
+/// The headings of the issues' table.
+const COLUMNS: &[&str] = &["issue", "title", "state", "assignee"];
 
 /// A pretend Linear that reports each known project's issues once, when
 /// plugged.
@@ -50,7 +50,7 @@ impl MockLinear {
 impl Connector for MockLinear {
     type Action = NoActions;
     type Signal = NoSignals;
-    type Tab = LinearTab;
+    type Page = LinearPage;
 
     fn name(&self) -> &str {
         "linear"
@@ -61,20 +61,20 @@ impl Connector for MockLinear {
     }
 
     fn watch(&mut self, out: Outbox) -> impl Future<Output = ()> + Send + 'static {
-        let tab = tab_id(self, LinearTab::Issues);
-        let tables: Vec<Emit> = self
+        let page = page_id(self, LinearPage::Issues);
+        let pages: Vec<Emit> = self
             .projects
             .iter()
             .map(|project| {
-                Emit::Change(Change::Table {
+                Emit::Change(Change::Page {
                     subject: Subject::Project(project.clone()),
-                    tab: tab.clone(),
-                    rows: issues(project),
+                    page: page.clone(),
+                    content: PageContent::table(COLUMNS, issues(project)),
                 })
             })
             .collect();
         async move {
-            for emit in tables {
+            for emit in pages {
                 out.emit(emit).await;
             }
         }

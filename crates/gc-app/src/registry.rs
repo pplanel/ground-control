@@ -8,8 +8,8 @@
 
 use gc_domain::action::{ActionSpec, Scope};
 use gc_domain::form::FormSpec;
-use gc_domain::id::{ActionId, TabId};
-use gc_domain::tab::TabSpec;
+use gc_domain::id::{ActionId, PageId};
+use gc_domain::page::PageSpec;
 use thiserror::Error;
 
 use crate::nav::{Intent, Keymap};
@@ -22,8 +22,9 @@ pub enum Run {
     /// The connector that offered it, given what it needs, after asking
     /// its form, if it has one.
     Connector(Scope, Option<FormSpec>),
-    /// Going to a connector's tab, in the room of the project in play.
-    Tab(TabId),
+    /// Going to a connector's tab on this page, in the room of the
+    /// project in play.
+    Tab(PageId),
 }
 
 /// A registered action.
@@ -157,15 +158,15 @@ impl Registry {
         problems
     }
 
-    /// Registers going to each of `tabs` (as `github.workflows.open`),
+    /// Registers going to each of `pages` (as `github.workflows.open`),
     /// with the keys the connector suggests; clashes are reported and left
     /// out, as for actions.
-    pub fn plug_tabs(&mut self, tabs: &[TabSpec]) -> Vec<String> {
+    pub fn plug_pages(&mut self, pages: &[PageSpec]) -> Vec<String> {
         let mut problems = Vec::new();
-        for tab in tabs {
-            let id = ActionId::new(format!("{}.open", tab.id));
-            let summary = format!("go to {}", tab.label);
-            if let Some(keys) = &tab.keys
+        for page in pages {
+            let id = ActionId::new(format!("{}.open", page.id));
+            let summary = format!("go to {}", page.label);
+            if let Some(keys) = &page.keys
                 && let Err(err) = self.keymap.bind(keys, id.clone(), &summary)
             {
                 problems.push(format!("{id}: {err}"));
@@ -173,7 +174,7 @@ impl Registry {
             self.entries.push(Entry {
                 id,
                 summary,
-                run: Run::Tab(tab.id.clone()),
+                run: Run::Tab(page.id.clone()),
                 commands: Vec::new(),
             });
         }

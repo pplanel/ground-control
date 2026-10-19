@@ -19,9 +19,10 @@ use gc_backend::domain::event::DomainEvent;
 use gc_backend::domain::id::{ActionId, MemberId, MessageId, ProjectId};
 use gc_backend::domain::member::Presence;
 use gc_backend::domain::message::{About, Content, Decision};
+use gc_backend::domain::page::{Block, PageContent};
 use gc_backend::domain::room::DirectId;
 use gc_backend::domain::signal::{Subject, Value};
-use gc_backend::mock::{MockGithub, MockLinear, MockMesh, PACE, Responder, fixtures};
+use gc_backend::mock::{GithubPage, MockGithub, MockLinear, MockMesh, PACE, Responder, fixtures};
 use jiff::Timestamp;
 use pretty_assertions::assert_eq;
 use tokio::sync::mpsc::Receiver;
@@ -89,15 +90,34 @@ fn show(emit: Emit) -> String {
             };
             format!("{about} {signal} {value}")
         }
-        Emit::Change(Change::Table { subject, tab, rows })
-        | Emit::Event(DomainEvent::Table {
-            subject, tab, rows, ..
-        }) => format!("{subject:?} {tab} {} rows", rows.len()),
+        Emit::Change(Change::Page {
+            subject,
+            page,
+            content,
+        })
+        | Emit::Event(DomainEvent::Page {
+            subject,
+            page,
+            content,
+            ..
+        }) => format!("{subject:?} {page} {} rows", table_rows(&content)),
         Emit::Event(DomainEvent::Asked(q)) => format!("asks {}: {}", q.id, q.title),
         Emit::Event(DomainEvent::Answered { question }) => format!("answered {question}"),
         Emit::Event(DomainEvent::Snapshot(_)) => "snapshot".into(),
         Emit::Event(other) => format!("{other:?}"),
     }
+}
+
+/// How many rows the tables of `content`'s main region hold.
+fn table_rows(content: &PageContent) -> usize {
+    content
+        .main
+        .iter()
+        .map(|block| match block {
+            Block::Table { rows, .. } => rows.len(),
+            _ => 0,
+        })
+        .sum()
 }
 
 /// Each step of a timeline as `delay what`.
@@ -469,19 +489,19 @@ async fn the_mesh_passes_a_decision_on_and_the_agent_answers() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn github_and_linear_report_their_tables_when_plugged() {
+async fn github_and_linear_report_their_pages_when_plugged() {
     let projects = || [ProjectId::new("claude-mesh"), ProjectId::new("airshell")];
     let (out, mut seen) = Outbox::channel(64);
     let _github = spawn(MockGithub::new(projects()), out.clone());
     let _linear = spawn(MockLinear::new(projects()), out);
-    let tabs: Vec<String> = record(&mut seen, Instant::now())
+    let pages: Vec<String> = record(&mut seen, Instant::now())
         .await
         .into_iter()
         .filter(|s| s.contains("claude-mesh"))
         .map(|s| s.split(' ').nth(2).unwrap_or_default().to_string())
         .collect();
     assert_eq!(
-        tabs,
+        pages,
         [
             "github.issues",
             "github.workflows",
@@ -496,12 +516,37 @@ async fn github_and_linear_report_their_tables_when_plugged() {
 fn secrets_show_names_and_dates_never_values() {
     let plug = describe(&MockGithub::default());
     let secrets = plug
-        .tabs
+        .pages
         .iter()
-        .find(|t| t.id.to_string() == "github.secrets")
-        .expect("a secrets tab");
-    assert_eq!(secrets.columns, ["secret", "scope", "updated"]);
+        .find(|p| p.id.to_string() == "github.secrets")
+        .expect("a secrets page");
+    assert_eq!(
+        GithubPage::Secrets.columns(),
+        ["secret", "scope", "updated"]
+    );
     assert_eq!(secrets.keys.as_deref(), Some("g a s"));
+}
+
+#[test]
+fn githubs_pages_declare_its_actions_beside_them() {
+    let plug = describe(&MockGithub::default());
+    let workflows = plug
+        .pages
+        .iter()
+        .find(|p| p.id.to_string() == "github.workflows")
+        .expect("a workflows page");
+    assert_eq!(workflows.left, None);
+    let right = workflows.right.as_ref().expect("a sidebar on the right");
+    assert_eq!(
+        right.blocks,
+        [Block::Actions {
+            title: Some("Actions".into()),
+            actions: vec![
+                ActionId::new("github.ci.rerun"),
+                ActionId::new("github.workflow.run")
+            ],
+        }]
+    );
 }
 
 #[tokio::test(start_paused = true)]

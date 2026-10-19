@@ -6,6 +6,7 @@
 
 use gc_domain::member::Presence;
 use gc_domain::message::{PermissionState, Source};
+use gc_domain::page::Level;
 use gc_domain::signal::Tone;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Span;
@@ -85,6 +86,27 @@ impl Marker for PermissionState {
             Self::Approved => Style::new().fg(theme.success),
             Self::Denied => Style::new().fg(theme.deletion),
             Self::Withdrawn => Style::new().fg(theme.offline),
+        }
+    }
+}
+
+impl Marker for Level {
+    fn glyph(&self, theme: &Theme) -> &'static str {
+        let icons = &theme.icons;
+        match self {
+            Self::Info => icons.status_quiet,
+            Self::Decision => icons.pending,
+            Self::Alert => icons.status_bad,
+        }
+    }
+
+    fn style(&self, theme: &Theme) -> Style {
+        match self {
+            Self::Info => Style::new().fg(theme.info),
+            Self::Decision => Style::new()
+                .fg(theme.attention)
+                .add_modifier(Modifier::BOLD),
+            Self::Alert => Style::new().fg(theme.error),
         }
     }
 }

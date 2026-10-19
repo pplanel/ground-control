@@ -18,13 +18,14 @@ use std::time::Duration;
 use gc_domain::action::Context;
 use gc_domain::id::ProjectId;
 use gc_domain::message::{About, Content, Event, Level, Source};
+use gc_domain::page::{PageContent, Row};
 use gc_domain::signal::{Subject, Tone, Value};
-use gc_domain::tab::Row;
 use jiff::Timestamp;
 use serde::Deserialize;
+use strum::VariantArray;
 
-use super::{CiState, Github, GithubSignal, GithubTab};
-use crate::connector::{Change, Connector, Emit, Outbox, signal_id, tab_id};
+use super::{CiState, Github, GithubPage, GithubSignal};
+use crate::connector::{Change, Connector, Emit, Outbox, page_id, signal_id};
 
 /// How often the repositories are read again.
 const REFRESH: Duration = Duration::from_secs(120);
@@ -126,7 +127,7 @@ fn text(s: &str) -> Value {
     Value::Text(s.into())
 }
 
-/// The Issues tab: open pull requests, then open issues.
+/// The Issues page's rows: open pull requests, then open issues.
 fn issue_rows(issues: &str, pulls: &str) -> Result<Vec<Row>, serde_json::Error> {
     let issues: Vec<Item> = serde_json::from_str(issues)?;
     let pulls: Vec<Item> = serde_json::from_str(pulls)?;
@@ -150,7 +151,7 @@ fn issue_rows(issues: &str, pulls: &str) -> Result<Vec<Row>, serde_json::Error> 
     Ok(rows)
 }
 
-/// The Workflows tab, the latest run of each workflow, and the CI state:
+/// The Workflows page's rows, the latest run of each workflow, and the CI state:
 /// the newest run's.
 fn workflow_rows(runs: &str, now: Timestamp) -> Result<(Vec<Row>, CiState), serde_json::Error> {
     let mut runs: Vec<Run> = serde_json::from_str(runs)?;
@@ -176,7 +177,7 @@ fn workflow_rows(runs: &str, now: Timestamp) -> Result<(Vec<Row>, CiState), serd
     Ok((rows, ci))
 }
 
-/// The Environments tab.
+/// The Environments page's rows.
 fn environment_rows(environments: &str) -> Result<Vec<Row>, serde_json::Error> {
     let environments: Vec<Environment> = serde_json::from_str(environments)?;
     Ok(environments
@@ -185,7 +186,7 @@ fn environment_rows(environments: &str) -> Result<Vec<Row>, serde_json::Error> {
         .collect())
 }
 
-/// The Secrets tab: names and dates only.
+/// The Secrets page's rows: names and dates only.
 fn secret_rows(secrets: &str, now: Timestamp) -> Result<Vec<Row>, serde_json::Error> {
     let secrets: Vec<Secret> = serde_json::from_str(secrets)?;
     Ok(secrets
@@ -207,7 +208,7 @@ fn bad(what: &'static str) -> impl Fn(serde_json::Error) -> String {
 
 /// Everything about one repository, read with `gh`.
 struct Read {
-    tables: Vec<(GithubTab, Vec<Row>)>,
+    tables: Vec<(GithubPage, Vec<Row>)>,
     ci: CiState,
 }
 
@@ -233,16 +234,16 @@ async fn read(repo: &str) -> Result<Read, String> {
     Ok(Read {
         tables: vec![
             (
-                GithubTab::Issues,
+                GithubPage::Issues,
                 issue_rows(&issues, &pulls).map_err(bad("issues"))?,
             ),
-            (GithubTab::Workflows, workflows),
+            (GithubPage::Workflows, workflows),
             (
-                GithubTab::Environments,
+                GithubPage::Environments,
                 environment_rows(&environments).map_err(bad("environments"))?,
             ),
             (
-                GithubTab::Secrets,
+                GithubPage::Secrets,
                 secret_rows(&secrets, now).map_err(bad("secrets"))?,
             ),
         ],
@@ -253,7 +254,7 @@ async fn read(repo: &str) -> Result<Read, String> {
 impl Connector for GhGithub {
     type Action = Github;
     type Signal = GithubSignal;
-    type Tab = GithubTab;
+    type Page = GithubPage;
 
     fn name(&self) -> &str {
         "github"
@@ -271,28 +272,24 @@ impl Connector for GhGithub {
             .map(|p| (p.clone(), self.repo(p)))
             .collect();
         let ci = signal_id(self, GithubSignal::Ci);
-        let tabs: Vec<_> = [
-            GithubTab::Issues,
-            GithubTab::Workflows,
-            GithubTab::Environments,
-            GithubTab::Secrets,
-        ]
-        .map(|tab| (tab, tab_id(self, tab)))
-        .to_vec();
+        let pages: Vec<_> = GithubPage::VARIANTS
+            .iter()
+            .map(|&page| (page, page_id(self, page)))
+            .collect();
         async move {
             loop {
                 for (project, repo) in &repos {
                     let subject = Subject::Project(project.clone());
                     match read(repo).await {
                         Ok(read) => {
-                            for (tab, rows) in read.tables {
-                                let Some((_, id)) = tabs.iter().find(|(t, _)| *t == tab) else {
+                            for (page, rows) in read.tables {
+                                let Some((_, id)) = pages.iter().find(|(p, _)| *p == page) else {
                                     continue;
                                 };
-                                out.emit(Emit::Change(Change::Table {
+                                out.emit(Emit::Change(Change::Page {
                                     subject: subject.clone(),
-                                    tab: id.clone(),
-                                    rows,
+                                    page: id.clone(),
+                                    content: PageContent::table(page.columns(), rows),
                                 }))
                                 .await;
                             }

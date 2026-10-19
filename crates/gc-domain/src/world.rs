@@ -6,8 +6,8 @@
 //! same world. Each kind of fact merges in a way that doesn't care about
 //! order:
 //!
-//! - state (a machine, a project, a member, a presence, a signal, a
-//!   table) keeps the fact that was true latest; at the same moment, the
+//! - state (a machine, a project, a member, a presence, a signal, what a
+//!   page shows) keeps the fact that was true latest; at the same moment, the
 //!   greater value, so a tie is settled the same way everywhere;
 //! - a member a source only infers gives way to the member a source that
 //!   knows it upserts, whichever arrived first;
@@ -33,14 +33,14 @@ use crate::event::DomainEvent;
 use crate::form::Question;
 use crate::host::Host;
 use crate::id::{
-    HostId, MemberId, MessageId, PermissionId, ProjectId, QuestionId, SignalId, TabId,
+    HostId, MemberId, MessageId, PageId, PermissionId, ProjectId, QuestionId, SignalId,
 };
 use crate::member::{Member, MemberKind, Presence};
 use crate::message::{About, Content, Decision, Message, PermissionRequest, PermissionState};
+use crate::page::PageContent;
 use crate::project::Project;
 use crate::room::{DirectId, Room};
 use crate::signal::{Subject, Value};
-use crate::tab::Row;
 
 /// Hosts, projects, members, and every message in one log.
 ///
@@ -73,7 +73,7 @@ pub struct World {
     hosts: BTreeMap<HostId, Latest<Host>>,
     projects: BTreeMap<ProjectId, Latest<Project>>,
     signals: BTreeMap<(Subject, SignalId), Latest<Value>>,
-    tables: BTreeMap<(Subject, TabId), Latest<Vec<Row>>>,
+    pages: BTreeMap<(Subject, PageId), Latest<PageContent>>,
     members: BTreeMap<MemberId, Latest<Member>>,
     /// Members as sources that don't know them guess them: shown only
     /// while no source that knows them has upserted them.
@@ -133,12 +133,12 @@ impl World {
                 value,
                 at,
             } => keep_latest(&mut self.signals, (subject, signal), at, value),
-            DomainEvent::Table {
+            DomainEvent::Page {
                 subject,
-                tab,
-                rows,
+                page,
+                content,
                 at,
-            } => keep_latest(&mut self.tables, (subject, tab), at, rows),
+            } => keep_latest(&mut self.pages, (subject, page), at, content),
             DomainEvent::MemberUpserted { member, at } => {
                 let id = member.id.clone();
                 if let Some(agent) = member.agent() {
@@ -211,8 +211,8 @@ impl World {
         for (key, Latest { at, value }) in other.signals {
             keep_latest(&mut self.signals, key, at, value);
         }
-        for (key, Latest { at, value }) in other.tables {
-            keep_latest(&mut self.tables, key, at, value);
+        for (key, Latest { at, value }) in other.pages {
+            keep_latest(&mut self.pages, key, at, value);
         }
         for (id, Latest { at, value }) in other.members {
             keep_latest(&mut self.members, id, at, value);
@@ -338,11 +338,11 @@ impl World {
             .map(|latest| &latest.value)
     }
 
-    /// The latest table for `tab` about `subject`, if one was reported.
-    pub fn table(&self, subject: &Subject, tab: &TabId) -> Option<&[Row]> {
-        self.tables
-            .get(&(subject.clone(), tab.clone()))
-            .map(|latest| latest.value.as_slice())
+    /// What `page` shows about `subject`, as last reported, if it was.
+    pub fn page(&self, subject: &Subject, page: &PageId) -> Option<&PageContent> {
+        self.pages
+            .get(&(subject.clone(), page.clone()))
+            .map(|latest| &latest.value)
     }
 
     /// Questions from connectors not answered yet, oldest id first. An

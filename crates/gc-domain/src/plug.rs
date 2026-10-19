@@ -1,11 +1,11 @@
 //! How a plugged connector looks to the app.
 
 use crate::action::{ActionSpec, Capabilities};
+use crate::page::PageSpec;
 use crate::signal::SignalSpec;
-use crate::tab::TabSpec;
 
 /// A connector as the app sees it: its name, the actions it offers, the
-/// signals and tabs it keeps, and what it can do beyond them. The app
+/// signals and pages it keeps, and what it can do beyond them. The app
 /// registers it when the connector is plugged.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Plug {
@@ -17,8 +17,8 @@ pub struct Plug {
     pub actions: Vec<ActionSpec>,
     /// Its signals, with their full ids (`github.ci`).
     pub signals: Vec<SignalSpec>,
-    /// Its tabs, with their full ids (`github.workflows`).
-    pub tabs: Vec<TabSpec>,
+    /// Its pages, with their full ids (`github.workflows`).
+    pub pages: Vec<PageSpec>,
     /// What it can do beyond its actions.
     pub capabilities: Capabilities,
 }

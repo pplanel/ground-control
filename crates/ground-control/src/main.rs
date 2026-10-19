@@ -761,7 +761,7 @@ async fn run(
             connector = %plug.name,
             actions = plug.actions.len(),
             signals = plug.signals.len(),
-            tabs = plug.tabs.len(),
+            pages = plug.pages.len(),
             "plugged"
         );
         model.plug(plug.clone());

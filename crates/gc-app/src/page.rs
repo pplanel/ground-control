@@ -18,18 +18,25 @@
 //! - regions sit two columns apart.
 //!
 //! Within a region, blocks stack from the top, a blank line between
-//! them. A block is as tall as what it holds, or fills what is left; a
-//! block that doesn't fit is left out, and the first one is cut instead.
+//! them. A block is as tall as what it holds (a text, as it wraps at the
+//! region's width), or fills what is left; a block that doesn't fit is
+//! left out, and the first one is cut instead.
+//!
+//! Pages here are view models, drawn with `gc_ui`'s widgets. What a
+//! connector's page holds arrives as data ([`gc_domain::page`]), and the
+//! presenters turn it into these.
 //!
 //! The lobby isn't a tab, but its columns give way by the same rules, so
 //! it is placed here too.
 
-use gc_domain::tab::Row;
+use gc_domain::page::Row;
 use gc_ui::Theme;
 use gc_ui::feed::{Feed, FeedRow};
+use gc_ui::items::{ItemList, ItemRow};
 use gc_ui::members::{MemberList, MemberRow};
 use gc_ui::needs::{NeedsList, NeedsRow};
 use gc_ui::pairs::{Pair, Pairs};
+use gc_ui::prose::{self, Prose};
 use gc_ui::section::Section;
 use gc_ui::state::{StatePanel, StateRow};
 use gc_ui::table::DataTable;
@@ -160,6 +167,8 @@ pub(crate) struct Block {
 pub(crate) enum Height {
     /// This many rows.
     Rows(u16),
+    /// As many rows as it takes at its region's width, such as a text's.
+    Fit,
     /// What is left of its region.
     Fill,
 }
@@ -178,6 +187,10 @@ pub(crate) enum Body {
     State(Vec<StateRow>),
     /// Pairs of a strong key and a quiet value, such as actions.
     Pairs(Vec<Pair>),
+    /// A text in markdown, wrapped to its region.
+    Text(String),
+    /// Items one per line, each marked by its level.
+    List(Vec<ItemRow>),
     /// Members, two lines each.
     Members {
         /// The members.
@@ -220,14 +233,16 @@ pub(crate) enum Body {
 
 impl Block {
     /// A block showing `body`, untitled, as tall as what it holds: a line
-    /// for a note or tabs, a row per value or pair, two per member; a feed,
-    /// requests or a table fill their region.
+    /// for a note or tabs, a row per value, pair or item, two per member,
+    /// a text as it wraps; a feed, requests or a table fill their region.
     pub(crate) fn new(body: Body) -> Self {
         let rows = |n: usize| Height::Rows(u16::try_from(n).unwrap_or(u16::MAX));
         let height = match &body {
             Body::Note { .. } | Body::Tabs { .. } => rows(1),
             Body::State(state) => rows(state.len()),
             Body::Pairs(pairs) => rows(pairs.len()),
+            Body::List(items) => rows(items.len()),
+            Body::Text(_) => Height::Fit,
             Body::Members { rows: members, .. } => rows(members.len() * 2),
             Body::Needs(_) | Body::Feed { .. } | Body::Table { .. } => Height::Fill,
         };
@@ -280,11 +295,18 @@ fn stack(blocks: &[Block], theme: &Theme, frame: &mut Frame, area: Rect) {
         let gap = u16::from(!first);
         let title = u16::from(block.title.is_some());
         let left = rest.height.saturating_sub(gap + title);
-        let rows = match block.height {
+        let height = match (&block.height, &block.body) {
+            (Height::Fit, Body::Text(text)) => {
+                let lines = prose::lines(text, rest.width, theme).len();
+                Height::Rows(u16::try_from(lines).unwrap_or(u16::MAX))
+            }
+            (height, _) => *height,
+        };
+        let rows = match height {
             Height::Rows(n) if first => n.min(left),
             Height::Rows(n) if n <= left && rest.height >= gap + title => n,
             Height::Fill if left > 0 || (first && rest.height >= title) => left,
-            Height::Rows(_) | Height::Fill => continue,
+            Height::Rows(_) | Height::Fit | Height::Fill => continue,
         };
         let [_, heading, body, below] = Layout::vertical([
             Constraint::Length(gap),
@@ -309,6 +331,8 @@ fn draw(body: &Body, theme: &Theme, frame: &mut Frame, area: Rect) {
         }
         Body::State(rows) => frame.render_widget(StatePanel::new(rows, theme), area),
         Body::Pairs(pairs) => frame.render_widget(Pairs::new(pairs, theme), area),
+        Body::Text(text) => frame.render_widget(Prose::new(text, theme), area),
+        Body::List(items) => frame.render_widget(ItemList::new(items, theme), area),
         Body::Members {
             rows,
             selected,
@@ -457,6 +481,18 @@ mod tests {
             stacked(&blocks, 5),
             ["A ──────────", "one", "", "two", ""],
             "the pairs need five rows and are left out; the note after them fits"
+        );
+    }
+
+    #[test]
+    fn a_text_is_as_tall_as_it_wraps() {
+        let blocks = [
+            Block::new(Body::Text("one two three".into())).titled("About"),
+            note("after"),
+        ];
+        assert_eq!(
+            stacked(&blocks, 6),
+            ["About ──────", "one two", "three", "", "after", ""]
         );
     }
 }

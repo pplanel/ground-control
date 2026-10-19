@@ -5,13 +5,13 @@ use gc_domain::event::DomainEvent;
 use gc_domain::form::{Answers, Field, FormSpec, Question};
 use gc_domain::id::{ProjectId, QuestionId};
 use gc_domain::message::{About, Content, Event, Level, Source};
+use gc_domain::page::{PageContent, Row};
 use gc_domain::signal::{Subject, Tone, Value};
-use gc_domain::tab::Row;
 use jiff::SignedDuration;
 use strum::VariantArray;
 
-use crate::connector::{Change, Connector, Emit, Outbox, Timed, signal_id, tab_id};
-use crate::github::{CiState, Github, GithubSignal, GithubTab};
+use crate::connector::{Change, Connector, Emit, Outbox, Timed, page_id, signal_id};
+use crate::github::{CiState, Github, GithubPage, GithubSignal};
 
 /// How long a run takes.
 const RUN_TIME: SignedDuration = SignedDuration::from_secs(4);
@@ -21,14 +21,14 @@ const RUN_TIME: SignedDuration = SignedDuration::from_secs(4);
 /// run numbers.
 #[derive(Debug, Clone, Default)]
 pub struct MockGithub {
-    /// The projects whose tables it reports when plugged.
+    /// The projects whose pages it reports when plugged.
     projects: Vec<ProjectId>,
     /// Runs counted so far, after the fixtures' `#38`.
     runs: u32,
 }
 
 impl MockGithub {
-    /// A GitHub that knows `projects`, and reports their tables when
+    /// A GitHub that knows `projects`, and reports their pages when
     /// plugged.
     pub fn new(projects: impl IntoIterator<Item = ProjectId>) -> Self {
         Self {
@@ -130,7 +130,7 @@ impl MockGithub {
 impl Connector for MockGithub {
     type Action = Github;
     type Signal = GithubSignal;
-    type Tab = GithubTab;
+    type Page = GithubPage;
 
     fn name(&self) -> &str {
         "github"
@@ -140,22 +140,26 @@ impl Connector for MockGithub {
         "GitHub".into()
     }
 
-    /// Reports every known project's tables, once.
+    /// Reports every known project's pages, once.
     fn watch(&mut self, out: Outbox) -> impl Future<Output = ()> + Send + 'static {
-        let tables: Vec<Emit> = self
+        let pages: Vec<Emit> = self
             .projects
             .iter()
-            .flat_map(|project| GithubTab::VARIANTS.iter().map(move |&tab| (project, tab)))
-            .map(|(project, tab)| {
-                Emit::Change(Change::Table {
+            .flat_map(|project| {
+                GithubPage::VARIANTS
+                    .iter()
+                    .map(move |&page| (project, page))
+            })
+            .map(|(project, page)| {
+                Emit::Change(Change::Page {
                     subject: Subject::Project(project.clone()),
-                    tab: tab_id(self, tab),
-                    rows: table(project, tab),
+                    page: page_id(self, page),
+                    content: PageContent::table(page.columns(), table(project, page)),
                 })
             })
             .collect();
         async move {
-            for emit in tables {
+            for emit in pages {
                 out.emit(emit).await;
             }
         }
@@ -210,14 +214,14 @@ impl Connector for MockGithub {
     }
 }
 
-/// A believable table for `project`'s `tab`. Secrets carry names and
+/// A believable table for `project`'s `page`. Secrets carry names and
 /// dates only: there are no values to show.
-fn table(project: &ProjectId, tab: GithubTab) -> Vec<Row> {
+fn table(project: &ProjectId, page: GithubPage) -> Vec<Row> {
     let text = |s: &str| Value::Text(s.into());
     let status = |state: CiState| state.value();
     let name = project.to_string();
-    match tab {
-        GithubTab::Issues => {
+    match page {
+        GithubPage::Issues => {
             let issues: &[(&str, &str, &str)] = match name.as_str() {
                 "claude-mesh" => &[
                     ("41", "tail race in sync.rs", "pull request"),
@@ -245,7 +249,7 @@ fn table(project: &ProjectId, tab: GithubTab) -> Vec<Row> {
                 })
                 .collect()
         }
-        GithubTab::Workflows => vec![
+        GithubPage::Workflows => vec![
             vec![
                 text("ci.yml"),
                 status(if name == "claude-mesh" {
@@ -263,7 +267,7 @@ fn table(project: &ProjectId, tab: GithubTab) -> Vec<Row> {
                 text("3d ago"),
             ],
         ],
-        GithubTab::Environments => vec![
+        GithubPage::Environments => vec![
             vec![
                 text("production"),
                 text(&format!("https://{name}.pplanel.dev")),
@@ -275,7 +279,7 @@ fn table(project: &ProjectId, tab: GithubTab) -> Vec<Row> {
                 status(CiState::Unknown),
             ],
         ],
-        GithubTab::Secrets => vec![
+        GithubPage::Secrets => vec![
             vec![
                 text("CACHIX_AUTH_TOKEN"),
                 text("repository"),

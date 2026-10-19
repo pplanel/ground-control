@@ -5,11 +5,11 @@ use std::path::PathBuf;
 use crokey::KeyCombination;
 use gc_domain::World;
 use gc_domain::action::Capabilities;
-use gc_domain::id::{MemberId, MessageId, PermissionId, ProjectId, TabId};
+use gc_domain::id::{MemberId, MessageId, PageId, PermissionId, ProjectId};
+use gc_domain::page::PageSpec;
 use gc_domain::plug::Plug;
 use gc_domain::room::Room;
 use gc_domain::signal::{SignalSpec, SubjectKind};
-use gc_domain::tab::TabSpec;
 use gc_ui::Theme;
 use gc_ui::logo::Logo;
 use jiff::Timestamp;
@@ -52,9 +52,9 @@ pub enum ProjectTab {
     Overview,
     /// Its agents and their chat.
     Agents,
-    /// A plugged connector's tab, showing this one of its tables (such as
+    /// A plugged connector's tab, showing this one of its pages (such as
     /// GitHub's, on its workflows).
-    Connector(TabId),
+    Connector(PageId),
     /// The project's settings.
     Settings,
 }
@@ -91,7 +91,7 @@ pub struct Model {
     pub(crate) plugged: Vec<Plug>,
     /// The open project's tab; other rooms have none.
     pub(crate) project_tab: ProjectTab,
-    /// The selected row of the open tab's table.
+    /// The selected row of the open page's first table.
     pub(crate) selected_row: Option<usize>,
     /// The command bar's input.
     pub(crate) bar: TextArea<'static>,
@@ -178,7 +178,7 @@ impl Model {
         self.capabilities = self.capabilities.union(plug.capabilities);
         self.signals.extend(plug.signals.iter().cloned());
         let mut problems = self.registry.plug(plug.actions.clone());
-        problems.extend(self.registry.plug_tabs(&plug.tabs));
+        problems.extend(self.registry.plug_pages(&plug.pages));
         let name = plug.name.clone();
         self.plugged.push(plug);
         if !problems.is_empty() {
@@ -231,11 +231,11 @@ impl Model {
         &self.screen
     }
 
-    /// The open project's table: the one its connector's tab shows, if
+    /// The open project's page: the one its connector's tab shows, if
     /// that tab is up.
-    pub fn tab(&self) -> Option<&TabId> {
+    pub fn page(&self) -> Option<&PageId> {
         match (&self.screen, &self.project_tab) {
-            (Screen::Room(Room::Project(_)), ProjectTab::Connector(tab)) => Some(tab),
+            (Screen::Room(Room::Project(_)), ProjectTab::Connector(page)) => Some(page),
             _ => None,
         }
     }
@@ -255,11 +255,11 @@ impl Model {
     }
 
     /// A project's tabs, in order: its overview, its agents, a tab for
-    /// each plugged connector with tables about projects (on its first
+    /// each plugged connector with pages about projects (on its first
     /// one), and its settings.
     pub(crate) fn project_tabs(&self) -> Vec<ProjectTab> {
         let connectors = self.plugged.iter().filter_map(|plug| {
-            Self::tables_of(plug)
+            Self::pages_of(plug)
                 .first()
                 .map(|t| ProjectTab::Connector(t.id.clone()))
         });
@@ -270,20 +270,20 @@ impl Model {
             .collect()
     }
 
-    /// The tables `plug` keeps about projects, which its tab shows one at
+    /// The pages `plug` keeps about projects, which its tab shows one at
     /// a time.
-    pub(crate) fn tables_of(plug: &Plug) -> Vec<&TabSpec> {
-        plug.tabs
+    pub(crate) fn pages_of(plug: &Plug) -> Vec<&PageSpec> {
+        plug.pages
             .iter()
-            .filter(|t| t.about == SubjectKind::Project)
+            .filter(|p| p.about == SubjectKind::Project)
             .collect()
     }
 
-    /// The plugged connector that keeps `tab`.
-    pub(crate) fn plug_of(&self, tab: &TabId) -> Option<&Plug> {
+    /// The plugged connector that keeps `page`.
+    pub(crate) fn plug_of(&self, page: &PageId) -> Option<&Plug> {
         self.plugged
             .iter()
-            .find(|plug| plug.tabs.iter().any(|t| t.id == *tab))
+            .find(|plug| plug.pages.iter().any(|p| p.id == *page))
     }
 
     /// The selected member in a room, if any.
