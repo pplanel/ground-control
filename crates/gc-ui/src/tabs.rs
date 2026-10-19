@@ -12,6 +12,10 @@ use crate::theme::Theme;
 /// How far a tab's pages are indented under the tabs.
 const INDENT: &str = "    ";
 
+/// What sets the page keys apart from the last page, so they don't read
+/// as one more.
+const GAP: &str = "      ";
+
 /// Tab labels side by side over a rule, the current one open downward
 /// like a folder's tab. When the current tab's body is several pages,
 /// they show on their own row under the rule, indented and quieter, the
@@ -20,7 +24,7 @@ const INDENT: &str = "    ";
 /// ```text
 ///   Overview    Agents  ╭ Linear ╮  Settings
 /// ──────────────────────╯        ╰─────────────────
-///     ▸ Issues   Cycles   Projects
+///     ▸ Issues    Cycles    Projects      [ ] page
 /// ```
 #[derive(Debug, Clone, Copy)]
 pub struct TabBar<'a> {
@@ -89,7 +93,8 @@ impl<'a> TabBar<'a> {
         (Line::from(tabs), Line::from(rule))
     }
 
-    /// The open tab's pages, the one shown marked.
+    /// The open tab's pages, the one shown marked, then the keys that
+    /// move between them, styled as the hints are.
     fn page_row(&self) -> Line<'static> {
         let theme = self.theme;
         let mut spans = vec![Span::raw(INDENT)];
@@ -104,6 +109,9 @@ impl<'a> TabBar<'a> {
                 spans.push(Span::styled(format!("  {page}"), theme.text_subtle));
             }
         }
+        spans.push(Span::raw(GAP));
+        spans.push(Span::styled("[ ]", theme.text));
+        spans.push(Span::styled(" page", theme.text_subtle));
         Line::from(spans)
     }
 }
@@ -167,7 +175,7 @@ mod tests {
             [
                 "  Overview    Agents  ╭ Linear ╮  Settings",
                 "──────────────────────╯        ╰──────────────────",
-                "      Issues  ▸ Cycles    Projects",
+                "      Issues  ▸ Cycles    Projects      [ ] page",
             ]
         );
     }
@@ -205,5 +213,8 @@ mod tests {
         // "    ▸ Issues    Cycles": the shown page, then the other.
         assert_eq!(buf[(6, 2)].fg, theme.text_strong);
         assert_eq!(buf[(16, 2)].fg, theme.text_subtle);
+        // "      [ ] page": the keys as the hints show them.
+        assert_eq!(buf[(28, 2)].fg, theme.text);
+        assert_eq!(buf[(32, 2)].fg, theme.text_subtle);
     }
 }

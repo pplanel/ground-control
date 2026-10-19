@@ -7,7 +7,7 @@ expression: partial
                                                                                                                         
    Overview  ╭ Agents ╮  GitHub    Settings                                                                             
  ────────────╯        ╰──────────────────────────────────────────────────────────────────────────────────────────────── 
-     ▸ Runtime    Chat                                                                                                  
+     ▸ Runtime    Chat      [ ] page                                                                                    
                                                                                                                         
  Agents ─────────────────────────────────────────────────────────────────────────  rooms ────────────────────────────── 
  agent        state              runs                            context  up       doing       ● waiting for you        
