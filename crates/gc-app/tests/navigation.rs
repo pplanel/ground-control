@@ -2124,3 +2124,78 @@ fn ending_a_session_needs_the_agent_selected_in_the_members_bar() {
         m.status()
     );
 }
+
+/// The id of the group room `council`.
+fn council() -> gc_backend::domain::id::GroupId {
+    gc_backend::domain::id::GroupId::new("!council:pplanel.dev")
+}
+
+/// The fixture lobby with the group room `council` in it, of pedro, liet,
+/// thufir and duncan, holding one line from liet.
+fn lobby_with_council(width: u16, height: u16) -> Model {
+    use gc_backend::domain::message::{Chat, Content, Message};
+    use gc_backend::domain::room::Group;
+    let mut m = lobby(width, height);
+    update(
+        &mut m,
+        Msg::Domain(DomainEvent::GroupUpserted {
+            group: Group {
+                id: council(),
+                name: "council".into(),
+                members: ["pedro", "liet", "thufir", "duncan"]
+                    .into_iter()
+                    .map(MemberId::new)
+                    .collect(),
+            },
+            at: now(),
+        }),
+    );
+    update(
+        &mut m,
+        Msg::Domain(DomainEvent::Posted(Message {
+            id: MessageId::new(30_000u64),
+            at: now(),
+            about: About::Group(council()),
+            content: Content::Chat(Chat {
+                from: MemberId::new("liet"),
+                text: "the council meets at noon".into(),
+                mentions: Vec::new(),
+            }),
+        })),
+    );
+    m
+}
+
+#[test]
+fn lobby_with_a_group_room_120x36() {
+    insta::assert_snapshot!(render(&lobby_with_council(120, 36), 120, 36));
+}
+
+#[test]
+fn group_room_120x36() {
+    let mut m = lobby_with_council(120, 36);
+    select(&mut m, &Room::Group(council()));
+    enter(&mut m);
+    assert_eq!(m.screen(), &Screen::Room(Room::Group(council())));
+    insta::assert_snapshot!(render(&m, 120, 36));
+}
+
+#[test]
+fn the_switcher_lists_a_group_room_and_writing_in_it_posts_to_the_group() {
+    let mut m = lobby_with_council(120, 36);
+    press(&mut m, " council");
+    let shown = screen(&m);
+    assert!(
+        shown.contains("council") && shown.contains("room"),
+        "the switcher lists the group with its kind"
+    );
+    key_code(&mut m, KeyCode::Enter);
+    assert_eq!(m.screen(), &Screen::Room(Room::Group(council())));
+    assert_eq!(
+        send(&mut m, "see you there"),
+        vec![Effect::Send(Command::Post {
+            about: About::Group(council()),
+            text: "see you there".into(),
+        })]
+    );
+}
