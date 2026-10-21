@@ -41,7 +41,7 @@ use gc_domain::action::Context;
 use gc_domain::event::DomainEvent;
 use gc_domain::host::Host;
 use gc_domain::id::{HostId, MemberId, ProjectId};
-use gc_domain::member::{Member, MemberKind};
+use gc_domain::member::{Agent, AgentRole, Member, MemberKind, Presence, Provider};
 use gc_domain::message::{self, About, Content, mentions};
 use gc_domain::project::Project;
 use gc_domain::runtime::Worktree;
@@ -60,6 +60,8 @@ type Quiet = Arc<dyn Fn(&About) -> bool + Send + Sync>;
 #[derive(Clone)]
 pub struct Local {
     me: MemberId,
+    /// The machine this one runs on, which `with_hosts` leaves out.
+    host: HostId,
     /// What it reports first, taken by the watch.
     world: Option<World>,
     /// Where something real carries the chat, and the echo stays out.
@@ -91,7 +93,7 @@ impl Local {
         let mut events = vec![
             DomainEvent::HostUpserted {
                 host: Host {
-                    id: host,
+                    id: host.clone(),
                     online: true,
                 },
                 at: now,
@@ -117,6 +119,7 @@ impl Local {
         }
         Self {
             me: id,
+            host,
             world: Some(events.into_iter().collect()),
             quiet: None,
             projects,
@@ -130,6 +133,54 @@ impl Local {
     /// changes.
     pub fn watching_git(mut self, every: Duration) -> Self {
         self.git_every = Some(every);
+        self
+    }
+
+    /// The same, reporting each of `hosts` (a machine and its agent's
+    /// name) as offline and its agent as idle, as of `now`, next to what
+    /// it reports first. This machine is left out: it is reported already.
+    ///
+    /// ```
+    /// use gc_backend::local::Local;
+    /// use gc_domain::id::{HostId, MemberId};
+    ///
+    /// let now = "2026-10-16T12:00:00Z".parse().unwrap();
+    /// let me = (MemberId::new("pedro"), "Pedro".into(), "pplanel".into());
+    /// let hosts = vec![(HostId::new("caladan"), "duncan".to_string())];
+    /// let local = Local::new(me, HostId::new("arrakis"), Vec::new(), now).with_hosts(hosts, now);
+    /// let world = local.world().unwrap();
+    /// let duncan = world.member(&MemberId::new("duncan")).unwrap();
+    /// assert_eq!(duncan.name, "Duncan");
+    /// assert!(world.hosts().any(|host| host.id == HostId::new("caladan") && !host.online));
+    /// ```
+    pub fn with_hosts(mut self, hosts: Vec<(HostId, String)>, now: Timestamp) -> Self {
+        if let Some(world) = self.world.as_mut() {
+            for (host, agent) in hosts {
+                if host == self.host {
+                    continue;
+                }
+                world.apply(DomainEvent::HostUpserted {
+                    host: Host {
+                        id: host.clone(),
+                        online: false,
+                    },
+                    at: now,
+                });
+                world.apply(DomainEvent::MemberUpserted {
+                    member: Member {
+                        id: MemberId::new(agent.to_lowercase()),
+                        name: capitalized(&agent),
+                        kind: MemberKind::Agent(Agent {
+                            host,
+                            role: AgentRole::HostAgent,
+                            presence: Presence::Idle,
+                            provider: Some(Provider::Claude),
+                        }),
+                    },
+                    at: now,
+                });
+            }
+        }
         self
     }
 
@@ -175,6 +226,15 @@ impl Connector for Local {
             }
         }
     }
+}
+
+/// `name` with its first letter in capitals, such as `Duncan` for `duncan`.
+fn capitalized(name: &str) -> String {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .map(|first| first.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
 }
 
 /// Reads each of `projects`' working copies, worktrees, READMEs and logos

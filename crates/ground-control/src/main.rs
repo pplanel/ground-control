@@ -897,7 +897,13 @@ async fn run(
                 ..Project::new(project.clone())
             })
             .collect();
+        let hosts = settings
+            .hosts()
+            .into_iter()
+            .map(|(host, agent)| (HostId::new(host), agent))
+            .collect();
         let local = Local::new(me, this_host(), listed, now)
+            .with_hosts(hosts, now)
             .watching_git(GIT_EVERY)
             .quiet_where(held_here);
         vec![spawn_chat(local, out.clone()), github]
