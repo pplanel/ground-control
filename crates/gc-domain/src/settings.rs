@@ -58,6 +58,8 @@ pub enum Key {
     /// Where projects' working copies are, each the directory of the
     /// project's name.
     Sources,
+    /// The other machines, each with its own agent, as `host:agent`.
+    Hosts,
     /// Where the project's working copy is.
     WorkingCopy,
     /// What the project is, for its overview.
@@ -133,7 +135,7 @@ pub enum Applies {
 
 impl Key {
     /// Every setting, in the order the Settings tab lists them.
-    pub const ALL: [Key; 17] = [
+    pub const ALL: [Key; 18] = [
         Key::WorkingCopy,
         Key::Description,
         Key::Logo,
@@ -151,6 +153,7 @@ impl Key {
         Key::PriceHaiku,
         Key::PriceFable,
         Key::Sources,
+        Key::Hosts,
     ];
 
     /// Its name in the files, dotted by table: `matrix.may` is `may`
@@ -166,6 +169,7 @@ impl Key {
     pub fn name(self) -> &'static str {
         match self {
             Self::Sources => "sources",
+            Self::Hosts => "hosts",
             Self::WorkingCopy => "working_copy",
             Self::Description => "description",
             Self::Logo => "logo",
@@ -194,6 +198,7 @@ impl Key {
     pub fn label(self) -> &'static str {
         match self {
             Self::Sources => "Sources",
+            Self::Hosts => "Hosts",
             Self::WorkingCopy => "Working copy",
             Self::Description => "Description",
             Self::Logo => "Logo",
@@ -217,6 +222,7 @@ impl Key {
     pub fn help(self) -> &'static str {
         match self {
             Self::Sources => "where projects are: each the directory of its name",
+            Self::Hosts => "the other machines and their agents, comma-separated: caladan:duncan",
             Self::WorkingCopy => "where the project's working copy is",
             Self::Description => "what the project is, atop its overview",
             Self::Logo => "a path to the project's logo",
@@ -248,7 +254,7 @@ impl Key {
             Self::ClaudeModel => Kind::Choice(CLAUDE_MODELS),
             Self::ClaudeEffort => Kind::Choice(CLAUDE_EFFORTS),
             Self::AgentsRememberPage => Kind::Choice(ON_OFF),
-            Self::ClaudeAlways | Self::OverviewCards => Kind::List,
+            Self::ClaudeAlways | Self::OverviewCards | Self::Hosts => Kind::List,
         }
     }
 
@@ -256,6 +262,7 @@ impl Key {
     pub fn reach(self) -> Reach {
         match self {
             Self::Sources
+            | Self::Hosts
             | Self::PriceFable
             | Self::PriceOpus
             | Self::PriceSonnet
@@ -286,7 +293,9 @@ impl Key {
     /// When a change to it is seen.
     pub fn applies(self) -> Applies {
         match self {
-            Self::Sources | Self::WorkingCopy | Self::MatrixRoom => Applies::OnRestart,
+            Self::Sources | Self::WorkingCopy | Self::MatrixRoom | Self::Hosts => {
+                Applies::OnRestart
+            }
             Self::Description
             | Self::MatrixMay
             | Self::ClaudeMode
@@ -336,6 +345,7 @@ impl Key {
     pub fn unset(self) -> &'static str {
         match self {
             Self::Sources => "~/src",
+            Self::Hosts => "this machine only",
             Self::WorkingCopy => "its directory under the sources",
             Self::Description => "its README's first paragraph",
             Self::Logo => "none",
@@ -414,6 +424,11 @@ impl Key {
                     .map(|i| i.trim().to_string())
                     .filter(|i| !i.is_empty())
                     .collect();
+                if self == Self::Hosts
+                    && let Some(bad) = items.iter().find(|i| host_agent(i).is_none())
+                {
+                    return Err(format!("{name} are host:agent, not {bad:?}"));
+                }
                 if self == Self::OverviewCards && items.is_empty() {
                     return Err(format!("{name} needs a card: reset it to show them all"));
                 }
@@ -880,6 +895,49 @@ impl Settings {
     /// The projects with settings of their own.
     pub fn projects(&self) -> impl Iterator<Item = &ProjectId> {
         self.projects.keys()
+    }
+}
+
+/// A `hosts` item, `host:agent`, as its two names, or `None` when it
+/// isn't one.
+///
+/// ```
+/// use gc_domain::settings::host_agent;
+///
+/// assert_eq!(host_agent(" caladan : duncan "), Some(("caladan", "duncan")));
+/// assert_eq!(host_agent("caladan"), None);
+/// assert_eq!(host_agent("caladan:"), None);
+/// ```
+pub fn host_agent(item: &str) -> Option<(&str, &str)> {
+    let (host, agent) = item.split_once(':')?;
+    let (host, agent) = (host.trim(), agent.trim());
+    (!host.is_empty() && !agent.is_empty() && !agent.contains(':')).then_some((host, agent))
+}
+
+impl Settings {
+    /// The other machines and their agents, as the `hosts` setting
+    /// lists them; items that aren't `host:agent` are left out.
+    ///
+    /// ```
+    /// use gc_domain::settings::{Edit, Key, Scope, Settings, Value};
+    ///
+    /// let mut settings = Settings::default();
+    /// assert!(settings.hosts().is_empty());
+    /// let hosts = Value::List(vec!["caladan:duncan".into(), "imperium:thufir".into()]);
+    /// settings.apply(Edit::Set { scope: Scope::Global, key: Key::Hosts, value: hosts }).unwrap();
+    /// assert_eq!(settings.hosts()[1], ("imperium".to_string(), "thufir".to_string()));
+    /// assert!(settings.apply(Edit::Set {
+    ///     scope: Scope::Global,
+    ///     key: Key::Hosts,
+    ///     value: Value::List(vec!["caladan".into()]),
+    /// }).is_err());
+    /// ```
+    pub fn hosts(&self) -> Vec<(String, String)> {
+        self.list(None, Key::Hosts)
+            .iter()
+            .filter_map(|item| host_agent(item))
+            .map(|(host, agent)| (host.to_string(), agent.to_string()))
+            .collect()
     }
 }
 

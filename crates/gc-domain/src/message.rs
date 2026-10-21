@@ -8,7 +8,7 @@
 
 use jiff::Timestamp;
 
-use crate::id::{HostId, MemberId, MessageId, PermissionId, ProjectId, ToolCallId};
+use crate::id::{GroupId, HostId, MemberId, MessageId, PermissionId, ProjectId, ToolCallId};
 use crate::room::DirectId;
 
 /// The members `text` addresses with `@name`, in order, without trailing
@@ -51,6 +51,8 @@ pub enum About {
     Project(ProjectId),
     /// A conversation between two members.
     Direct(DirectId),
+    /// A group of chosen members.
+    Group(GroupId),
     /// A machine, outside any project.
     Host(HostId),
 }

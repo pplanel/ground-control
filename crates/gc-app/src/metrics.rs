@@ -55,6 +55,7 @@ fn kind(event: &DomainEvent) -> &'static str {
         DomainEvent::Snapshot(_) => "snapshot",
         DomainEvent::HostUpserted { .. } => "host",
         DomainEvent::ProjectUpserted { .. } => "project",
+        DomainEvent::GroupUpserted { .. } => "group",
         DomainEvent::Signal { .. } => "signal",
         DomainEvent::Page { .. } => "page",
         DomainEvent::MemberUpserted { .. } => "member",

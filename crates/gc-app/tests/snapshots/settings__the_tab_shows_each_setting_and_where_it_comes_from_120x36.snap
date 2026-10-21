@@ -27,7 +27,7 @@ expression: render(&m)
 " Haiku price            0.10 / 0.50 / 0.125 / 0.20 / 0.01  · default     now                                            "
 " Fable price            10 / 50 / 12.50 / 20 / 0.25        · default     now                                            "
 " Sources                ~/src/pplanel                      · default     on restart                                     "
-"                                                                                                                        "
+" Hosts                  this machine only                  · default     on restart                                     "
 "                                                                                                                        "
 "                                                                                                                        "
 "                                                                                                                        "

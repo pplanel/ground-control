@@ -5,7 +5,9 @@
 //! these two members", and views such as [`Room::Alerts`] cut across
 //! projects. New rooms are new queries, with no change to the data.
 
-use crate::id::{MemberId, ProjectId};
+use std::collections::BTreeSet;
+
+use crate::id::{GroupId, MemberId, ProjectId};
 use crate::message::{About, Content, Level, Message, PermissionState};
 
 /// A room: which messages it shows.
@@ -35,6 +37,8 @@ pub enum Room {
     Project(ProjectId),
     /// Everything between two members.
     Direct(DirectId),
+    /// Everything said in a group of chosen members.
+    Group(GroupId),
     /// What calls for attention anywhere: undecided permission requests
     /// and events at [`Level::Alert`].
     Alerts,
@@ -58,6 +62,7 @@ impl Room {
         match self {
             Self::Project(project) => Some(About::Project(project.clone())),
             Self::Direct(direct) => Some(About::Direct(direct.clone())),
+            Self::Group(group) => Some(About::Group(group.clone())),
             Self::Alerts => None,
         }
     }
@@ -67,6 +72,7 @@ impl Room {
         match self {
             Self::Project(project) => message.about == About::Project(project.clone()),
             Self::Direct(direct) => message.about == About::Direct(direct.clone()),
+            Self::Group(group) => message.about == About::Group(group.clone()),
             Self::Alerts => match &message.content {
                 Content::Permission(request) => request.state == PermissionState::Pending,
                 Content::Event(event) => event.level == Level::Alert,
@@ -74,6 +80,19 @@ impl Room {
             },
         }
     }
+}
+
+/// A chat room of chosen members, outside any project: you, the machines'
+/// agents, colleagues. It lives on Matrix, which carries what is said in
+/// it between the Macs.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Group {
+    /// Its identifier.
+    pub id: GroupId,
+    /// How it is shown, such as `council`.
+    pub name: String,
+    /// Who is in it.
+    pub members: BTreeSet<MemberId>,
 }
 
 /// The two members of a direct conversation, in no particular order: the

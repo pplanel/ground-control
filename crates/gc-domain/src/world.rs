@@ -6,7 +6,7 @@
 //! same world. Each kind of fact merges in a way that doesn't care about
 //! order:
 //!
-//! - state (a machine, a project, a member, a presence, a signal, what a
+//! - state (a machine, a project, a group room, a member, a presence, a signal, what a
 //!   page shows, a session's runtime, a task, an agent's processes, a
 //!   project's worktrees, what it cost) keeps the fact that was true latest; at the same
 //!   moment, the greater value, so a tie is settled the same way everywhere;
@@ -38,7 +38,8 @@ use crate::event::DomainEvent;
 use crate::form::Question;
 use crate::host::Host;
 use crate::id::{
-    HostId, MemberId, MessageId, PageId, PermissionId, ProjectId, QuestionId, SignalId, ToolCallId,
+    GroupId, HostId, MemberId, MessageId, PageId, PermissionId, ProjectId, QuestionId, SignalId,
+    ToolCallId,
 };
 use crate::member::{Member, MemberKind, Presence};
 use crate::message::{
@@ -46,7 +47,7 @@ use crate::message::{
 };
 use crate::page::PageContent;
 use crate::project::Project;
-use crate::room::{DirectId, Room};
+use crate::room::{DirectId, Group, Room};
 use crate::runtime::{Known, Process, Runtime, Task, Worktree};
 use crate::signal::{Subject, Value};
 
@@ -80,6 +81,7 @@ use crate::signal::{Subject, Value};
 pub struct World {
     hosts: BTreeMap<HostId, Latest<Host>>,
     projects: BTreeMap<ProjectId, Latest<Project>>,
+    groups: BTreeMap<GroupId, Latest<Group>>,
     signals: BTreeMap<(Subject, SignalId), Latest<Value>>,
     pages: BTreeMap<(Subject, PageId), Latest<PageContent>>,
     members: BTreeMap<MemberId, Latest<Member>>,
@@ -146,6 +148,9 @@ impl World {
             }
             DomainEvent::ProjectUpserted { project, at } => {
                 keep_latest(&mut self.projects, project.id.clone(), at, project);
+            }
+            DomainEvent::GroupUpserted { group, at } => {
+                keep_latest(&mut self.groups, group.id.clone(), at, group);
             }
             DomainEvent::Signal {
                 subject,
@@ -251,6 +256,9 @@ impl World {
         }
         for (id, Latest { at, value }) in other.projects {
             keep_latest(&mut self.projects, id, at, value);
+        }
+        for (id, Latest { at, value }) in other.groups {
+            keep_latest(&mut self.groups, id, at, value);
         }
         for (key, Latest { at, value }) in other.signals {
             keep_latest(&mut self.signals, key, at, value);
@@ -448,6 +456,16 @@ impl World {
     /// All projects, by id.
     pub fn projects(&self) -> impl Iterator<Item = &Project> {
         self.projects.values().map(|latest| &latest.value)
+    }
+
+    /// All group rooms, by id.
+    pub fn groups(&self) -> impl Iterator<Item = &Group> {
+        self.groups.values().map(|latest| &latest.value)
+    }
+
+    /// One group room.
+    pub fn group(&self, id: &GroupId) -> Option<&Group> {
+        self.groups.get(id).map(|latest| &latest.value)
     }
 
     /// One project.

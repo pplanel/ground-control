@@ -35,6 +35,12 @@ id! {
 }
 
 id! {
+    /// A chat room of chosen members, outside any project: its Matrix
+    /// room's id, such as `!abc:pplanel.dev`, the same on every Mac.
+    GroupId(String)
+}
+
+id! {
     /// A message. Backends hand them out in increasing order, so a larger
     /// id is a later message.
     MessageId(u64)

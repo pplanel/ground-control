@@ -51,6 +51,8 @@ pub struct Icons {
     pub alerts: &'static str,
     /// A direct conversation.
     pub direct: &'static str,
+    /// A group room of chosen members.
+    pub group: &'static str,
     /// A machine that answers.
     pub online: &'static str,
     /// A machine that doesn't.
@@ -95,6 +97,7 @@ impl Icons {
             project: nerd!("oct-repo"),
             alerts: nerd!("oct-alert"),
             direct: nerd!("oct-comment"),
+            group: nerd!("oct-comment_discussion"),
             online: nerd!("md-laptop"),
             offline: nerd!("md-laptop_off"),
             // Nerd Fonts has no Claude or Gemini logo: Claude's spark is
@@ -132,6 +135,7 @@ impl Icons {
             project: "◈",
             alerts: "»",
             direct: "@",
+            group: "#",
             online: "●",
             offline: "○",
             claude: "✻",

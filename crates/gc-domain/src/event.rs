@@ -1,6 +1,6 @@
 //! Facts that change the world. Backends produce them; [`World`] folds them.
 //!
-//! Facts about state (a machine, a project, a member, a presence, a signal,
+//! Facts about state (a machine, a project, a group room, a member, a presence, a signal,
 //! a session's runtime, a task, processes, worktrees, what a project
 //! cost) say when they were
 //! true, so the world keeps the latest whatever order they arrive in.
@@ -19,7 +19,7 @@ use crate::member::{Member, Presence};
 use crate::message::{About, Decision, Message, ToolOutput};
 use crate::page::PageContent;
 use crate::project::Project;
-use crate::room::Room;
+use crate::room::{Group, Room};
 use crate::runtime::{Process, Runtime, Task, Worktree};
 use crate::signal::{Subject, Value};
 use crate::world::World;
@@ -63,6 +63,13 @@ pub enum DomainEvent {
         page: PageId,
         /// Its blocks, per region.
         content: PageContent,
+        /// When this was true.
+        at: Timestamp,
+    },
+    /// A group room appeared or changed: its name, its members.
+    GroupUpserted {
+        /// The group.
+        group: Group,
         /// When this was true.
         at: Timestamp,
     },

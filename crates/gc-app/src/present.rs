@@ -8,7 +8,7 @@
 use std::path::Path;
 
 use gc_domain::World;
-use gc_domain::id::{ActionId, MemberId, MessageId, ProjectId};
+use gc_domain::id::{ActionId, GroupId, MemberId, MessageId, ProjectId};
 use gc_domain::member::{AgentRole, MemberKind, Presence};
 use gc_domain::message::{About, Content, Message, Source};
 use gc_domain::page::{Block as PageBlock, PageSpec, Row};
@@ -37,13 +37,14 @@ pub(crate) mod inspector;
 pub(crate) mod pages;
 pub(crate) mod runtime;
 
-/// Every room in navigator order: projects, then views, then direct
-/// conversations.
+/// Every room in navigator order: projects, then views and group rooms,
+/// then direct conversations.
 pub(crate) fn room_order(world: &World, me: &MemberId) -> Vec<Room> {
     world
         .projects()
         .map(|p| Room::Project(p.id.clone()))
         .chain([Room::Alerts])
+        .chain(world.groups().map(|g| Room::Group(g.id.clone())))
         .chain(world.directs(me).cloned().map(Room::Direct))
         .collect()
 }
@@ -69,7 +70,7 @@ pub(crate) fn navigator(world: &World, me: &MemberId, signals: &[SignalSpec]) ->
     for room in room_order(world, me) {
         let section = match room {
             Room::Project(_) => 0,
-            Room::Alerts => 1,
+            Room::Alerts | Room::Group(_) => 1,
             Room::Direct(_) => 2,
         };
         sections[section]
@@ -119,6 +120,12 @@ fn entry(world: &World, me: &MemberId, signals: &[SignalSpec], room: &Room) -> N
             unread,
             needs_you,
         }),
+        Room::Group(group) => NavEntry::Room(RoomRow {
+            name: group_name(world, group),
+            kind: RoomKind::Group,
+            unread,
+            needs_you,
+        }),
     }
 }
 
@@ -164,12 +171,21 @@ fn feed(
     rows
 }
 
-/// A room's name: the project, `Alerts`, or `@` and the other member.
+/// A group room's name, or its id while it isn't known.
+fn group_name(world: &World, group: &GroupId) -> String {
+    world
+        .group(group)
+        .map_or_else(|| group.to_string(), |g| g.name.clone())
+}
+
+/// A room's name: the project, `Alerts`, `#` and a group's name, or `@`
+/// and the other member.
 pub(crate) fn room_title(world: &World, room: &Room, me: &MemberId) -> String {
     match room {
         Room::Project(project) => project.to_string(),
         Room::Alerts => "Alerts".into(),
         Room::Direct(direct) => label(world, &About::Direct(direct.clone()), me),
+        Room::Group(group) => label(world, &About::Group(group.clone()), me),
     }
 }
 
@@ -190,6 +206,19 @@ pub(crate) fn member_order(world: &World, room: &Room, me: &MemberId) -> Vec<Mem
         Room::Direct(direct) => direct
             .other(me)
             .cloned()
+            .into_iter()
+            .chain([me.clone()])
+            .collect(),
+        Room::Group(group) => world
+            .group(group)
+            .map(|g| {
+                g.members
+                    .iter()
+                    .filter(|m| *m != me)
+                    .cloned()
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default()
             .into_iter()
             .chain([me.clone()])
             .collect(),
@@ -342,6 +371,16 @@ pub(crate) fn room_state(
                 unread,
             ]
         }
+        Room::Group(group) => vec![
+            StateRow {
+                label: "members".into(),
+                value: StateValue::Count {
+                    n: world.group(group).map_or(0, |g| g.members.len()),
+                    attention: false,
+                },
+            },
+            unread,
+        ],
     }
 }
 
@@ -591,6 +630,7 @@ pub(crate) fn label(world: &World, about: &About, me: &MemberId) -> String {
                 .other(me)
                 .map_or_else(|| "?".into(), |m| author(world, m).name)
         ),
+        About::Group(group) => format!("#{}", group_name(world, group)),
         About::Host(host) => host.to_string(),
     }
 }

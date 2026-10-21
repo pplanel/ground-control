@@ -23,7 +23,7 @@ use crate::present;
 pub(crate) fn render(model: &Model, room: &Room, frame: &mut Frame, area: Rect) {
     match room {
         Room::Project(project) => render_project(model, project, frame, area),
-        Room::Alerts | Room::Direct(_) => {
+        Room::Alerts | Room::Direct(_) | Room::Group(_) => {
             let shown = present::pages::view(model, room);
             let inner = area.inner(Margin::new(1, 1));
             page::render(&shown, focus(model), &model.theme, frame, inner);

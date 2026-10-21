@@ -149,7 +149,8 @@ impl Responder {
                 .cloned()
                 .into_iter()
                 .collect(),
-            About::Host(_) => Vec::new(),
+            // The demo has no group rooms yet.
+            About::Group(_) | About::Host(_) => Vec::new(),
         }
     }
 

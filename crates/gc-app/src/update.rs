@@ -345,6 +345,7 @@ fn show_request(model: &mut Model, permission: &PermissionId) {
     let room = match about {
         About::Project(project) => Room::Project(project),
         About::Direct(direct) => Room::Direct(direct),
+        About::Group(group) => Room::Group(group),
         About::Host(_) => Room::Alerts,
     };
     if model.screen != Screen::Room(room.clone()) {

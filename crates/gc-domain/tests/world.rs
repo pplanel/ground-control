@@ -4,7 +4,7 @@ use gc_domain::cost::{Bucket, Family, Spend, Usage};
 use gc_domain::event::DomainEvent;
 use gc_domain::host::Host;
 use gc_domain::id::{
-    HostId, MemberId, MessageId, PageId, PermissionId, ProjectId, SignalId, ToolCallId,
+    GroupId, HostId, MemberId, MessageId, PageId, PermissionId, ProjectId, SignalId, ToolCallId,
 };
 use gc_domain::member::{Agent, AgentRole, Member, MemberKind, Presence};
 use gc_domain::message::{
@@ -13,7 +13,7 @@ use gc_domain::message::{
 };
 use gc_domain::page::{Block, PageContent};
 use gc_domain::project::Project;
-use gc_domain::room::{DirectId, Room};
+use gc_domain::room::{DirectId, Group, Room};
 use gc_domain::runtime::{Known, Runtime, Task, TaskKind, TaskState, Worktree};
 use gc_domain::signal::{Subject, Tone, Value};
 use gc_domain::world::World;
@@ -849,4 +849,44 @@ fn a_projects_spend_is_the_one_told_latest_in_any_order() {
     assert_eq!(tokens(&world([])), None);
     let snapshot = DomainEvent::Snapshot(Box::new(world([spend(25, 2)])));
     assert_eq!(tokens(&world([spend(10, 1), snapshot])), Some(25));
+}
+
+#[test]
+fn a_group_room_shows_its_own_lines_and_keeps_its_latest_name() {
+    let council = GroupId::new("!council:pplanel.dev");
+    let group = |name: &str, members: &[MemberId]| Group {
+        id: council.clone(),
+        name: name.into(),
+        members: members.iter().cloned().collect(),
+    };
+    let line = posted(
+        1,
+        About::Group(council.clone()),
+        Content::Chat(Chat {
+            from: pedro(),
+            text: "opa".into(),
+            mentions: vec![],
+        }),
+    );
+    let events = [
+        DomainEvent::GroupUpserted {
+            group: group("council", &[pedro()]),
+            at: at(1),
+        },
+        DomainEvent::GroupUpserted {
+            group: group("conselho", &[pedro(), liet()]),
+            at: at(2),
+        },
+        line,
+        chat(2, liet(), "in the project"),
+    ];
+    let world: World = events.iter().cloned().collect();
+    let reversed: World = events.iter().rev().cloned().collect();
+    assert_eq!(world, reversed, "any order folds the same");
+    let shown = world.group(&council).unwrap();
+    assert_eq!(shown.name, "conselho");
+    assert_eq!(shown.members.len(), 2);
+    let room = Room::Group(council.clone());
+    assert_eq!(world.messages(&room).count(), 1, "only its own line");
+    assert_eq!(room.about(), Some(About::Group(council)));
 }

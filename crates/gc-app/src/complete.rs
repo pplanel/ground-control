@@ -162,7 +162,7 @@ fn commands(model: &Model, typed: &str) -> Vec<Candidate> {
 /// never me.
 fn mentions(model: &Model, typed: &str) -> Vec<Candidate> {
     let ids = match &model.screen {
-        Screen::Room(room @ (Room::Project(_) | Room::Direct(_))) => {
+        Screen::Room(room @ (Room::Project(_) | Room::Direct(_) | Room::Group(_))) => {
             present::member_order(&model.world, room, &model.me)
         }
         Screen::Room(Room::Alerts) | Screen::Lobby => model

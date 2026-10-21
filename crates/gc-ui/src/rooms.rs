@@ -29,6 +29,8 @@ pub enum RoomKind {
     Alerts,
     /// A conversation with one other member.
     Direct,
+    /// A group room of chosen members.
+    Group,
 }
 
 impl RoomKind {
@@ -36,6 +38,7 @@ impl RoomKind {
         match self {
             Self::Alerts => theme.icons.alerts,
             Self::Direct => theme.icons.direct,
+            Self::Group => theme.icons.group,
         }
     }
 }

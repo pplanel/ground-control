@@ -29,6 +29,7 @@ fn rooms(model: &Model) -> Vec<(Room, SwitcherRow)> {
                 Room::Project(_) => "project",
                 Room::Alerts => "view",
                 Room::Direct(_) => "direct",
+                Room::Group(_) => "room",
             };
             let label = present::room_title(&model.world, &room, &model.me);
             let row = SwitcherRow {
