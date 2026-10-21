@@ -49,6 +49,11 @@ pub const CLAUDE_EFFORTS: &[&str] = &["default", "low", "medium", "high", "xhigh
 /// What a channel may be allowed to do, as `matrix.may` lists it.
 pub const MATRIX_MAY: &[&str] = &["post", "decide"];
 
+/// How many lines agents say among themselves in a room, with none of
+/// yours between, before they wait for you, unless `matrix.max_turns`
+/// says.
+pub const MATRIX_MAX_TURNS: u32 = 40;
+
 /// A switch's two options, off first.
 pub const ON_OFF: &[&str] = &["off", "on"];
 
@@ -70,6 +75,9 @@ pub enum Key {
     MatrixRoom,
     /// What Matrix may do on your behalf.
     MatrixMay,
+    /// How many lines agents say among themselves in a room, with none
+    /// of yours between, before they wait for you.
+    MatrixMaxTurns,
     /// The permission mode `/claude new` starts on.
     ClaudeMode,
     /// The model `/claude new` starts on.
@@ -133,13 +141,14 @@ pub enum Applies {
 
 impl Key {
     /// Every setting, in the order the Settings tab lists them.
-    pub const ALL: [Key; 17] = [
+    pub const ALL: [Key; 18] = [
         Key::WorkingCopy,
         Key::Description,
         Key::Logo,
         Key::Accent,
         Key::MatrixRoom,
         Key::MatrixMay,
+        Key::MatrixMaxTurns,
         Key::ClaudeMode,
         Key::ClaudeModel,
         Key::ClaudeEffort,
@@ -172,6 +181,7 @@ impl Key {
             Self::Accent => "colours.accent",
             Self::MatrixRoom => "matrix.room",
             Self::MatrixMay => "matrix.may",
+            Self::MatrixMaxTurns => "matrix.max_turns",
             Self::ClaudeMode => "claude.mode",
             Self::ClaudeModel => "claude.model",
             Self::ClaudeEffort => "claude.effort",
@@ -200,6 +210,7 @@ impl Key {
             Self::Accent => "Accent colour",
             Self::MatrixRoom => "Matrix room",
             Self::MatrixMay => "Matrix may",
+            Self::MatrixMaxTurns => "Agents' turns",
             Self::ClaudeMode => "Claude mode",
             Self::ClaudeModel => "Claude model",
             Self::ClaudeEffort => "Claude effort",
@@ -223,6 +234,9 @@ impl Key {
             Self::Accent => "the project's colour, such as #8b5cf6",
             Self::MatrixRoom => "the project's Matrix room, such as #gc-airshell or #room:server",
             Self::MatrixMay => "what your lines and reactions on Matrix may do",
+            Self::MatrixMaxTurns => {
+                "lines agents say among themselves in a room before they wait for you"
+            }
             Self::ClaudeMode => "the mode /claude new starts on",
             Self::ClaudeModel => "the model /claude new starts on",
             Self::ClaudeEffort => "the effort /claude new starts on",
@@ -241,7 +255,9 @@ impl Key {
     pub fn kind(self) -> Kind {
         match self {
             Self::Sources | Self::WorkingCopy | Self::Logo => Kind::Path,
-            Self::Description | Self::Accent | Self::MatrixRoom => Kind::Text,
+            Self::Description | Self::Accent | Self::MatrixRoom | Self::MatrixMaxTurns => {
+                Kind::Text
+            }
             Self::PriceFable | Self::PriceOpus | Self::PriceSonnet | Self::PriceHaiku => Kind::Text,
             Self::MatrixMay => Kind::Set(MATRIX_MAY),
             Self::ClaudeMode => Kind::Choice(CLAUDE_MODES),
@@ -256,6 +272,7 @@ impl Key {
     pub fn reach(self) -> Reach {
         match self {
             Self::Sources
+            | Self::MatrixMaxTurns
             | Self::PriceFable
             | Self::PriceOpus
             | Self::PriceSonnet
@@ -286,7 +303,9 @@ impl Key {
     /// When a change to it is seen.
     pub fn applies(self) -> Applies {
         match self {
-            Self::Sources | Self::WorkingCopy | Self::MatrixRoom => Applies::OnRestart,
+            Self::Sources | Self::WorkingCopy | Self::MatrixRoom | Self::MatrixMaxTurns => {
+                Applies::OnRestart
+            }
             Self::Description
             | Self::MatrixMay
             | Self::ClaudeMode
@@ -307,6 +326,7 @@ impl Key {
     pub fn builtin(self) -> Option<Value> {
         match self {
             Self::MatrixMay => Some(Value::List(vec!["post".into()])),
+            Self::MatrixMaxTurns => Some(Value::Text(MATRIX_MAX_TURNS.to_string())),
             Self::ClaudeMode => Some(Value::Text(CLAUDE_MODES[0].into())),
             Self::ClaudeModel => Some(Value::Text("default".into())),
             Self::ClaudeEffort => Some(Value::Text("default".into())),
@@ -373,6 +393,12 @@ impl Key {
             (Kind::Text, Value::Text(text)) if self.family().is_some() => Price::parse(&text)
                 .map(|price| Value::Text(price.to_string()))
                 .map_err(|why| format!("{name}: {why}")),
+            (Kind::Text, Value::Text(text)) if self == Self::MatrixMaxTurns => {
+                match text.trim().parse::<u32>() {
+                    Ok(n) if n > 0 => Ok(Value::Text(n.to_string())),
+                    _ => Err(format!("{name} is a number of lines, at least 1")),
+                }
+            }
             (Kind::Text | Kind::Path, Value::Text(text)) => {
                 let text = text.trim();
                 if text.is_empty() {

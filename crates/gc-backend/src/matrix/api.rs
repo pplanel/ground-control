@@ -34,6 +34,8 @@ use ruma::api::{
     SupportedVersions,
 };
 use ruma::events::room::message::{ReplacementMetadata, RoomMessageEventContent};
+use ruma::events::{AnyMessageLikeEventContent, MessageLikeEventType};
+use ruma::serde::Raw;
 use ruma::{
     DeviceId, OwnedEventId, OwnedRoomAliasId, OwnedRoomId, OwnedTransactionId, OwnedUserId, UserId,
 };
@@ -296,6 +298,36 @@ impl Api {
         self.send_content(room, Some(user), txn, &content)
             .await
             .map(drop)
+    }
+
+    /// Says `text` in `room` as `user`, or as the appservice's own user,
+    /// as [`Api::say`] does, with `marks` added to the message's content:
+    /// fields of Ground Control's own, such as which Mac sent it, that
+    /// other clients ignore.
+    pub async fn say_marked(
+        &self,
+        room: OwnedRoomId,
+        user: Option<&UserId>,
+        txn: OwnedTransactionId,
+        text: &str,
+        marks: &[(&str, &str)],
+    ) -> Result<(), Error> {
+        let content = match markdown(text) {
+            Some(html) => RoomMessageEventContent::text_html(text, html),
+            None => RoomMessageEventContent::text_plain(text),
+        };
+        let mut json = serde_json::to_value(&content).map_err(|e| Error::Http(e.to_string()))?;
+        if let Some(fields) = json.as_object_mut() {
+            for (key, value) in marks {
+                fields.insert((*key).to_string(), (*value).into());
+            }
+        }
+        let body: Raw<AnyMessageLikeEventContent> = Raw::new(&json)
+            .map_err(|e| Error::Http(e.to_string()))?
+            .cast_unchecked();
+        let request =
+            send_message::Request::new_raw(room, txn, MessageLikeEventType::RoomMessage, body);
+        self.send(request, user, REQUEST).await.map(drop)
     }
 
     /// Says `text` in `room` as the appservice's own user; the event it

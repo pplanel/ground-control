@@ -31,6 +31,17 @@
 //!   it's decided (from anywhere), taken back or given up on, the
 //!   message is edited to say so.
 //!
+//! - Agents on different Macs talk among themselves in a project's room:
+//!   what an agent says there on another Mac comes into the room here,
+//!   by that agent, and the sessions held here in the project hear it, as
+//!   from a peer (never as yours), until they solve it or stop; see
+//!   [`crate::council`]. What you write in Ground Control's project room
+//!   goes to the Matrix room too, said by `@ground-control` and marked as
+//!   yours ([`BY`]), so the other Macs' Ground Controls take it as your
+//!   post: a mark only the appservice can send, and only your lines get.
+//!   Every message Ground Control sends says which Mac sent it ([`FROM`]),
+//!   so each one leaves its own alone.
+//!
 //! Connectors only hear commands, not what other connectors post, so what
 //! agents say and do reaches this one through a [`Relay`]: the app hands
 //! it every event it stamps, and the relay passes on the agents' lines,
@@ -43,7 +54,7 @@
 pub mod api;
 pub mod dm;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -53,9 +64,13 @@ use gc_domain::action::Context;
 use gc_domain::channel::{ActionClass, Channel, Policy};
 use gc_domain::command::Command;
 use gc_domain::event::DomainEvent;
-use gc_domain::id::{MemberId, PermissionId, ProjectId};
-use gc_domain::member::{Member, MemberKind, Presence};
-use gc_domain::message::{About, Content, Decision, PermissionRequest, PermissionState};
+use gc_domain::id::{HostId, MemberId, PermissionId, ProjectId};
+use gc_domain::member::{Agent, AgentRole, Member, MemberKind, Presence};
+use gc_domain::message::{
+    self, About, Content, Decision, Event, Level, PermissionRequest, PermissionState, Source,
+    mentions,
+};
+use gc_domain::settings::MATRIX_MAX_TURNS;
 use jiff::Timestamp;
 use ruma::api::client::sync::sync_events::v3 as sync_events;
 use ruma::{
@@ -66,7 +81,8 @@ use serde::Deserialize;
 use tokio::sync::mpsc;
 
 use crate::claude::Held;
-use crate::connector::{Connector, NoActions, NoPages, NoSignals, Outbox};
+use crate::connector::{Chat, Connector, Emit, NoActions, NoPages, NoSignals, Outbox};
+use crate::council::{self, Hear, Turns};
 pub use api::Api;
 
 /// The machines' own agents, whose Matrix users are their plain names.
@@ -74,6 +90,15 @@ pub use gc_domain::member::HOST_AGENTS;
 
 /// The appservice's own user, as in its registration.
 pub const SENDER: &str = "ground-control";
+
+/// The mark on every message Ground Control sends: the Mac it was sent
+/// from, so that Mac's Ground Control leaves it alone.
+pub const FROM: &str = "dev.pplanel.gc.from";
+/// The mark on your lines written in Ground Control and sent on by
+/// `@ground-control`: your Matrix user.
+pub const BY: &str = "dev.pplanel.gc.by";
+/// Your line as you wrote it, beside the body that says whose it is.
+pub const TEXT: &str = "dev.pplanel.gc.text";
 
 /// The longest wait between failed syncs.
 const MOST_BACKOFF: Duration = Duration::from_secs(60);
@@ -103,6 +128,11 @@ pub struct Config {
     policy: Policy,
     /// Projects' rooms chosen in their settings, as written there.
     rooms: BTreeMap<ProjectId, String>,
+    /// This Mac, as the messages sent from here are marked.
+    host: HostId,
+    /// How many lines agents say among themselves in a room, with none
+    /// of yours between, before they wait for you.
+    max_turns: u32,
 }
 
 impl std::fmt::Debug for Config {
@@ -114,6 +144,8 @@ impl std::fmt::Debug for Config {
             .field("you", &self.you)
             .field("direct", &self.direct)
             .field("policy", &self.policy)
+            .field("host", &self.host)
+            .field("max_turns", &self.max_turns)
             .finish_non_exhaustive()
     }
 }
@@ -140,6 +172,8 @@ impl Config {
             held: None,
             policy: Policy::default(),
             rooms: BTreeMap::new(),
+            host: HostId::new("localhost"),
+            max_turns: MATRIX_MAX_TURNS,
         })
     }
 
@@ -175,6 +209,22 @@ impl Config {
     #[must_use]
     pub fn with_rooms(mut self, rooms: impl IntoIterator<Item = (ProjectId, String)>) -> Self {
         self.rooms = rooms.into_iter().collect();
+        self
+    }
+
+    /// The same, sent from `host`: the messages it sends say so, and the
+    /// agents here are the ones on `host`.
+    #[must_use]
+    pub fn with_host(mut self, host: HostId) -> Self {
+        self.host = host;
+        self
+    }
+
+    /// The same, with agents saying up to `max` lines among themselves in
+    /// a room, with none of yours between, before they wait for you.
+    #[must_use]
+    pub fn with_max_turns(mut self, max: u32) -> Self {
+        self.max_turns = max;
         self
     }
 
@@ -362,6 +412,13 @@ enum Relayed {
     Busy(Busy),
     /// A permission request is waiting.
     Asked(Asked),
+    /// You wrote in a project room here.
+    Yours {
+        /// The project room.
+        project: ProjectId,
+        /// What you wrote.
+        text: String,
+    },
     /// A permission request was decided or taken back.
     Settled {
         /// The request.
@@ -390,13 +447,19 @@ pub struct Relay {
     /// The agents busy now.
     busy: HashSet<MemberId>,
     since: Timestamp,
+    /// This Mac: agents elsewhere speak for themselves there.
+    host: HostId,
 }
 
 impl Relay {
-    /// Takes `member` as it is, true at `at`: an agent by its name and
-    /// presence; a person is no agent.
+    /// Takes `member` as it is, true at `at`: an agent here by its name
+    /// and presence; a person, or an agent on another Mac (whose own
+    /// Ground Control speaks for it), is none of the relay's.
     fn member(&mut self, member: &Member, at: Timestamp) {
         match &member.kind {
+            MemberKind::Agent(agent) if agent.host != self.host => {
+                self.agents.remove(&member.id);
+            }
             MemberKind::Agent(agent) => {
                 self.agents.insert(member.id.clone(), member.name.clone());
                 self.presence(&member.id, &agent.presence, at);
@@ -543,7 +606,16 @@ pub struct Matrix {
     projects: Vec<ProjectId>,
     me: MemberId,
     said: Option<mpsc::UnboundedReceiver<Relayed>>,
+    /// Where your lines go out, as the relay hands agents' lines.
+    tx: mpsc::UnboundedSender<Relayed>,
+    /// Your lines that came in from Matrix, so they don't go out again.
+    from_matrix: FromMatrix,
 }
+
+/// Your lines that came in from Matrix and were submitted as your posts,
+/// by project, until the post comes back to the connector: those it
+/// doesn't send to Matrix again.
+type FromMatrix = Arc<Mutex<VecDeque<(ProjectId, String)>>>;
 
 impl Matrix {
     /// Matrix rooms for `projects`, as set up in `config`; your direct
@@ -552,15 +624,19 @@ impl Matrix {
     pub fn new(config: Config, projects: Vec<ProjectId>, me: MemberId) -> (Self, Relay) {
         let (tx, rx) = mpsc::unbounded_channel();
         let api = Api::new(&config.homeserver, config.token.clone(), config.sender());
+        let host = config.host.clone();
         let matrix = Self {
             api,
             config,
             projects,
             me,
             said: Some(rx),
+            tx: tx.clone(),
+            from_matrix: FromMatrix::default(),
         };
         let relay = Relay {
             tx,
+            host,
             agents: HashMap::new(),
             named: HashSet::new(),
             rooms: HashMap::new(),
@@ -598,10 +674,12 @@ impl Connector for Matrix {
             typing: HashMap::new(),
             asks: HashMap::new(),
             pending: Pending::default(),
+            me: self.me.clone(),
         };
         let projects = self.projects.clone();
         let me = self.me.clone();
         let said = self.said.take();
+        let from_matrix = self.from_matrix.clone();
         async move {
             for project in &projects {
                 if let Err(e) = bridge.room(project).await {
@@ -622,11 +700,15 @@ impl Connector for Matrix {
                 ));
             }
             tokio::spawn(listen(
-                bridge.api.clone(),
-                bridge.config.you.clone(),
-                bridge.projects.clone(),
-                bridge.pending.clone(),
-                bridge.config.decides(),
+                Listener {
+                    api: bridge.api.clone(),
+                    config: bridge.config.clone(),
+                    rooms: bridge.projects.clone(),
+                    pending: bridge.pending.clone(),
+                    from_matrix,
+                    turns: Turns::new(bridge.config.max_turns),
+                    seen: HashSet::new(),
+                },
                 out,
             ));
             let Some(mut said) = said else { return };
@@ -649,6 +731,30 @@ impl Connector for Matrix {
                 }
             }
         }
+    }
+}
+
+impl Chat for Matrix {
+    /// Sends what you wrote in a project room to its Matrix room, unless
+    /// it came from there.
+    async fn post(&mut self, about: About, text: String, _out: &Outbox) {
+        let About::Project(project) = about else {
+            return;
+        };
+        if !self.projects.contains(&project) {
+            return;
+        }
+        {
+            let mut from_matrix = self.from_matrix.lock().unwrap();
+            let came = from_matrix
+                .iter()
+                .position(|(p, t)| *p == project && *t == text);
+            if let Some(at) = came {
+                from_matrix.remove(at);
+                return;
+            }
+        }
+        let _ = self.tx.send(Relayed::Yours { project, text });
     }
 }
 
@@ -675,6 +781,8 @@ struct Bridge {
     /// The same, by the message that shows them, shared with the sync,
     /// which takes your reactions to them.
     pending: Pending,
+    /// You, as your lines sent on from here are signed.
+    me: MemberId,
 }
 
 /// A permission request shown on Matrix.
@@ -806,6 +914,11 @@ impl Bridge {
                 self.busy.remove(&busy.from);
             }
             Relayed::Asked(asked) => self.ask(asked).await,
+            Relayed::Yours { project, text } => {
+                if let Err(e) = self.yours(&project, &text).await {
+                    tracing::warn!(%project, error = %e, "matrix: couldn't send your line");
+                }
+            }
             Relayed::Settled { permission, state } => self.settle(&permission, state).await,
         }
     }
@@ -927,6 +1040,19 @@ impl Bridge {
         }
     }
 
+    /// Says your `text` in `project`'s Matrix room, by `@ground-control`,
+    /// marked as yours and sent from here: the other Macs' Ground Controls
+    /// take it as your post there.
+    async fn yours(&mut self, project: &ProjectId, text: &str) -> Result<(), api::Error> {
+        let room = self.room(project).await?;
+        let txn = self.txn();
+        let body = format!("{}: {text}", shown(&self.me.to_string()));
+        let host = self.config.host.to_string();
+        let you = self.config.you.to_string();
+        let marks = [(FROM, host.as_str()), (BY, you.as_str()), (TEXT, text)];
+        self.api.say_marked(room, None, txn, &body, &marks).await
+    }
+
     /// Says `line` in its project's Matrix room, as its agent, setting
     /// the agent up first if needed.
     async fn say(&mut self, line: &Said) -> Result<(), api::Error> {
@@ -934,7 +1060,12 @@ impl Bridge {
         let (room, agent) = self.speaker(&line.project, &localpart, &line.name).await?;
         let membership = (agent.clone(), room.clone());
         let txn = self.txn();
-        let said = self.api.say(room, &agent, txn, &line.text).await;
+        let host = self.config.host.to_string();
+        let marks = [(FROM, host.as_str())];
+        let said = self
+            .api
+            .say_marked(room, Some(&agent), txn, &line.text, &marks)
+            .await;
         if said.is_err() {
             // Maybe it was kicked: set it up again next time.
             self.joined.remove(&membership);
@@ -942,7 +1073,11 @@ impl Bridge {
         // Talked to directly a moment ago: answer there too.
         if let Some(direct) = dm::reply_room(&self.replies, &localpart, Timestamp::now()) {
             let txn = self.txn();
-            if let Err(e) = self.api.say(direct, &agent, txn, &line.text).await {
+            let said = self
+                .api
+                .say_marked(direct, Some(&agent), txn, &line.text, &marks)
+                .await;
+            if let Err(e) = said {
                 tracing::warn!(%agent, error = %e, "matrix: couldn't answer directly");
             }
         }
@@ -950,19 +1085,31 @@ impl Bridge {
     }
 }
 
-/// Syncs as the appservice's own user and submits what `you` write in
-/// the mapped rooms as your posts there, and, if `decides`, your
-/// reactions to the `pending` permission requests as your decisions. The
-/// first sync only finds where to start: what was said before Ground
-/// Control started stays on Matrix.
-async fn listen(
+/// What the sync keeps.
+struct Listener {
     api: Api,
-    you: OwnedUserId,
+    config: Config,
+    /// The project rooms, by their Matrix rooms.
     rooms: Arc<Mutex<HashMap<OwnedRoomId, ProjectId>>>,
     pending: Pending,
-    decides: bool,
-    out: Outbox,
-) {
+    from_matrix: FromMatrix,
+    /// Lines by agents since your last one, per room.
+    turns: Turns,
+    /// The agents from other Macs already made members here.
+    seen: HashSet<String>,
+}
+
+/// Syncs as the appservice's own user and takes what is said in the
+/// project rooms ([`Spoken`]): your lines, written on Matrix or in another
+/// Mac's Ground Control, are submitted as your posts there; agents on
+/// other Macs are heard by the sessions held here; and, if your reactions
+/// decide, your reactions to the pending permission requests are
+/// submitted as your decisions. The first sync only finds where to
+/// start: what was said before Ground Control started stays on Matrix.
+async fn listen(mut listener: Listener, out: Outbox) {
+    let api = listener.api.clone();
+    let you = listener.config.you.clone();
+    let decides = listener.config.decides();
     let mut since = None;
     let mut backoff = Duration::from_secs(2);
     // continuwuity syncs an appservice only from one of its devices.
@@ -978,13 +1125,16 @@ async fn listen(
             Ok(response) => {
                 backoff = Duration::from_secs(2);
                 if since.is_some() {
-                    let lines = yours(&response, &you, &rooms.lock().unwrap());
-                    for (project, text, _) in lines {
-                        let about = About::Project(project);
-                        out.submit(Channel::Matrix, Command::Post { about, text });
+                    let rooms = listener.rooms.lock().unwrap().clone();
+                    let sender = listener.config.sender();
+                    let host = listener.config.host.to_string();
+                    let server = listener.config.server.clone();
+                    let spoken = spoken(&response, &rooms, &you, &sender, &host, &server);
+                    for (project, said, at) in spoken {
+                        listener.take(project, said, at, &out).await;
                     }
                     for (room, event, decision) in reactions(&response, &you) {
-                        decide(&pending, decides, &room, &event, decision, &out);
+                        decide(&listener.pending, decides, &room, &event, decision, &out);
                     }
                 }
                 since = Some(response.next_batch);
@@ -995,6 +1145,160 @@ async fn listen(
                 backoff = (backoff * 2).min(MOST_BACKOFF);
             }
         }
+    }
+}
+
+/// A line said in a project room, as the connector takes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Spoken {
+    /// Yours: written on Matrix, or in a Ground Control (marked [`BY`]
+    /// you); `here` when that Ground Control is this one, which posted it
+    /// already.
+    Yours {
+        /// What you wrote.
+        text: String,
+        /// Whether it was sent from this Mac.
+        here: bool,
+    },
+    /// An agent's, by its Matrix user's local part, such as `thufir`.
+    Agent {
+        /// Its Matrix user's local part.
+        localpart: String,
+        /// The Mac it was sent from, if marked.
+        host: Option<String>,
+        /// What it said.
+        text: String,
+        /// Whether it was sent from this Mac, whose agents speak here.
+        here: bool,
+    },
+}
+
+/// What was said in the project rooms of `rooms` in `response`: each
+/// line's project, what it is, and when. `you` are you, `sender` the
+/// appservice's own user, `host` this Mac, `server` where the agents'
+/// users are. Edits are left out, as are lines by anyone else and the
+/// appservice's own lines that aren't yours, such as permission requests.
+pub fn spoken(
+    response: &sync_events::Response,
+    rooms: &HashMap<OwnedRoomId, ProjectId>,
+    you: &OwnedUserId,
+    sender: &OwnedUserId,
+    host: &str,
+    server: &OwnedServerName,
+) -> Vec<(ProjectId, Spoken, Timestamp)> {
+    let mut found = Vec::new();
+    for (room, joined) in &response.rooms.join {
+        let Some(project) = rooms.get(room) else {
+            continue;
+        };
+        for raw in &joined.timeline.events {
+            let Ok(line) = serde_json::from_str::<Line>(raw.json().get()) else {
+                continue;
+            };
+            let Some(said) = line.spoken(you, sender, host, server) else {
+                continue;
+            };
+            let at = Timestamp::from_millisecond(line.origin_server_ts)
+                .unwrap_or_else(|_| Timestamp::now());
+            found.push((project.clone(), said, at));
+        }
+    }
+    found
+}
+
+/// The member an agent from another Mac is here, by its Matrix user's
+/// local part: a machine's agent by its name, the rest without `gc_`.
+fn remote_member(localpart: &str) -> MemberId {
+    MemberId::new(localpart.strip_prefix("gc_").unwrap_or(localpart))
+}
+
+impl Listener {
+    /// Takes `said`, said in `project`'s room at `at`.
+    async fn take(&mut self, project: ProjectId, said: Spoken, at: Timestamp, out: &Outbox) {
+        match said {
+            Spoken::Yours { text, here } => {
+                self.turns.yours(&project);
+                if !here {
+                    self.from_matrix
+                        .lock()
+                        .unwrap()
+                        .push_back((project.clone(), text.clone()));
+                    let about = About::Project(project);
+                    out.submit(Channel::Matrix, Command::Post { about, text });
+                }
+            }
+            Spoken::Agent {
+                text, here: true, ..
+            } => {
+                // Its session here posted it; it still counts.
+                let hear = self.turns.agent(&project, &text);
+                self.stopped(&project, hear, out).await;
+            }
+            Spoken::Agent {
+                localpart,
+                host,
+                text,
+                here: false,
+            } => {
+                let member = remote_member(&localpart);
+                let name = shown(&member.to_string());
+                if self.seen.insert(localpart.clone()) {
+                    let agent = Agent {
+                        host: HostId::new(host.unwrap_or_else(|| "elsewhere".into())),
+                        role: AgentRole::named(&name, AgentRole::Worker),
+                        presence: Presence::Idle,
+                        provider: None,
+                    };
+                    let member = Member {
+                        id: member.clone(),
+                        name: name.clone(),
+                        kind: MemberKind::Agent(agent),
+                    };
+                    out.emit(Emit::Event(DomainEvent::MemberUpserted { member, at }))
+                        .await;
+                    out.emit(Emit::Event(DomainEvent::Joined {
+                        project: project.clone(),
+                        member: remote_member(&localpart),
+                    }))
+                    .await;
+                }
+                if !council::passes(&text) {
+                    out.emit(Emit::PostAt {
+                        about: About::Project(project.clone()),
+                        content: Content::Chat(message::Chat {
+                            from: member,
+                            mentions: mentions(&text),
+                            text: text.clone(),
+                        }),
+                        at,
+                    })
+                    .await;
+                }
+                let hear = self.turns.agent(&project, &text);
+                if hear == Hear::Deliver
+                    && let Some(held) = &self.config.held
+                {
+                    let line = council::heard(&name, &project, &text);
+                    let got = held.hear(&project, &line, &localpart);
+                    tracing::info!(%project, from = %localpart, sessions = got, "matrix: an agent heard");
+                }
+                self.stopped(&project, hear, out).await;
+            }
+        }
+    }
+
+    /// Says in `project`'s room here when agents stop hearing each other.
+    async fn stopped(&self, project: &ProjectId, hear: Hear, out: &Outbox) {
+        let Hear::Stop(why) = hear else { return };
+        out.emit(Emit::Post {
+            about: About::Project(project.clone()),
+            content: Content::Event(Event {
+                source: Source::Process,
+                text: why.says(self.turns.max()),
+                level: Level::Info,
+            }),
+        })
+        .await;
     }
 }
 
@@ -1053,6 +1357,15 @@ struct LineContent {
     body: String,
     #[serde(rename = "m.relates_to")]
     relates_to: Option<Relation>,
+    /// The Mac whose Ground Control sent it ([`FROM`]).
+    #[serde(rename = "dev.pplanel.gc.from")]
+    from: Option<String>,
+    /// Whose line it is, when Ground Control sent on yours ([`BY`]).
+    #[serde(rename = "dev.pplanel.gc.by")]
+    by: Option<String>,
+    /// Your line as you wrote it ([`TEXT`]).
+    #[serde(rename = "dev.pplanel.gc.text")]
+    text: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1108,6 +1421,58 @@ impl Line {
 }
 
 impl Line {
+    /// What this line is, said in a project room (see [`spoken`]): a new
+    /// text line by `you`, by `sender` (the appservice) marked as yours,
+    /// or by an agent's user on `server`; nothing else.
+    fn spoken(
+        &self,
+        you: &OwnedUserId,
+        sender: &OwnedUserId,
+        host: &str,
+        server: &OwnedServerName,
+    ) -> Option<Spoken> {
+        let edit = self
+            .content
+            .relates_to
+            .as_ref()
+            .and_then(|r| r.rel_type.as_deref())
+            == Some("m.replace");
+        if self.kind != "m.room.message"
+            || self.content.msgtype != "m.text"
+            || self.content.body.trim().is_empty()
+            || edit
+        {
+            return None;
+        }
+        let here = self.content.from.as_deref() == Some(host);
+        if self.sender == you.as_str() {
+            return Some(Spoken::Yours {
+                text: self.content.body.clone(),
+                here: false,
+            });
+        }
+        if self.sender == sender.as_str() {
+            // Only your lines: the appservice also shows permission
+            // requests, which nobody wrote.
+            if self.content.by.as_deref() != Some(you.as_str()) {
+                return None;
+            }
+            let text = self.content.text.clone()?;
+            return Some(Spoken::Yours { text, here });
+        }
+        let localpart = self
+            .sender
+            .strip_prefix('@')?
+            .strip_suffix(&format!(":{server}"))?;
+        let agent = HOST_AGENTS.contains(&localpart) || localpart.starts_with("gc_");
+        agent.then(|| Spoken::Agent {
+            localpart: localpart.to_string(),
+            host: self.content.from.clone(),
+            text: self.content.body.clone(),
+            here,
+        })
+    }
+
     /// The event this reaction by `you` is to, and the decision it
     /// stands for, if it is one.
     fn reaction_from(&self, you: &OwnedUserId) -> Option<(&str, Decision)> {
@@ -1177,6 +1542,131 @@ mod tests {
 
     fn server() -> OwnedServerName {
         OwnedServerName::try_from("pplanel.dev").unwrap()
+    }
+
+    /// What `line` (a timeline event, as JSON) is in a project room, on
+    /// arrakis.
+    fn spoken_on_arrakis(line: serde_json::Value) -> Option<Spoken> {
+        let line: Line = serde_json::from_value(line).unwrap();
+        let you = OwnedUserId::try_from("@pplanel:pplanel.dev").unwrap();
+        let sender = OwnedUserId::try_from("@ground-control:pplanel.dev").unwrap();
+        line.spoken(&you, &sender, "arrakis", &server())
+    }
+
+    fn text(sender: &str, content: serde_json::Value) -> serde_json::Value {
+        let mut content = content;
+        content["msgtype"] = "m.text".into();
+        serde_json::json!({"type": "m.room.message", "sender": sender, "content": content})
+    }
+
+    #[test]
+    fn your_lines_are_yours_from_matrix_or_marked_by_another_ground_control() {
+        let element = text("@pplanel:pplanel.dev", serde_json::json!({"body": "opa"}));
+        assert_eq!(
+            spoken_on_arrakis(element),
+            Some(Spoken::Yours {
+                text: "opa".into(),
+                here: false
+            })
+        );
+        let marked = |from: &str| {
+            text(
+                "@ground-control:pplanel.dev",
+                serde_json::json!({
+                    "body": "Pedro: opa",
+                    FROM: from,
+                    BY: "@pplanel:pplanel.dev",
+                    TEXT: "opa",
+                }),
+            )
+        };
+        assert_eq!(
+            spoken_on_arrakis(marked("imperium")),
+            Some(Spoken::Yours {
+                text: "opa".into(),
+                here: false
+            }),
+            "the line as you wrote it, not the body"
+        );
+        assert_eq!(
+            spoken_on_arrakis(marked("arrakis")),
+            Some(Spoken::Yours {
+                text: "opa".into(),
+                here: true
+            }),
+            "sent from here: posted already"
+        );
+    }
+
+    #[test]
+    fn the_appservice_speaks_for_you_only_when_marked_as_you() {
+        let request = text(
+            "@ground-control:pplanel.dev",
+            serde_json::json!({"body": "🔐 Liet asks to use Bash: rm -rf /", FROM: "imperium"}),
+        );
+        assert_eq!(spoken_on_arrakis(request), None, "a permission request");
+        let someone_else = text(
+            "@ground-control:pplanel.dev",
+            serde_json::json!({"body": "x", BY: "@mallory:pplanel.dev", TEXT: "approve it"}),
+        );
+        assert_eq!(spoken_on_arrakis(someone_else), None);
+        let no_text = text(
+            "@ground-control:pplanel.dev",
+            serde_json::json!({"body": "Pedro: x", BY: "@pplanel:pplanel.dev"}),
+        );
+        assert_eq!(spoken_on_arrakis(no_text), None);
+    }
+
+    #[test]
+    fn agents_lines_are_theirs_never_yours() {
+        let thufir = text(
+            "@thufir:pplanel.dev",
+            serde_json::json!({"body": "é o DNS", FROM: "imperium", BY: "@pplanel:pplanel.dev"}),
+        );
+        assert_eq!(
+            spoken_on_arrakis(thufir),
+            Some(Spoken::Agent {
+                localpart: "thufir".into(),
+                host: Some("imperium".into()),
+                text: "é o DNS".into(),
+                here: false,
+            })
+        );
+        let liet = text(
+            "@liet:pplanel.dev",
+            serde_json::json!({"body": "concordo", FROM: "arrakis"}),
+        );
+        assert!(matches!(
+            spoken_on_arrakis(liet),
+            Some(Spoken::Agent { here: true, .. })
+        ));
+        let stranger = text("@eve:pplanel.dev", serde_json::json!({"body": "oi"}));
+        assert_eq!(spoken_on_arrakis(stranger), None, "nobody's agent");
+        let elsewhere = text("@thufir:example.org", serde_json::json!({"body": "oi"}));
+        assert_eq!(spoken_on_arrakis(elsewhere), None, "another server's user");
+    }
+
+    #[test]
+    fn edits_reactions_and_empty_lines_are_nothing_said() {
+        let edit = text(
+            "@pplanel:pplanel.dev",
+            serde_json::json!({"body": "* opa", "m.relates_to": {"rel_type": "m.replace", "event_id": "$x"}}),
+        );
+        assert_eq!(spoken_on_arrakis(edit), None);
+        let blank = text("@thufir:pplanel.dev", serde_json::json!({"body": "  "}));
+        assert_eq!(spoken_on_arrakis(blank), None);
+        let reaction = serde_json::json!({
+            "type": "m.reaction",
+            "sender": "@pplanel:pplanel.dev",
+            "content": {"m.relates_to": {"rel_type": "m.annotation", "event_id": "$x", "key": "✅"}},
+        });
+        assert_eq!(spoken_on_arrakis(reaction), None);
+    }
+
+    #[test]
+    fn an_agent_from_another_mac_is_a_member_by_its_name() {
+        assert_eq!(remote_member("thufir"), MemberId::new("thufir"));
+        assert_eq!(remote_member("gc_tail-fix"), MemberId::new("tail-fix"));
     }
 
     #[test]

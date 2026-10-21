@@ -63,7 +63,7 @@ use gc_backend::cost::Costs;
 use gc_backend::domain::id::{HostId, ProjectId};
 use gc_backend::domain::message::About;
 use gc_backend::domain::project::Project;
-use gc_backend::domain::settings::{Edit, Key, Settings, Source, Value};
+use gc_backend::domain::settings::{Edit, Key, MATRIX_MAX_TURNS, Settings, Source, Value};
 use gc_backend::github::GhGithub;
 use gc_backend::hooks::{self, AgentHooks};
 use gc_backend::local::Local;
@@ -927,13 +927,21 @@ async fn run(
                 _ => None,
             }
         });
+        let max_turns = settings
+            .text(None, Key::MatrixMaxTurns)
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(MATRIX_MAX_TURNS);
         let config = config
             .with_held(held.clone())
             .with_policy(policy)
-            .with_rooms(rooms.collect::<Vec<_>>());
+            .with_rooms(rooms.collect::<Vec<_>>())
+            .with_host(this_host())
+            .with_max_turns(max_turns);
         tracing::info!(?config, "matrix: on");
         let (matrix, tap) = Matrix::new(config, projects.clone(), fixtures::me());
-        connectors.push(spawn(matrix, out.clone()));
+        // It also carries what you write in a project room to Matrix,
+        // for the other Macs.
+        connectors.push(spawn_chat(matrix, out.clone()));
         relay = Some(tap);
     }
     // Claude Code, one connector: sessions held here, terminal sessions'

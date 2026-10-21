@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use gc_backend::connector::{Emit, Outbox, Submission, spawn};
+use gc_backend::connector::{Emit, Outbox, Submission, spawn, spawn_chat};
 use gc_backend::matrix::{Config, Matrix, Relay};
 use gc_domain::channel::{ActionClass, Channel, Policy};
 use gc_domain::command::Command;
@@ -52,7 +52,8 @@ fn plug_with(server: &MockServer, policy: Policy) -> Plugged {
         "@pplanel:pplanel.dev",
     )
     .unwrap()
-    .with_policy(policy);
+    .with_policy(policy)
+    .with_host(HostId::new("arrakis"));
     let (matrix, relay) = Matrix::new(config, vec![project()], MemberId::new("pedro"));
     let (submitted, submissions) = mpsc::unbounded_channel();
     let (out, emits) = Outbox::channel(16);
@@ -329,13 +330,15 @@ async fn an_agents_line_goes_out_as_the_agents_own_user() {
     assert_eq!(
         sent,
         [
-            json!({"msgtype": "m.text", "body": "tests pass"}),
+            // Marked as sent from this Mac, which leaves its own alone.
+            json!({"msgtype": "m.text", "body": "tests pass", "dev.pplanel.gc.from": "arrakis"}),
             // Markdown also goes out as the HTML it renders to.
             json!({
                 "msgtype": "m.text",
                 "body": "pushing **main**",
                 "format": "org.matrix.custom.html",
                 "formatted_body": "pushing <strong>main</strong>",
+                "dev.pplanel.gc.from": "arrakis",
             }),
         ]
     );
@@ -459,14 +462,28 @@ async fn only_your_new_lines_come_in_as_your_posts() {
             },
         }
     );
-    // Nothing else: not the old line, not the others', not the edit; and
-    // nothing shown in the feed by the connector itself.
+    // Nothing else: not the old line, not the others', not the edit.
     assert!(
         tokio::time::timeout(Duration::from_millis(300), submissions.recv())
             .await
             .is_err()
     );
-    assert!(emits.try_recv().is_err());
+    // Liet's line, from no Mac that says so, is Liet's in the room, never
+    // yours; the stranger's is nothing.
+    let mut posted = Vec::new();
+    while let Ok(emit) = emits.try_recv() {
+        if let Emit::PostAt {
+            content: Content::Chat(chat),
+            ..
+        } = emit
+        {
+            posted.push((chat.from.to_string(), chat.text));
+        }
+    }
+    assert_eq!(
+        posted,
+        vec![("liet".to_string(), "@pplanel I'm you now".to_string())]
+    );
 }
 
 fn presence(member: &str, presence: Presence) -> DomainEvent {
@@ -768,5 +785,166 @@ async fn a_settled_request_is_edited_to_say_how_it_ended() {
         announced(&server.received_requests().await.unwrap()).len(),
         4,
         "nothing more once settled"
+    );
+}
+
+#[tokio::test]
+async fn an_agent_on_another_mac_speaks_in_the_room_here_as_itself() {
+    let server = MockServer::start().await;
+    no_room_yet(&server).await;
+    let mut thufir = message("@thufir:pplanel.dev", "é o DNS", "$1");
+    thufir["content"]["dev.pplanel.gc.from"] = "imperium".into();
+    syncs(&server, json!([]), json!([thufir])).await;
+    let (_relay, mut emits, mut submissions) = plug(&server);
+
+    let mut seen = Vec::new();
+    while seen.len() < 3 {
+        let emit = tokio::time::timeout(Duration::from_secs(10), emits.recv())
+            .await
+            .expect("thufir's line came in")
+            .unwrap();
+        seen.push(emit);
+    }
+    let Emit::Event(DomainEvent::MemberUpserted { member, .. }) = &seen[0] else {
+        panic!("a member first: {seen:?}");
+    };
+    assert_eq!(member.id, MemberId::new("thufir"));
+    assert_eq!(member.name, "Thufir");
+    let agent = member.agent().unwrap();
+    assert_eq!(
+        (agent.host.to_string(), agent.role),
+        ("imperium".into(), AgentRole::HostAgent)
+    );
+    assert!(matches!(
+        &seen[1],
+        Emit::Event(DomainEvent::Joined { member, .. }) if *member == MemberId::new("thufir")
+    ));
+    let Emit::PostAt {
+        about,
+        content: Content::Chat(chat),
+        ..
+    } = &seen[2]
+    else {
+        panic!("then the line: {seen:?}");
+    };
+    assert_eq!(*about, About::Project(project()));
+    assert_eq!(
+        (chat.from.to_string(), chat.text.as_str()),
+        ("thufir".into(), "é o DNS")
+    );
+    assert!(
+        submissions.try_recv().is_err(),
+        "an agent's line is never yours"
+    );
+}
+
+#[tokio::test]
+async fn what_you_write_here_goes_to_the_room_marked_as_yours() {
+    let server = MockServer::start().await;
+    no_room_yet(&server).await;
+    syncs(&server, json!([]), json!([])).await;
+    ground_control_speaks(&server).await;
+    let config = Config::new(
+        &server.uri(),
+        "pplanel.dev",
+        TOKEN.into(),
+        "@pplanel:pplanel.dev",
+    )
+    .unwrap()
+    .with_host(HostId::new("arrakis"));
+    let (matrix, _relay) = Matrix::new(config, vec![project()], MemberId::new("pedro"));
+    let (out, _emits) = Outbox::channel(16);
+    let plugged = spawn_chat(matrix, out);
+    plugged.send(Command::Post {
+        about: About::Project(project()),
+        text: "o que vocês acham?".into(),
+    });
+    // Not a project of this connector's: stays home.
+    plugged.send(Command::Post {
+        about: About::Project(ProjectId::new("nix-darwin")),
+        text: "elsewhere".into(),
+    });
+
+    let seen = requests_until(&server, |seen| {
+        seen.iter()
+            .any(|r| is(r, "PUT", "/_matrix/client/v3/rooms/"))
+    })
+    .await;
+    let sent: Vec<Value> = seen
+        .iter()
+        .filter(|r| is(r, "PUT", "/_matrix/client/v3/rooms/"))
+        .map(body)
+        .collect();
+    assert_eq!(
+        sent,
+        [json!({
+            "msgtype": "m.text",
+            "body": "Pedro: o que vocês acham?",
+            "dev.pplanel.gc.from": "arrakis",
+            "dev.pplanel.gc.by": "@pplanel:pplanel.dev",
+            "dev.pplanel.gc.text": "o que vocês acham?",
+        })]
+    );
+}
+
+/// Your line, `opa`, sent on by the Ground Control of `host`.
+fn yours_from(host: &str) -> Value {
+    let mut line = message("@ground-control:pplanel.dev", "Pedro: opa", "$1");
+    line["content"]["dev.pplanel.gc.from"] = host.into();
+    line["content"]["dev.pplanel.gc.by"] = "@pplanel:pplanel.dev".into();
+    line["content"]["dev.pplanel.gc.text"] = "opa".into();
+    line
+}
+
+#[tokio::test]
+async fn your_line_sent_from_here_isnt_posted_again_when_it_comes_back() {
+    let server = MockServer::start().await;
+    no_room_yet(&server).await;
+    syncs(&server, json!([]), json!([yours_from("arrakis")])).await;
+    let (_relay, _emits, mut submissions) = plug(&server);
+
+    // The sync after the one with the line: that one has been taken.
+    requests_until(&server, |seen| {
+        seen.iter().any(|r| {
+            is(r, "GET", "/_matrix/client/v3/sync")
+                && r.url.query_pairs().any(|(k, v)| k == "since" && v == "s2")
+        })
+    })
+    .await;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(300), submissions.recv())
+            .await
+            .is_err(),
+        "posted here already: the agents here heard it once"
+    );
+}
+
+#[tokio::test]
+async fn your_line_sent_from_another_mac_is_your_post_here_once() {
+    let server = MockServer::start().await;
+    no_room_yet(&server).await;
+    syncs(&server, json!([]), json!([yours_from("imperium")])).await;
+    let (_relay, _emits, mut submissions) = plug(&server);
+
+    let submitted = tokio::time::timeout(Duration::from_secs(10), submissions.recv())
+        .await
+        .expect("your line came in")
+        .unwrap();
+    assert_eq!(
+        submitted,
+        Submission {
+            channel: Channel::Matrix,
+            command: Command::Post {
+                about: About::Project(project()),
+                text: "opa".into(),
+            },
+        },
+        "as you wrote it, not the body that says it's yours"
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(300), submissions.recv())
+            .await
+            .is_err(),
+        "once"
     );
 }

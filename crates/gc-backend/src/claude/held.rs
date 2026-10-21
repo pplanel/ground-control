@@ -34,8 +34,10 @@ use gc_term::protocol::{FromHolder, Kind, ToHolder};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
+use crate::claude::peers::peer_line;
 use crate::claude::runtime::{Tracker, launched};
 use crate::connector::{Change, Emit, Outbox};
+use crate::council;
 use crate::permissions;
 use crate::processes::Roots;
 
@@ -398,7 +400,8 @@ pub struct Reader {
     pub answered: HashSet<String>,
     /// The reply streaming in, so far.
     pub draft: String,
-    /// Your prompts already in the room, waiting for their echo.
+    /// Your prompts, and other agents' lines heard, already in the room,
+    /// waiting for their echo.
     pub posted: Posted,
     /// What Claude was last said to be doing, so only changes are told.
     pub presence: Option<Presence>,
@@ -552,7 +555,12 @@ impl Reader {
                 // Written from the room, it's there already; the rest is
                 // the session's history.
                 let mut posted = self.posted.lock().unwrap();
-                if let Some(at) = posted.iter().position(|p| p.trim() == text.trim()) {
+                // A peer's line may come back wrapped: it's the same line.
+                let echo = |p: &String| {
+                    let p = p.trim();
+                    p == text.trim() || (!p.is_empty() && text.contains(p))
+                };
+                if let Some(at) = posted.iter().position(echo) {
                     posted.remove(at);
                     effects.push(presence(Presence::Working));
                     return effects;
@@ -569,6 +577,8 @@ impl Reader {
                 let mut effects = Vec::new();
                 for block in &assistant.message.content {
                     match block {
+                        // Nothing to add, in a room where agents talk.
+                        ContentBlock::Text(text) if council::passes(&text.text) => {}
                         ContentBlock::Text(text) if !text.text.trim().is_empty() => {
                             effects.push(chat(&self.agent, text.text.trim().to_string()));
                         }
@@ -996,6 +1006,27 @@ impl Held {
             shared.last.insert(project.clone(), to);
         }
         sent
+    }
+
+    /// Sends `text`, what another agent (`from`) said in `project`'s room,
+    /// to every session held there, as from a peer, never as yours: it
+    /// can't approve anything or change a session's settings. It is in the
+    /// room already, so its echo isn't posted again. How many got it.
+    pub fn hear(&self, project: &ProjectId, text: &str, from: &str) -> usize {
+        let shared = self.shared.lock().unwrap();
+        shared
+            .sessions
+            .values()
+            .filter(|s| s.project.as_ref() == Some(project))
+            .filter(|s| {
+                s.posted.lock().unwrap().push_back(text.to_string());
+                let sent = s.input.send(peer_line(text, from)).is_ok();
+                if !sent {
+                    s.posted.lock().unwrap().pop_back();
+                }
+                sent
+            })
+            .count()
     }
 
     /// Sends `text` to the held session `name`, as yours, wherever it
