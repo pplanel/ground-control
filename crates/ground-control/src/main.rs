@@ -932,8 +932,10 @@ async fn run(
             .with_policy(policy)
             .with_rooms(rooms.collect::<Vec<_>>());
         tracing::info!(?config, "matrix: on");
+        let config = config.with_host(this_host());
         let (matrix, tap) = Matrix::new(config, projects.clone(), fixtures::me());
-        connectors.push(spawn(matrix, out.clone()));
+        // A chat too: what you write in a group room is said there.
+        connectors.push(spawn_chat(matrix, out.clone()));
         relay = Some(tap);
     }
     // Claude Code, one connector: sessions held here, terminal sessions'

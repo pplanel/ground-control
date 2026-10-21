@@ -34,6 +34,8 @@ use ruma::api::{
     SupportedVersions,
 };
 use ruma::events::room::message::{ReplacementMetadata, RoomMessageEventContent};
+use ruma::events::{AnyMessageLikeEventContent, MessageLikeEventType};
+use ruma::serde::Raw;
 use ruma::{
     DeviceId, OwnedEventId, OwnedRoomAliasId, OwnedRoomId, OwnedTransactionId, OwnedUserId, UserId,
 };
@@ -240,6 +242,32 @@ impl Api {
         Ok(self.send(request, None, REQUEST).await?.room_id)
     }
 
+    /// Creates a private group room named `name`, marked as Ground
+    /// Control's ([`GROUP`] in its creation), inviting `invite`, as the
+    /// appservice's own user. It has no alias: the appservice may only
+    /// make `#gc-` ones, which are the projects'.
+    pub async fn create_group(
+        &self,
+        name: &str,
+        invite: Vec<OwnedUserId>,
+    ) -> Result<OwnedRoomId, Error> {
+        let mut request = create_room::Request::new();
+        request.name = Some(name.to_string());
+        request.topic = Some(format!("Ground Control: the {name} room"));
+        request.preset = Some(RoomPreset::PrivateChat);
+        request.visibility = Visibility::Private;
+        request.invite = invite;
+        let mark = serde_json::json!({ GROUP: true }).to_string();
+        request.creation_content =
+            Some(Raw::from_json_string(mark).map_err(|e| Error::Http(e.to_string()))?);
+        Ok(self.send(request, None, REQUEST).await?.room_id)
+    }
+
+    /// The appservice's own user.
+    pub fn sender(&self) -> &UserId {
+        &self.sender
+    }
+
     /// Joins `room` as `user`, or as the appservice's own user.
     pub async fn join(&self, room: OwnedRoomId, user: Option<&UserId>) -> Result<(), Error> {
         self.send(join_room::Request::new(room), user, REQUEST)
@@ -298,6 +326,35 @@ impl Api {
             .map(drop)
     }
 
+    /// Says `text` in `room` as the appservice's own user, on behalf of
+    /// `by` ([`BY`] in the message): what you write in a group room in
+    /// Ground Control, which can't speak as you. `txn` goes in the
+    /// message too ([`TXN`]), for the Ground Control that said it to know
+    /// it when it comes back. The event it makes.
+    pub async fn say_for(
+        &self,
+        room: OwnedRoomId,
+        txn: OwnedTransactionId,
+        text: &str,
+        by: &UserId,
+    ) -> Result<OwnedEventId, Error> {
+        let mut content = serde_json::json!({
+            "msgtype": "m.text",
+            "body": text,
+            BY: by.as_str(),
+            TXN: txn.as_str(),
+        });
+        if let Some(html) = markdown(text) {
+            content["format"] = "org.matrix.custom.html".into();
+            content["formatted_body"] = html.into();
+        }
+        let body = Raw::<AnyMessageLikeEventContent>::from_json_string(content.to_string())
+            .map_err(|e| Error::Http(e.to_string()))?;
+        let request =
+            send_message::Request::new_raw(room, txn, MessageLikeEventType::RoomMessage, body);
+        Ok(self.send(request, None, REQUEST).await?.event_id)
+    }
+
     /// Says `text` in `room` as the appservice's own user; the event it
     /// makes, to edit or be reacted to later.
     pub async fn announce(
@@ -352,29 +409,52 @@ impl Api {
     }
 
     /// What happened since `since` (everything, the first time), as the
-    /// appservice's own user: room messages and reactions only, held open
-    /// up to [`SYNC_HOLD`].
+    /// appservice's own user: room messages and reactions, and the rooms'
+    /// creation, names and members, to find the group rooms; held open up
+    /// to [`SYNC_HOLD`].
     pub async fn sync(
         &self,
         device: &DeviceId,
         since: Option<String>,
     ) -> Result<sync_events::Response, Error> {
-        self.sync_as(&self.sender.clone(), device, since).await
+        let state = ["m.room.create", "m.room.name", "m.room.member"];
+        self.sync_filtered(&self.sender.clone(), device, since, &state)
+            .await
     }
 
-    /// [`Api::sync`] as `user`, one of the appservice's, from its
-    /// `device`: also its invites.
+    /// What happened since `since` as `user`, one of the appservice's,
+    /// from its `device`: room messages and reactions, and its invites.
     pub async fn sync_as(
         &self,
         user: &UserId,
         device: &DeviceId,
         since: Option<String>,
     ) -> Result<sync_events::Response, Error> {
+        self.sync_filtered(user, device, since, &[]).await
+    }
+
+    /// [`Api::sync_as`], with the rooms' state events of the `state`
+    /// types too.
+    async fn sync_filtered(
+        &self,
+        user: &UserId,
+        device: &DeviceId,
+        since: Option<String>,
+        state: &[&str],
+    ) -> Result<sync_events::Response, Error> {
         let mut timeline = RoomEventFilter::empty();
-        timeline.types = Some(vec!["m.room.message".into(), "m.reaction".into()]);
+        // State changes during the timeline come in it, not in the state.
+        let types = ["m.room.message", "m.reaction"].iter().chain(state);
+        timeline.types = Some(types.map(ToString::to_string).collect());
         let mut room = RoomFilter::empty();
         room.timeline = timeline;
-        room.state = RoomEventFilter::ignore_all();
+        room.state = if state.is_empty() {
+            RoomEventFilter::ignore_all()
+        } else {
+            let mut wanted = RoomEventFilter::empty();
+            wanted.types = Some(state.iter().map(ToString::to_string).collect());
+            wanted
+        };
         room.ephemeral = RoomEventFilter::ignore_all();
         room.account_data = RoomEventFilter::ignore_all();
         let mut filter = FilterDefinition::empty();
@@ -407,6 +487,17 @@ impl Api {
         self.send(request, Some(user), REQUEST).await.map(drop)
     }
 }
+
+/// What marks a group room as Ground Control's, in its creation.
+pub const GROUP: &str = "dev.pplanel.gc.group";
+
+/// Who a line the appservice says on someone's behalf is by: the Matrix
+/// user, in the message.
+pub const BY: &str = "dev.pplanel.gc.by";
+
+/// The transaction a line the appservice says on someone's behalf was
+/// sent in, in the message.
+pub const TXN: &str = "dev.pplanel.gc.txn";
 
 /// `text`'s markdown as HTML, or `None` when it has none: the same text
 /// plain, so it goes out without a `formatted_body`.

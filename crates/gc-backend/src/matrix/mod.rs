@@ -31,6 +31,17 @@
 //!   it's decided (from anywhere), taken back or given up on, the
 //!   message is edited to say so.
 //!
+//! Group rooms ([`Room::Group`](gc_domain::room::Room::Group)) live here
+//! too. `/room new` opens one: a private Matrix room, marked as Ground
+//! Control's ([`api::GROUP`]), with you invited and the agents named put
+//! in by the appservice (registered first if they never were). Every
+//! Ground Control finds the group rooms in its sync and shows what is
+//! said in them: yours, the agents', your colleagues'. What you write in
+//! one in Ground Control is said there by `@ground-control` on your
+//! behalf ([`api::BY`]), since nothing here can speak as you; the
+//! agents' own Ground Controls, which sync as them, take that line as
+//! yours (see [`dm`]).
+//!
 //! Connectors only hear commands, not what other connectors post, so what
 //! agents say and do reaches this one through a [`Relay`]: the app hands
 //! it every event it stamps, and the relay passes on the agents' lines,
@@ -49,24 +60,30 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use gc_domain::action::Context;
+use gc_domain::action::{Context, Scope};
 use gc_domain::channel::{ActionClass, Channel, Policy};
 use gc_domain::command::Command;
 use gc_domain::event::DomainEvent;
-use gc_domain::id::{MemberId, PermissionId, ProjectId};
+use gc_domain::form::Field;
+use gc_domain::id::{GroupId, HostId, MemberId, PermissionId, ProjectId};
 use gc_domain::member::{Member, MemberKind, Presence};
-use gc_domain::message::{About, Content, Decision, PermissionRequest, PermissionState};
+use gc_domain::message::{
+    self, About, Content, Decision, Event, Level, PermissionRequest, PermissionState, Source,
+    mentions,
+};
+use gc_domain::room::Group;
 use jiff::Timestamp;
-use ruma::api::client::sync::sync_events::v3 as sync_events;
+use ruma::api::client::sync::sync_events::v3::{self as sync_events, State};
 use ruma::{
     OwnedDeviceId, OwnedEventId, OwnedRoomAliasId, OwnedRoomId, OwnedServerName,
-    OwnedTransactionId, OwnedUserId,
+    OwnedTransactionId, OwnedUserId, UserId,
 };
 use serde::Deserialize;
+use strum::{Display, EnumString, VariantArray};
 use tokio::sync::mpsc;
 
 use crate::claude::Held;
-use crate::connector::{Connector, NoActions, NoPages, NoSignals, Outbox};
+use crate::connector::{Actions, Chat, Connector, Emit, NoPages, NoSignals, Outbox, Spec};
 pub use api::Api;
 
 /// The machines' own agents, whose Matrix users are their plain names.
@@ -103,6 +120,9 @@ pub struct Config {
     policy: Policy,
     /// Projects' rooms chosen in their settings, as written there.
     rooms: BTreeMap<ProjectId, String>,
+    /// This machine, whose feed in the lobby says how opening a group
+    /// room went.
+    host: Option<HostId>,
 }
 
 impl std::fmt::Debug for Config {
@@ -140,6 +160,7 @@ impl Config {
             held: None,
             policy: Policy::default(),
             rooms: BTreeMap::new(),
+            host: None,
         })
     }
 
@@ -175,6 +196,14 @@ impl Config {
     #[must_use]
     pub fn with_rooms(mut self, rooms: impl IntoIterator<Item = (ProjectId, String)>) -> Self {
         self.rooms = rooms.into_iter().collect();
+        self
+    }
+
+    /// The same, saying in `host`'s feed, in the lobby, how opening a
+    /// group room went.
+    #[must_use]
+    pub fn with_host(mut self, host: HostId) -> Self {
+        self.host = Some(host);
         self
     }
 
@@ -307,6 +336,65 @@ pub fn agent_localpart(member: &MemberId, name: &str) -> String {
     }
 }
 
+/// The member an agent's Matrix user stands for, by its local part: a
+/// machine's agent by its name, anyone else under `gc_` by what follows.
+///
+/// ```
+/// use gc_backend::matrix::agent_member;
+///
+/// assert_eq!(agent_member("thufir").to_string(), "thufir");
+/// assert_eq!(agent_member("gc_tail-fix").to_string(), "tail-fix");
+/// ```
+pub fn agent_member(localpart: &str) -> MemberId {
+    MemberId::new(localpart.strip_prefix("gc_").unwrap_or(localpart))
+}
+
+/// Who a name given for a group room is: an agent, by the member it is
+/// and its Matrix user's local part, or someone else on Matrix by their
+/// user id (`@ana:example.org`, or `ana:example.org`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Invitee {
+    /// An agent, whose user the appservice owns.
+    Agent {
+        /// The member it is.
+        member: MemberId,
+        /// Its Matrix user's local part.
+        localpart: String,
+    },
+    /// Someone else on Matrix.
+    User(OwnedUserId),
+}
+
+/// Who `name`, given for a group room, is; `None` for nobody (empty, or
+/// a user id that isn't one).
+///
+/// ```
+/// use gc_backend::matrix::{Invitee, invitee};
+///
+/// let Some(Invitee::Agent { localpart, .. }) = invitee(" Thufir ") else { panic!() };
+/// assert_eq!(localpart, "thufir");
+/// let Some(Invitee::Agent { localpart, .. }) = invitee("@tail-fix") else { panic!() };
+/// assert_eq!(localpart, "gc_tail-fix");
+/// assert!(matches!(invitee("@ana:example.org"), Some(Invitee::User(_))));
+/// assert_eq!(invitee(" "), None);
+/// ```
+pub fn invitee(name: &str) -> Option<Invitee> {
+    let name = name.trim().trim_start_matches('@');
+    if name.is_empty() {
+        return None;
+    }
+    if name.contains(':') {
+        return OwnedUserId::try_from(format!("@{name}"))
+            .ok()
+            .map(Invitee::User);
+    }
+    let localpart = agent_localpart(&MemberId::new(name), name);
+    Some(Invitee::Agent {
+        member: agent_member(&localpart),
+        localpart,
+    })
+}
+
 /// How an agent is shown on Matrix: its name, capitalized (`liet` is
 /// Liet).
 fn shown(name: &str) -> String {
@@ -368,6 +456,20 @@ enum Relayed {
         permission: PermissionId,
         /// How it ended.
         state: PermissionState,
+    },
+    /// You asked for a group room.
+    Open {
+        /// Its name.
+        name: String,
+        /// Who goes in, as given.
+        members: Vec<String>,
+    },
+    /// You wrote in a group room.
+    Post {
+        /// The group.
+        group: GroupId,
+        /// What you wrote.
+        text: String,
     },
 }
 
@@ -543,6 +645,35 @@ pub struct Matrix {
     projects: Vec<ProjectId>,
     me: MemberId,
     said: Option<mpsc::UnboundedReceiver<Relayed>>,
+    /// The same way in, for what you ask: group rooms to open, lines to
+    /// say in them.
+    asked: mpsc::UnboundedSender<Relayed>,
+}
+
+/// What can be done on Matrix.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Display, EnumString, VariantArray)]
+pub enum MatrixAction {
+    /// Open a group room with the members named.
+    #[strum(serialize = "room.new")]
+    RoomNew,
+}
+
+impl Actions for MatrixAction {
+    fn spec(self) -> Spec {
+        match self {
+            Self::RoomNew => Spec::new("open a group room with chosen members", Scope::Anywhere)
+                .command("room new")
+                .form(vec![
+                    Field::text("name", "Name, such as council", "", true),
+                    Field::text(
+                        "members",
+                        "Members, comma-separated: agents (thufir, duncan) or @user:server",
+                        "",
+                        true,
+                    ),
+                ]),
+        }
+    }
 }
 
 impl Matrix {
@@ -558,6 +689,7 @@ impl Matrix {
             projects,
             me,
             said: Some(rx),
+            asked: tx.clone(),
         };
         let relay = Relay {
             tx,
@@ -572,7 +704,7 @@ impl Matrix {
 }
 
 impl Connector for Matrix {
-    type Action = NoActions;
+    type Action = MatrixAction;
     type Signal = NoSignals;
     type Page = NoPages;
 
@@ -580,8 +712,21 @@ impl Connector for Matrix {
         "matrix"
     }
 
-    async fn invoke(&mut self, action: NoActions, _context: Context, _out: &Outbox) {
-        match action {}
+    async fn invoke(&mut self, action: MatrixAction, context: Context, _out: &Outbox) {
+        match action {
+            MatrixAction::RoomNew => {
+                let answer = |field| context.answers.get(field).map_or("", String::as_str);
+                let name = answer("name").trim().to_string();
+                let members = answer("members")
+                    .split(',')
+                    .map(|m| m.trim().to_string())
+                    .filter(|m| !m.is_empty())
+                    .collect();
+                if !name.is_empty() {
+                    let _ = self.asked.send(Relayed::Open { name, members });
+                }
+            }
+        }
     }
 
     fn watch(&mut self, out: Outbox) -> impl Future<Output = ()> + Send + 'static {
@@ -598,6 +743,7 @@ impl Connector for Matrix {
             typing: HashMap::new(),
             asks: HashMap::new(),
             pending: Pending::default(),
+            out: out.clone(),
         };
         let projects = self.projects.clone();
         let me = self.me.clone();
@@ -623,7 +769,11 @@ impl Connector for Matrix {
             }
             tokio::spawn(listen(
                 bridge.api.clone(),
-                bridge.config.you.clone(),
+                Me {
+                    you: bridge.config.you.clone(),
+                    me: me.clone(),
+                    run: bridge.run(),
+                },
                 bridge.projects.clone(),
                 bridge.pending.clone(),
                 bridge.config.decides(),
@@ -652,6 +802,16 @@ impl Connector for Matrix {
     }
 }
 
+impl Chat for Matrix {
+    /// Says what you write in a group room there, on your behalf; the
+    /// line itself is posted by the chat that echoes you.
+    async fn post(&mut self, about: About, text: String, _out: &Outbox) {
+        if let About::Group(group) = about {
+            let _ = self.asked.send(Relayed::Post { group, text });
+        }
+    }
+}
+
 /// What the connector keeps while it runs: which room is whose, and
 /// which agents are already set up where.
 struct Bridge {
@@ -675,6 +835,8 @@ struct Bridge {
     /// The same, by the message that shows them, shared with the sync,
     /// which takes your reactions to them.
     pending: Pending,
+    /// Where to say how opening a group room went.
+    out: Outbox,
 }
 
 /// A permission request shown on Matrix.
@@ -767,6 +929,18 @@ impl Bridge {
         name: &str,
     ) -> Result<(OwnedRoomId, OwnedUserId), api::Error> {
         let room = self.room(project).await?;
+        let agent = self.seat(&room, localpart, name).await?;
+        Ok((room, agent))
+    }
+
+    /// The user of the agent `localpart` (shown `name`), registered and
+    /// named first if needed, put in `room` if it isn't there yet.
+    async fn seat(
+        &mut self,
+        room: &OwnedRoomId,
+        localpart: &str,
+        name: &str,
+    ) -> Result<OwnedUserId, api::Error> {
         let agent = user(localpart, &self.config.server);
         if !self.registered.contains(&agent) {
             self.api.register(localpart).await?;
@@ -787,7 +961,91 @@ impl Bridge {
             self.api.join(room.clone(), Some(&agent)).await?;
             self.joined.insert(membership);
         }
-        Ok((room, agent))
+        Ok(agent)
+    }
+
+    /// Opens the group room `name` with `members` (as given), you
+    /// invited, and says in the lobby how it went. The sync finds it, as
+    /// every Ground Control's does, and shows it.
+    async fn open(&mut self, name: &str, members: &[String]) {
+        let mut invite = vec![self.config.you.clone()];
+        let mut agents = Vec::new();
+        let mut unknown = Vec::new();
+        for given in members {
+            match invitee(given) {
+                Some(Invitee::User(who)) if who == self.config.you => {}
+                Some(Invitee::User(who)) => invite.push(who),
+                Some(Invitee::Agent { localpart, .. }) => agents.push(localpart),
+                None => unknown.push(given.clone()),
+            }
+        }
+        let room = match self.api.create_group(name, invite).await {
+            Ok(room) => room,
+            Err(e) => {
+                tracing::warn!(%name, error = %e, "matrix: couldn't open the group room");
+                self.tell(
+                    format!("couldn't open #{name} on Matrix: {e}"),
+                    Level::Alert,
+                )
+                .await;
+                return;
+            }
+        };
+        tracing::info!(%name, %room, "matrix: opened the group room");
+        let mut missing = unknown;
+        for localpart in &agents {
+            if let Err(e) = self.seat(&room, localpart, localpart).await {
+                tracing::warn!(%room, %localpart, error = %e, "matrix: couldn't put the agent in");
+                missing.push(localpart.clone());
+            }
+        }
+        let (text, level) = if missing.is_empty() {
+            (format!("opened #{name} on Matrix"), Level::Info)
+        } else {
+            let missing = missing.join(", ");
+            (
+                format!("opened #{name} on Matrix, without {missing}"),
+                Level::Alert,
+            )
+        };
+        self.tell(text, level).await;
+    }
+
+    /// Says what you wrote in `group` there, on your behalf.
+    async fn post_for(&mut self, group: &GroupId, text: &str) {
+        let Ok(room) = OwnedRoomId::try_from(group.to_string()) else {
+            tracing::warn!(%group, "matrix: not a room id");
+            return;
+        };
+        let txn = self.txn();
+        let you = self.config.you.clone();
+        if let Err(e) = self.api.say_for(room, txn, text, &you).await {
+            tracing::warn!(%group, error = %e, "matrix: couldn't say your line");
+            self.tell(
+                format!("couldn't say your line on Matrix: {e}"),
+                Level::Alert,
+            )
+            .await;
+        }
+    }
+
+    /// Says `text` in this machine's feed, in the lobby; only logged
+    /// when the machine isn't known.
+    async fn tell(&self, text: String, level: Level) {
+        let Some(host) = self.config.host.clone() else {
+            return;
+        };
+        let event = Event {
+            source: Source::Host,
+            text,
+            level,
+        };
+        self.out
+            .emit(Emit::Post {
+                about: About::Host(host),
+                content: Content::Event(event),
+            })
+            .await;
     }
 
     /// Carries out what the relay handed over: says a line, or notes
@@ -807,13 +1065,21 @@ impl Bridge {
             }
             Relayed::Asked(asked) => self.ask(asked).await,
             Relayed::Settled { permission, state } => self.settle(&permission, state).await,
+            Relayed::Open { name, members } => self.open(&name, &members).await,
+            Relayed::Post { group, text } => self.post_for(&group, &text).await,
         }
     }
 
-    /// A transaction id not used before in this run.
+    /// A transaction id not used before in this run: [`Bridge::run`],
+    /// then a count.
     fn txn(&mut self) -> OwnedTransactionId {
         self.txn.1 += 1;
-        OwnedTransactionId::from(format!("gc{}-{}", self.txn.0, self.txn.1))
+        OwnedTransactionId::from(format!("{}{}", self.run(), self.txn.1))
+    }
+
+    /// What every transaction id of this run starts with.
+    fn run(&self) -> String {
+        format!("gc{}-", self.txn.0)
     }
 
     /// Shows `asked` in its project's Matrix room, with how to answer.
@@ -950,19 +1216,34 @@ impl Bridge {
     }
 }
 
-/// Syncs as the appservice's own user and submits what `you` write in
-/// the mapped rooms as your posts there, and, if `decides`, your
-/// reactions to the `pending` permission requests as your decisions. The
-/// first sync only finds where to start: what was said before Ground
+/// You, as the sync needs to know you.
+struct Me {
+    /// Your Matrix user.
+    you: OwnedUserId,
+    /// The member you are here.
+    me: MemberId,
+    /// What this run's transaction ids start with: lines said for you
+    /// in this run come back, and are already shown.
+    run: String,
+}
+
+/// Syncs as the appservice's own user and submits what you write in the
+/// mapped rooms as your posts there, and, if `decides`, your reactions to
+/// the `pending` permission requests as your decisions. It finds the
+/// group rooms and shows what is said in them. The first sync only finds
+/// where to start, and the group rooms: what was said before Ground
 /// Control started stays on Matrix.
 async fn listen(
     api: Api,
-    you: OwnedUserId,
+    me: Me,
     rooms: Arc<Mutex<HashMap<OwnedRoomId, ProjectId>>>,
     pending: Pending,
     decides: bool,
     out: Outbox,
 ) {
+    let you = me.you.clone();
+    let appservice = api.sender().to_owned();
+    let mut groups = Groups::default();
     let mut since = None;
     let mut backoff = Duration::from_secs(2);
     // continuwuity syncs an appservice only from one of its devices.
@@ -977,7 +1258,23 @@ async fn listen(
         match api.sync(&device, since.clone()).await {
             Ok(response) => {
                 backoff = Duration::from_secs(2);
+                let projects = rooms.lock().unwrap().clone();
+                for group in groups.take(&response, &projects, &me.me, &you, &appservice) {
+                    let at = Timestamp::now();
+                    let event = DomainEvent::GroupUpserted { group, at };
+                    out.emit(Emit::Event(event)).await;
+                }
                 if since.is_some() {
+                    for (group, from, text, at) in groups.lines(&response, &me, &appservice) {
+                        let chat = message::Chat {
+                            from,
+                            mentions: mentions(&text),
+                            text,
+                        };
+                        let about = About::Group(group);
+                        let content = Content::Chat(chat);
+                        out.emit(Emit::PostAt { about, content, at }).await;
+                    }
                     let lines = yours(&response, &you, &rooms.lock().unwrap());
                     for (project, text, _) in lines {
                         let about = About::Project(project);
@@ -1053,6 +1350,13 @@ struct LineContent {
     body: String,
     #[serde(rename = "m.relates_to")]
     relates_to: Option<Relation>,
+    /// Who the appservice said it for ([`api::BY`]).
+    #[serde(rename = "dev.pplanel.gc.by")]
+    by: Option<String>,
+    /// The transaction it was said in, when said for someone
+    /// ([`api::TXN`]).
+    #[serde(rename = "dev.pplanel.gc.txn")]
+    txn: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1090,9 +1394,9 @@ pub fn decision(key: &str) -> Option<Decision> {
 }
 
 impl Line {
-    /// Whether this is a new text line by `you`: no edits, which would
-    /// come in again as new lines.
-    fn is_new_text_from(&self, you: &OwnedUserId) -> bool {
+    /// Whether this is a new text line: no edits, which would come in
+    /// again as new lines.
+    fn is_new_text(&self) -> bool {
         let edit = self
             .content
             .relates_to
@@ -1100,10 +1404,173 @@ impl Line {
             .and_then(|r| r.rel_type.as_deref())
             == Some("m.replace");
         self.kind == "m.room.message"
-            && self.sender == you.as_str()
             && self.content.msgtype == "m.text"
             && !self.content.body.is_empty()
             && !edit
+    }
+
+    /// Whether this is a new text line by `you`.
+    fn is_new_text_from(&self, you: &OwnedUserId) -> bool {
+        self.is_new_text() && self.sender == you.as_str()
+    }
+
+    /// Whether this is a new text line the `appservice` said for `you`,
+    /// from a group room in Ground Control. Only Ground Control holds
+    /// the appservice's token, and it says nothing else for you.
+    fn is_new_text_for(&self, you: &UserId, appservice: &UserId) -> bool {
+        self.is_new_text()
+            && self.sender == appservice.as_str()
+            && self.content.by.as_deref() == Some(you.as_str())
+    }
+}
+
+/// A room's state event, as much as is read of it.
+#[derive(Deserialize)]
+struct StateLine {
+    #[serde(rename = "type")]
+    kind: String,
+    #[serde(default)]
+    state_key: String,
+    #[serde(default)]
+    content: serde_json::Value,
+}
+
+/// The member a Matrix user is here: you are `me`, the appservice's
+/// agents are theirs ([`agent_member`]), anyone else is their user id;
+/// the appservice itself is nobody.
+fn member_of(user: &str, me: &MemberId, you: &UserId, appservice: &UserId) -> Option<MemberId> {
+    if user == you.as_str() {
+        return Some(me.clone());
+    }
+    if user == appservice.as_str() {
+        return None;
+    }
+    let parsed = OwnedUserId::try_from(user).ok()?;
+    if parsed.server_name() == appservice.server_name() {
+        Some(agent_member(parsed.localpart()))
+    } else {
+        Some(MemberId::new(user))
+    }
+}
+
+/// The group rooms found so far, by their Matrix room.
+#[derive(Debug, Default)]
+struct Groups {
+    found: HashMap<OwnedRoomId, Group>,
+}
+
+impl Groups {
+    /// The group rooms `response` makes or changes, as they are now. A
+    /// room is one when its creation says so ([`api::GROUP`]); the
+    /// projects' rooms never are.
+    fn take(
+        &mut self,
+        response: &sync_events::Response,
+        projects: &HashMap<OwnedRoomId, ProjectId>,
+        me: &MemberId,
+        you: &UserId,
+        appservice: &UserId,
+    ) -> Vec<Group> {
+        let mut changed = Vec::new();
+        for (room, joined) in &response.rooms.join {
+            if projects.contains_key(room) {
+                continue;
+            }
+            let state = match &joined.state {
+                State::Before(state) | State::After(state) => state.events.as_slice(),
+                // A kind of state this ruma doesn't know: the timeline's
+                // state changes still count.
+                _ => &[],
+            };
+            let lines: Vec<StateLine> = state
+                .iter()
+                .map(|raw| raw.json().get())
+                .chain(joined.timeline.events.iter().map(|raw| raw.json().get()))
+                .filter_map(|json| serde_json::from_str(json).ok())
+                .collect();
+            let made = lines
+                .iter()
+                .any(|l| l.kind == "m.room.create" && l.content[api::GROUP] == true);
+            let before = self.found.get(room).cloned();
+            let Some(mut group) = before.clone().or_else(|| {
+                made.then(|| Group {
+                    id: GroupId::new(room.to_string()),
+                    name: room.to_string(),
+                    members: BTreeSet::new(),
+                })
+            }) else {
+                continue;
+            };
+            for line in &lines {
+                match line.kind.as_str() {
+                    "m.room.name" => {
+                        if let Some(name) = line.content["name"].as_str() {
+                            group.name = name.to_string();
+                        }
+                    }
+                    "m.room.member" => {
+                        let Some(member) = member_of(&line.state_key, me, you, appservice) else {
+                            continue;
+                        };
+                        match line.content["membership"].as_str() {
+                            Some("join" | "invite") => group.members.insert(member),
+                            _ => group.members.remove(&member),
+                        };
+                    }
+                    _ => {}
+                }
+            }
+            if before.as_ref() != Some(&group) {
+                self.found.insert(room.clone(), group.clone());
+                changed.push(group);
+            }
+        }
+        changed
+    }
+
+    /// What is said in the group rooms in `response`: each line's group,
+    /// who said it, what, and when. Yours count whether you wrote them
+    /// on Matrix or in Ground Control, but those this run said for you
+    /// are already shown, and left out.
+    fn lines(
+        &self,
+        response: &sync_events::Response,
+        me: &Me,
+        appservice: &UserId,
+    ) -> Vec<(GroupId, MemberId, String, Timestamp)> {
+        let mut found = Vec::new();
+        for (room, joined) in &response.rooms.join {
+            let Some(group) = self.found.get(room) else {
+                continue;
+            };
+            for raw in &joined.timeline.events {
+                let Ok(line) = serde_json::from_str::<Line>(raw.json().get()) else {
+                    continue;
+                };
+                let from = if line.is_new_text_for(&me.you, appservice) {
+                    let ours = line
+                        .content
+                        .txn
+                        .as_deref()
+                        .is_some_and(|txn| txn.starts_with(&me.run));
+                    if ours {
+                        continue;
+                    }
+                    me.me.clone()
+                } else if line.is_new_text() {
+                    match member_of(&line.sender, &me.me, &me.you, appservice) {
+                        Some(from) => from,
+                        None => continue,
+                    }
+                } else {
+                    continue;
+                };
+                let at = Timestamp::from_millisecond(line.origin_server_ts)
+                    .unwrap_or_else(|_| Timestamp::now());
+                found.push((group.id.clone(), from, line.content.body, at));
+            }
+        }
+        found
     }
 }
 

@@ -3,7 +3,9 @@
 //! For each agent Ground Control speaks for here (`liet` on arrakis), the
 //! connector also syncs as the agent's own Matrix user. An invite from
 //! you is accepted (anyone else's is left alone), and what you write in a
-//! room that isn't a project room reaches the agent: the session Ground
+//! room that isn't a project room reaches the agent, whether you wrote it
+//! on Matrix or in a group room in Ground Control, which has it said for
+//! you (see the [module docs](super)): the session Ground
 //! Control holds with that name gets it as yours, a turn of its own;
 //! else it goes to the inbox of the terminal session with that name
 //! (`claude --name liet`), as from a peer, the way a mention in a room
@@ -128,14 +130,22 @@ pub async fn direct(
                     let Ok(line) = serde_json::from_str::<Line>(raw.json().get()) else {
                         continue;
                     };
-                    if !line.is_new_text_from(&you) {
+                    let for_you = line.is_new_text_for(&you, api.sender());
+                    if !for_you && !line.is_new_text_from(&you) {
                         continue;
                     }
                     replies
                         .lock()
                         .unwrap()
                         .insert(localpart.clone(), (room.clone(), Timestamp::now()));
-                    let text = format!("{me}, by direct message on Matrix: {}", line.content.body);
+                    let text = if for_you {
+                        format!(
+                            "{me}, in a group room on Matrix, where others hear it too: {}",
+                            line.content.body
+                        )
+                    } else {
+                        format!("{me}, by direct message on Matrix: {}", line.content.body)
+                    };
                     // Held here, it's yours, as a turn; else the terminal
                     // session's inbox, as from a peer.
                     if held.as_ref().is_some_and(|h| h.tell(&localpart, &text)) {

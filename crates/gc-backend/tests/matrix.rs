@@ -4,12 +4,13 @@
 
 use std::time::Duration;
 
-use gc_backend::connector::{Emit, Outbox, Submission, spawn};
+use gc_backend::connector::{self, Emit, Outbox, Submission, spawn, spawn_chat};
 use gc_backend::matrix::{Config, Matrix, Relay};
+use gc_domain::action::Context;
 use gc_domain::channel::{ActionClass, Channel, Policy};
 use gc_domain::command::Command;
 use gc_domain::event::DomainEvent;
-use gc_domain::id::{HostId, MemberId, MessageId, PermissionId, ProjectId};
+use gc_domain::id::{ActionId, GroupId, HostId, MemberId, MessageId, PermissionId, ProjectId};
 use gc_domain::member::{Agent, AgentRole, Member, MemberKind, Presence, Provider, Tool};
 use gc_domain::message::{
     About, Chat, Content, Decision, Message, PermissionRequest, PermissionState,
@@ -768,5 +769,307 @@ async fn a_settled_request_is_edited_to_say_how_it_ended() {
         announced(&server.received_requests().await.unwrap()).len(),
         4,
         "nothing more once settled"
+    );
+}
+
+const GROUP: &str = "!council:pplanel.dev";
+
+/// The connector on `server`, plugged as a chat, with what it emits and
+/// where to send it commands.
+fn plug_chat(server: &MockServer) -> (Relay, mpsc::Receiver<Emit>, connector::Plugged) {
+    let config = Config::new(
+        &server.uri(),
+        "pplanel.dev",
+        TOKEN.into(),
+        "@pplanel:pplanel.dev",
+    )
+    .unwrap()
+    .with_host(HostId::new("arrakis"));
+    let (matrix, relay) = Matrix::new(config, vec![project()], MemberId::new("pedro"));
+    let (out, emits) = Outbox::channel(64);
+    let plugged = spawn_chat(matrix, out);
+    (relay, emits, plugged)
+}
+
+/// The sync: `first` and then `then` as the rooms of each answer, then
+/// nothing for a long time.
+async fn syncs_rooms(server: &MockServer, first: Value, then: Value) {
+    Mock::given(method("POST"))
+        .and(path("/_matrix/client/v3/login"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "user_id": "@ground-control:pplanel.dev",
+            "access_token": "unused",
+            "device_id": "ground-control",
+        })))
+        .mount(server)
+        .await;
+    let answer = |next: &str, rooms: Value| {
+        ResponseTemplate::new(200)
+            .set_body_json(json!({"next_batch": next, "rooms": {"join": rooms}}))
+    };
+    Mock::given(method("GET"))
+        .and(path("/_matrix/client/v3/sync"))
+        .and(query_param("since", "s2"))
+        .respond_with(answer("s3", json!({})).set_delay(Duration::from_secs(3600)))
+        .mount(server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/_matrix/client/v3/sync"))
+        .and(query_param("since", "s1"))
+        .respond_with(answer("s2", then))
+        .mount(server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/_matrix/client/v3/sync"))
+        .respond_with(answer("s1", first))
+        .up_to_n_times(1)
+        .mount(server)
+        .await;
+}
+
+fn state(kind: &str, key: &str, content: Value) -> Value {
+    json!({
+        "type": kind,
+        "state_key": key,
+        "sender": "@ground-control:pplanel.dev",
+        "event_id": format!("${kind}{key}"),
+        "origin_server_ts": 1_792_000_000_000_i64,
+        "content": content,
+    })
+}
+
+/// What `emits` has, until nothing more comes for a while.
+async fn emitted(emits: &mut mpsc::Receiver<Emit>) -> Vec<Emit> {
+    let mut seen = Vec::new();
+    while let Ok(Some(emit)) = tokio::time::timeout(Duration::from_millis(500), emits.recv()).await
+    {
+        seen.push(emit);
+    }
+    seen
+}
+
+#[tokio::test]
+async fn a_group_room_is_opened_with_you_invited_and_the_agents_put_in() {
+    let server = MockServer::start().await;
+    no_room_yet(&server).await;
+    syncs(&server, json!([]), json!([])).await;
+    Mock::given(method("POST"))
+        .and(path("/_matrix/client/v3/createRoom"))
+        .and(body_partial_json(json!({"name": "council"})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"room_id": GROUP})))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/_matrix/client/v3/register"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"user_id": "@x:pplanel.dev"})),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path_regex(r"/displayname$"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path_regex(r"/invite$"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path_regex(r"/join$"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"room_id": GROUP})))
+        .mount(&server)
+        .await;
+    let (_relay, mut emits, plugged) = plug_chat(&server);
+    let mut context = Context::default();
+    context.answers.insert("name".into(), "council".into());
+    context.answers.insert(
+        "members".into(),
+        "Thufir, duncan, @pplanel:pplanel.dev".into(),
+    );
+    plugged.send(Command::Invoke {
+        action: ActionId::new("matrix.room.new"),
+        context,
+    });
+
+    let in_group = |r: &Request, who: &str| {
+        is(r, "POST", &format!("/_matrix/client/v3/rooms/{GROUP}/join"))
+            && r.url.query().unwrap_or("").contains(who)
+    };
+    let seen = requests_until(&server, |seen| {
+        ["thufir", "duncan"]
+            .iter()
+            .all(|who| seen.iter().any(|r| in_group(r, &format!("%40{who}%3A"))))
+    })
+    .await;
+    let made = seen
+        .iter()
+        .map(body_or_null)
+        .find(|b| b["name"] == "council")
+        .expect("the group room was made");
+    assert_eq!(made["invite"], json!(["@pplanel:pplanel.dev"]), "you, once");
+    assert_eq!(made["creation_content"]["dev.pplanel.gc.group"], true);
+    assert_eq!(
+        made["room_alias_name"],
+        Value::Null,
+        "no alias: only #gc- ones are ours"
+    );
+    let registered: Vec<Value> = seen
+        .iter()
+        .filter(|r| is(r, "POST", "/_matrix/client/v3/register"))
+        .map(|r| body(r)["username"].clone())
+        .collect();
+    assert!(registered.contains(&json!("thufir")) && registered.contains(&json!("duncan")));
+    let told = emitted(&mut emits).await.into_iter().any(|e| {
+        matches!(&e, Emit::Post { about: About::Host(_), content: Content::Event(event) }
+            if event.text == "opened #council on Matrix")
+    });
+    assert!(told, "the lobby says it opened");
+}
+
+fn body_or_null(request: &Request) -> Value {
+    serde_json::from_slice(&request.body).unwrap_or(Value::Null)
+}
+
+#[tokio::test]
+async fn a_group_room_is_found_in_the_sync_and_shows_whats_said_there() {
+    let server = MockServer::start().await;
+    no_room_yet(&server).await;
+    let created = state("m.room.create", "", json!({"dev.pplanel.gc.group": true}));
+    let first = json!({
+        GROUP: {
+            "state": {"events": [
+                created,
+                state("m.room.name", "", json!({"name": "council"})),
+                state("m.room.member", "@ground-control:pplanel.dev", json!({"membership": "join"})),
+                state("m.room.member", "@pplanel:pplanel.dev", json!({"membership": "invite"})),
+                state("m.room.member", "@thufir:pplanel.dev", json!({"membership": "join"})),
+            ]},
+            "timeline": {"events": [message("@thufir:pplanel.dev", "before you came", "$0")]},
+        },
+        // A room the appservice is in that isn't a group: left alone.
+        "!other:pplanel.dev": {
+            "state": {"events": [state("m.room.create", "", json!({}))]},
+            "timeline": {"events": [message("@thufir:pplanel.dev", "elsewhere", "$9")]},
+        },
+    });
+    let mut for_you_elsewhere = message("@ground-control:pplanel.dev", "from caladan's GC", "$2");
+    for_you_elsewhere["content"]["dev.pplanel.gc.by"] = json!("@pplanel:pplanel.dev");
+    for_you_elsewhere["content"]["dev.pplanel.gc.txn"] = json!("gc1-7");
+    let announcement = message("@ground-control:pplanel.dev", "not anyone's line", "$3");
+    let mut not_for_you = message("@thufir:pplanel.dev", "pretending", "$4");
+    not_for_you["content"]["dev.pplanel.gc.by"] = json!("@pplanel:pplanel.dev");
+    let then = json!({
+        GROUP: {"timeline": {"events": [
+            message("@thufir:pplanel.dev", "here", "$1"),
+            for_you_elsewhere,
+            announcement,
+            not_for_you,
+            state("m.room.member", "@gc_tail-fix:pplanel.dev", json!({"membership": "join"})),
+        ]}},
+        "!other:pplanel.dev": {"timeline": {"events": [message("@thufir:pplanel.dev", "elsewhere", "$8")]}},
+    });
+    syncs_rooms(&server, first, then).await;
+    let (_relay, mut emits, _plugged) = plug_chat(&server);
+
+    let seen = emitted(&mut emits).await;
+    let groups: Vec<_> = seen
+        .iter()
+        .filter_map(|e| match e {
+            Emit::Event(DomainEvent::GroupUpserted { group, .. }) => Some(group.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(groups.len(), 2, "found, then someone joined: {groups:#?}");
+    assert_eq!(groups[0].id, GroupId::new(GROUP));
+    assert_eq!(groups[0].name, "council");
+    let members = |i: usize| {
+        groups[i]
+            .members
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        members(0),
+        ["pedro", "thufir"],
+        "you, and not the appservice"
+    );
+    assert_eq!(members(1), ["pedro", "tail-fix", "thufir"]);
+    let lines: Vec<(String, String)> = seen
+        .iter()
+        .filter_map(|e| match e {
+            Emit::PostAt {
+                about: About::Group(_),
+                content: Content::Chat(chat),
+                ..
+            } => Some((chat.from.to_string(), chat.text.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            ("thufir".to_string(), "here".to_string()),
+            ("pedro".to_string(), "from caladan's GC".to_string()),
+            ("thufir".to_string(), "pretending".to_string()),
+        ],
+        "not the backlog, not the announcement; thufir saying it's for you is still thufir"
+    );
+}
+
+#[tokio::test]
+async fn what_you_write_in_a_group_room_is_said_there_for_you() {
+    let server = MockServer::start().await;
+    no_room_yet(&server).await;
+    syncs(&server, json!([]), json!([])).await;
+    Mock::given(method("PUT"))
+        .and(path_regex(r"/send/m\.room\.message/"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"event_id": "$5"})))
+        .mount(&server)
+        .await;
+    let (_relay, _emits, plugged) = plug_chat(&server);
+    plugged.send(Command::Post {
+        about: About::Group(GroupId::new(GROUP)),
+        text: "opa".into(),
+    });
+    plugged.send(Command::Post {
+        about: About::Project(project()),
+        text: "not on Matrix: the project room hears only agents".into(),
+    });
+
+    let seen = requests_until(&server, |seen| {
+        seen.iter()
+            .any(|r| is(r, "PUT", "/_matrix/client/v3/rooms/"))
+    })
+    .await;
+    let sent: Vec<&Request> = seen
+        .iter()
+        .filter(|r| is(r, "PUT", "/_matrix/client/v3/rooms/"))
+        .collect();
+    assert_eq!(sent.len(), 1);
+    assert!(
+        sent[0].url.path().contains("council"),
+        "{}",
+        sent[0].url.path()
+    );
+    let said = body(sent[0]);
+    assert_eq!(said["body"], "opa");
+    assert_eq!(said["dev.pplanel.gc.by"], "@pplanel:pplanel.dev");
+    assert!(
+        said["dev.pplanel.gc.txn"]
+            .as_str()
+            .unwrap()
+            .starts_with("gc")
+    );
+    assert!(
+        sent[0]
+            .url
+            .query()
+            .unwrap_or("")
+            .contains("user_id=%40ground-control%3A"),
+        "as the appservice, which can't speak as you"
     );
 }
